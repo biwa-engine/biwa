@@ -33,7 +33,7 @@ player (bin) ── つなぐだけ。外部 crate に依存しない
 | crate      | 中身                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `core`     | ゲームからの依頼 (`syscall`)、それを受けて状態を変え描画の指示を組み立てるエンジン (`engine`)、Message Window の中身と文字送り (`content`)、時間で動かせるパラメータ (`automation`。canvas と音で共通)、canvas オブジェクトと遷移 (`canvas` / `transition`)、音のミキサーの論理状態 (`sound`。バスの木・effect・SoundObject・ダッキング。鳴らす側への指示 `AudioCommand` を出す)、画像の番号と読み込みの依頼 (`image`)、UI のレイアウトのインターフェース (`layout`)、UI Element の木 (`ui`。Page の切り替え・Link・SceneStartButton・文字の書式の継承)、文字の整形とラスタライズのインターフェース (`text`)、描画の指示 (`draw`) |
-| `vm`       | game.wasm を専用の OS スレッドで動かす。import (`biwa:engine` / `biwa:runtime`) を実装し、エンジンに用がある syscall を `core::syscall::Syscall` にして送る                                                                                                                                                                                                                                                                                      |
+| `vm`       | game.wasm を専用の OS スレッドで動かす。import (`biwa:engine`) を実装し、エンジンに用がある syscall を `core::syscall::Syscall` にして送る                                                                                                                                                                                                                                                                                      |
 | `text`     | 断片の列を 1 つの段落として parley で整形し、グリフを swash でラスタライズする。禁則処理 (`kinsoku.rs`)                                                                                                                                                                                                                                                                                                                                          |
 | `image`    | 画像のアセットを裏のスレッドで読んでデコードし、`core::image::DecodedImage` で返す                                                                                                                                                                                                                                                                                                                                                               |
 | `audio-decode` | 音のアセット (MP3 / WAV / Ogg Vorbis) を裏のスレッドで読み、ステレオの PCM (`core::sound::DecodedSound`) にする |
@@ -76,8 +76,8 @@ player (bin) ── つなぐだけ。外部 crate に依存しない
   SharedArrayBuffer も `Atomics.wait` も COOP / COEP も要らない。
 - 止まらない syscall はまとめて 1 通で送る。止まる syscall の前と遷移の発火の後で区切る
   (発火の原子性。`docs/media-object-model.md`)。
-- 文字列・Vec・Map の実体は Rust の値を externref に入れる。JS 版の `local` 区分 (wasm の値だけ触る syscall) は
-  vm の中で済み、エンジンには来ない。
+- 値の中身 (文字列・Vec・Map を含む) はすべて wasm の側にある。文字列を取る syscall は線形メモリの `(ptr, byte_len)` を
+  その場で読む (`host.rs` の `read_str`)。
 - 足りない import は instantiate のときに名前付きのエラーになる (JS 版で要った `Module.imports()` の回避は無い)。
 
 ## 動かし方

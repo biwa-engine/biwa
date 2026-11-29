@@ -15,7 +15,7 @@
 //! | `Bool` | `i32` (0/1) |
 //! | `Void` | 値なし |
 //! | struct | `(ref null $S)` — WasmGC の struct |
-//! | native 型 (`String` / `Option` など) | その native 本体に書かれた wasm 型 |
+//! | native 型 | その native 本体に書かれた wasm 型 |
 //! | 関数型 `fn(A) -> B` | `(ref null $F)` — 型付き関数参照。`$F` は `(func (param A) (result B))` |
 //! | `Array[T]` (lang item `array`) | `(ref null $A)` — WasmGC の配列。`$A` は `(array (mut T))` で、単相化ごとに 1 つ |
 //!
@@ -25,8 +25,8 @@
 //! (iso-recursive な同一性)。そこで値として参照される関数は、
 //! シグニチャを `(type $F)` で明示してその型を名乗らせる。
 //!
-//! 線形メモリは文字列リテラルの定数プールとしてだけ使う。
-//! ヒープは WasmGC が持ち、シャドースタックは要らない
+//! 線形メモリは、文字列リテラルの静的プールと、ホストへ渡すバイト列のスクラッチ領域にだけ使う。
+//! 値のヒープは WasmGC が持ち、シャドースタックは要らない
 //! (biwa に `&` が無く、local のアドレスを取る手段が無いため)。
 
 use std::cell::RefCell;
@@ -45,18 +45,14 @@ use biwac_span::TyDefId;
 use crate::arch::wasm::structure::{Structured, structure};
 use crate::mangle::Mangler;
 
-/// 文字列リテラルを作るためにコンパイラが要求するホスト関数。
+/// 静的プールの終わり (スクラッチ領域の始まり) を持つ global の名前。
 ///
-/// 文字列は `externref` (ホストが持つもの) なので、
-/// リテラルからそれを作るにはホストの助けが要る。
-/// バイト列は線形メモリのデータセグメントに置き、
-/// (先頭, 長さ) を渡して作ってもらう。
-///
-/// これはコンパイラ自身が名前を知っている唯一のホスト関数である。
-/// TODO: arch ごとに要求する lang item を変えられるようにして、
-/// std が宣言する lang item に移す。
-const STRING_CONST_IMPORT: &str = r#"(import "biwa:runtime" "string_const"
-    (func $__biwa_string_const (param i32 i32) (result externref)))"#;
+/// `__biwa_static_end` として export もする。std の native は `global.get $__biwa_static_end` で読む。
+/// `[0, STATIC_END)` は文字列リテラルの UTF-8 で、読み取り専用の約束である。
+const STATIC_END_GLOBAL: &str = "__biwa_static_end";
+
+/// スクラッチ領域の始まりの整列 (後で i32 / f32 を書き込むときのため)。
+const SCRATCH_ALIGN: u32 = 8;
 
 /// ランタイムが起動時に呼ぶ関数 (`fn main()`) の名前。
 const ENTRYPOINT_NAME: &str = "__biwa_entrypoint";
@@ -98,7 +94,10 @@ pub fn emit(
     let array = lang_items
         .get(&biwac_lang_item::LangItem::Array)
         .map(TyDefId::new);
-    Emitter::new(mono, mangler, host_exports, array).run()
+    let string_static = lang_items
+        .get(&biwac_lang_item::LangItem::StringStatic)
+        .map(biwac_span::ValDefId::new);
+    Emitter::new(mono, mangler, host_exports, array, string_static).run()
 }
 
 struct Emitter<'a> {
@@ -116,8 +115,12 @@ struct Emitter<'a> {
     native_tys: HashMap<TyInstanceKey, String>,
     /// `Array[T]` の実体 → wasm の配列型の名前。並びは発見順 (出力を決定的にするため)。
     array_tys: Vec<(TyInstanceKey, String)>,
-    /// 文字列リテラルの (線形メモリ上の先頭, バイト長)。
-    strings: Vec<(u32, u32)>,
+    /// 文字列リテラルの (線形メモリ上の先頭, バイト長, コードポイント数)。
+    strings: Vec<(u32, u32, u32)>,
+    /// 静的プールの終わり (スクラッチの始まり)。[`SCRATCH_ALIGN`] に揃えてある。
+    static_end: u32,
+    /// 文字列リテラルを作る関数 (lang item `string_static`) の wasm での名前。
+    string_static: Option<String>,
     /// 関数型 → wasm の関数型の名前。並びは出現順 (出力を決定的にするため)。
     fn_tys: Vec<(FnTy, String)>,
     /// `ref.func` で参照した関数。`(elem declare func ..)` に並べる。
@@ -138,10 +141,11 @@ impl<'a> Emitter<'a> {
         mangler: &'a Mangler<'a>,
         host_exports: &'a biwac_host_export::HostExportTable,
         array: Option<TyDefId>,
+        string_static: Option<biwac_span::ValDefId>,
     ) -> Self {
         // 名前は実体の索引を添えて一意にする。
         // 同じシンボルでもジェネリック引数が違えば別の関数になるためである。
-        let fn_names = mono
+        let fn_names: HashMap<InstanceKey, String> = mono
             .instances
             .iter()
             .enumerate()
@@ -184,13 +188,22 @@ impl<'a> Emitter<'a> {
         }
 
         // 文字列は 1 バイト境界で詰める。読み取り専用の定数置き場なので整列は要らない。
+        // 同じ内容のリテラルは単相化で 1 つにまとまっている (`StringPool`)。
         let mut strings = Vec::new();
         let mut offset = 0u32;
         for (_, s) in mono.strings.iter() {
             let len = s.len() as u32;
-            strings.push((offset, len));
+            strings.push((offset, len, s.chars().count() as u32));
             offset += len;
         }
+        let static_end = offset.div_ceil(SCRATCH_ALIGN) * SCRATCH_ALIGN;
+
+        let string_static = string_static.and_then(|def_id| {
+            mono.instances
+                .iter()
+                .find(|i| i.key.def_id == def_id && i.key.args.is_empty())
+                .map(|i| fn_names[&i.key].clone())
+        });
 
         // 関数型を集める。値の型として現れうる場所 (型の定義のフィールド、
         // 関数の引数・local・戻り値) と、値として参照される関数のシグニチャである。
@@ -253,6 +266,8 @@ impl<'a> Emitter<'a> {
             native_tys,
             array_tys,
             strings,
+            static_end,
+            string_static,
             fn_tys,
             referenced_fns: RefCell::new(BTreeSet::new()),
         }
@@ -277,20 +292,30 @@ impl<'a> Emitter<'a> {
                 let _ = writeln!(out, "  {line}");
             }
         }
-        let _ = writeln!(out, "  {STRING_CONST_IMPORT}");
         out.push('\n');
 
-        // --- 文字列リテラルの定数プール ---
-        if !self.mono.strings.is_empty() {
-            let total: u32 = self.strings.iter().map(|(_, len)| len).sum();
-            // 1 ページ (64KiB) 単位。定数しか置かないので伸びない。
-            let pages = total.div_ceil(65536).max(1);
-            let _ = writeln!(out, "  (memory (export \"memory\") {pages})");
-            for ((offset, _), (_, s)) in self.strings.iter().zip(self.mono.strings.iter()) {
-                let _ = writeln!(out, "  (data (i32.const {offset}) \"{}\")", escape_data(s));
-            }
-            out.push('\n');
+        // --- 線形メモリ ---
+        //
+        // `[0, static_end)` は文字列リテラルの静的プール (読み取り専用の約束)。
+        // その後ろはスクラッチ領域で、std が syscall に渡すバイト列を一時的に書く (`memory.grow` で伸びる)。
+        // ホストはここから `(ptr, len)` で UTF-8 を読む。memory はリテラルが無くてもいつも出す。
+        //
+        // 静的プールの後ろに 1 ページ以上の余白を残しておく。
+        let pages = (self.static_end / 65536) + 1;
+        let _ = writeln!(out, "  (memory (export \"memory\") {pages})");
+        let _ = writeln!(
+            out,
+            "  (global ${STATIC_END_GLOBAL} i32 (i32.const {}))",
+            self.static_end
+        );
+        let _ = writeln!(
+            out,
+            "  (export \"{STATIC_END_GLOBAL}\" (global ${STATIC_END_GLOBAL}))"
+        );
+        for ((offset, _, _), (_, s)) in self.strings.iter().zip(self.mono.strings.iter()) {
+            let _ = writeln!(out, "  (data (i32.const {offset}) \"{}\")", escape_data(s));
         }
+        out.push('\n');
 
         // --- 型 ---
         //
@@ -1248,10 +1273,18 @@ impl<'a> Emitter<'a> {
                 }
                 Const::Void => {}
                 Const::Str(id) => {
-                    let (offset, len) = self.strings[id.index()];
+                    let (offset, len, chars) = self.strings[id.index()];
+                    let callee =
+                        self.string_static
+                            .as_ref()
+                            .ok_or_else(|| WasmError::MissingInstance {
+                                name: "the `string_static` lang item (needed for string literals)"
+                                    .to_string(),
+                            })?;
                     let _ = writeln!(out, "{pad}i32.const {offset}");
                     let _ = writeln!(out, "{pad}i32.const {len}");
-                    let _ = writeln!(out, "{pad}call $__biwa_string_const");
+                    let _ = writeln!(out, "{pad}i32.const {chars}");
+                    let _ = writeln!(out, "{pad}call ${callee}");
                 }
                 Const::FnDef(def_id, genargs) => {
                     let key = InstanceKey::new(*def_id, genargs.clone());

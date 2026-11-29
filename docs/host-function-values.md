@@ -92,7 +92,8 @@ scene (generator function) を預けた場合、呼ぶ側が kernel で回す必
   - struct・enum などの GC 参照 (`WindowHandle`、`Game[S]` …): 中身の見えない JS の値。
     ホストは受け取ったものをそのまま次の呼び出しに渡すだけで、中を見ない。
     `S` のような型引数はホストに見えない。
-  - `externref` (`String` など): JS の値そのもの。
+  - `String` は std の struct (中身は wasm の側) なので、他の struct と同じく中身の見えない値である。
+    ホストへ文字列を渡す syscall は、線形メモリ上の `(ptr, byte_len)` で渡す (`execution-model.md`)。
 - 形の合わない値を渡すと、wasm の境界で `TypeError` になる
   (例: `fn(Game[S]) -> Game[S]` に数を渡す)。`null` は境界を通るが、Biwa 側で使った時点で trap する。
   したがってホストは種類ごとの形を守らなければならない。

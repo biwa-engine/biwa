@@ -40,7 +40,7 @@ biwa dev --platform web --web-runtime <this>/dist-runtime   # 別の端末で、
 | 規約                              | 実体                                                                      |
 | --------------------------------- | ------------------------------------------------------------------------- |
 | `src/game/entry.ts`               | ページの横の `biwa-game.json` と `game.wasm` を読む。default export が `BiwaGame` |
-| `biwa:engine` / `biwa:runtime`    | wasm の import 名前空間                                                   |
+| `biwa:engine`                     | wasm の import 名前空間                                                   |
 | `__biwa_entrypoint` ほか          | wasm の export (`vm/wasm/worker.ts`)                                      |
 
 ## エンジン API は syscall である
@@ -79,15 +79,12 @@ src/engine/api/
 
 | import                                          | 区分         | 実行される場所                    |
 | ----------------------------------------------- | ------------ | --------------------------------- |
-| `biwa:runtime` `string_const`                   | -            | Worker (memory から UTF-8 を復号) |
 | `biwa:engine` `sys_content_push_text` ほか      | 積んで返る   | Main                              |
 | `biwa:engine` `sys_timeline_wait_click`                        | **中断する** | Main                              |
 | `biwa:engine` `sys_canvas_object_create`               | 積んで返る   | Main (id の採番のみ Worker)       |
 | `biwa:engine` `sys_canvas_object_add_transition` ほか         | 積んで返る   | Main                              |
 | `biwa:engine` `sys_timeline_await_synced`           | **中断する** | Main                              |
 | `biwa:engine` `sys_timeline_sleep`                       | **中断する** | Main                              |
-| `biwa:engine` `sys_string_concat` / `sys_map_*` | -            | Worker                            |
-| `biwa:engine` `sys_int_to_string` ほか          | -            | Worker                            |
 | `biwa:engine` `sys_ui_set_handler`              | 積んで返る   | Main (関数は Worker に預ける)     |
 
 `sys_canvas_object_create` は戻り値 (オブジェクト id) を持つが**中断しない**。
@@ -106,10 +103,10 @@ Worker はゲームの実行中にイベントループへ帰らない (生成�
 流す契機は `bridge.ts` が自分で決めている。
 遷移の発火が 1 通に収まるおかげで、**メインスレッドは発火の途中でフレームを描けない。**
 
-Worker 側に置くものがあるのは、`externref` / `anyref` が JS のオブジェクト参照
-そのもので**スレッド境界を越えられない**からである。
-`String` は externref、`Map` / `Option` は externref / anyref なので、
-それらを触るだけの操作は wasm と同じスレッドに置くしかない。
+値の中身 (`String` / `Vec` / `Map` を含む) はすべて wasm の側 (WasmGC と線形メモリ) にある。
+文字列を取る syscall は線形メモリ上の `(ptr, byte_len)` を受け取り、Worker が**呼ばれたその場で** UTF-8 を復号して
+JS の文字列に置き換えてから投げる (`contract.ts` の `STRING_ARGS`。動的な文字列は std のスクラッチ領域にあり、戻ると捨てられる)。
+メインスレッドから見た引数の並びは変わらない。
 
 `SharedArrayBuffer` を使うため、ページは cross-origin isolated である必要がある
 (`vite.config.ts` が COOP/COEP を送っている)。**配信するサーバでも同じヘッダが要る。**

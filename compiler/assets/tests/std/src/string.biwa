@@ -1,17 +1,711 @@
-// wasm では文字列はホストが持つ。biwa 側はハンドルを持つだけである。
-// WasmGC のオブジェクトはホストから中身を覗けないので、
-// 文字列のように「ホストが読み書きするもの」は externref にする。
+import package::ops::Eq;
+import package::collections::Vec;
+import package::option::Option::Some;
+import package::option::Option::None;
+
+// 文字列。中身は UTF-8 で、すべて wasm の側にある (ホストは中身を持たない)。
+//
+// - **静的な文字列** (リテラル): 線形メモリの静的プール `[0, __biwa_static_end)` の上の `(off, byte_len)` を指す。
+//   コピーしない。同じ内容のリテラルはコンパイラが 1 つにまとめるので、`off` は内容ごとに決まる ID にもなる。
+// - **動的な文字列** (連結や数値の変換で作ったもの): WasmGC のバイト列 `(array (mut i8))` に持つ。
+//
+// `len()` と添字は**コードポイント単位**である (`Vec` の「要素数・何番目」と同じ意味論)。
+// コードポイント数 `char_len` を持つので `len()` は O(1)。
+//
+// syscall に渡すときは線形メモリ上の `(ptr, byte_len)` にする (`host_ptr` / `host_len`)。
+// 静的な文字列はそのまま、動的な文字列はスクラッチ領域に写してから渡す。
 [[lang="string"]]
+pub struct String {
+  // 静的なら静的プール上の先頭。動的なら使わない (0)。
+  off: Uint,
+  // UTF-8 のバイト長。
+  byte_len: Uint,
+  // コードポイント数。
+  char_len: Uint,
+  // null なら静的。そうでなければ動的な中身。
+  bytes: Bytes,
+}
+
+// 動的な文字列の中身。std の中だけで使う。
 [[native(arch="wasm")]]
-pub type String = {{
-  externref
+type Bytes = {{
+  (ref null $biwa.bytes)
 }};
 
-impl String {
-  [[native(arch="wasm")]]
-  pub fn concat(self, other: Self) -> Self {{
-    local.get 0
-    local.get 1
-    call $sys_string_concat
-  }}
+// 文字列リテラル。コンパイラが "..." をこの呼び出しに落とす
+// (`off` と `byte_len` は静的プール上の位置、`char_len` はビルド時に数えたコードポイント数)。
+[[lang="string_static"]]
+fn string_static(off: Uint, byte_len: Uint, char_len: Uint) -> String {
+  String { off = off, byte_len = byte_len, char_len = char_len, bytes = bytes_null() }
 }
+
+impl String {
+  // コードポイント数。
+  pub fn len(self) -> Uint {
+    self.char_len
+  }
+
+  pub fn is_empty(self) -> Bool {
+    self.byte_len == 0
+  }
+
+  // つないだ文字列を新しく作る。
+  //
+  // ループの中で繰り返しつなぐと全体で O(n²) になる。必要になったら伸びるバッファ (`StringBuilder`) を足す。
+  pub fn concat(self, other: Self) -> Self {
+    let len = self.byte_len + other.byte_len;
+    let bytes = bytes_new(len);
+    self.write_into(bytes, 0);
+    other.write_into(bytes, self.byte_len);
+    String { off = 0, byte_len = len, char_len = self.char_len + other.char_len, bytes = bytes }
+  }
+
+  // UTF-8 のバイト長。
+  pub(package) fn byte_len(self) -> Uint {
+    self.byte_len
+  }
+
+  // syscall に渡す先頭 (線形メモリ上)。静的ならそのまま、動的ならスクラッチ領域に写す。
+  //
+  // 動的な文字列を渡したら、syscall から戻った後に `host_release()` を呼ぶこと
+  // (ホストは呼び出しの中で読み終える約束なので、戻った後は捨ててよい)。
+  pub(package) fn host_ptr(self) -> Uint {
+    if bytes_is_null(self.bytes) {
+      self.off
+    } else {
+      let ptr = scratch_alloc(self.byte_len);
+      bytes_to_memory(self.bytes, ptr, self.byte_len);
+      ptr
+    }
+  }
+
+  // syscall に渡すバイト長。
+  pub(package) fn host_len(self) -> Uint {
+    self.byte_len
+  }
+
+  fn is_static(self) -> Bool {
+    bytes_is_null(self.bytes)
+  }
+
+  // `i` バイト目 (0 〜 255)。
+  fn byte_at(self, i: Uint) -> Uint {
+    if self.is_static() {
+      mem_load8(self.off + i)
+    } else {
+      bytes_get(self.bytes, i)
+    }
+  }
+
+  // 中身を `dst` の `at` バイト目から書く。
+  fn write_into(self, dst: Bytes, at: Uint) {
+    if self.is_static() {
+      bytes_from_memory(dst, at, self.off, self.byte_len);
+    } else {
+      bytes_copy(dst, at, self.bytes, 0, self.byte_len);
+    }
+  }
+
+  // ASCII の文字コードの列から作る (数値の変換に使う)。
+  fn from_ascii(codes: Vec[Int]) -> String {
+    let len = codes.len();
+    let bytes = bytes_new(len);
+    let i = 0;
+    while i < len {
+      bytes_set(bytes, i, code_at(codes, i));
+      i = i + 1;
+    }
+    String { off = 0, byte_len = len, char_len = len, bytes = bytes }
+  }
+}
+
+fn code_at(codes: Vec[Int], i: Uint) -> Int {
+  match codes.get(i) {
+    Some(c) => c,
+    None => 0,
+  }
+}
+
+// 中身 (UTF-8 のバイト列) で比べる。
+impl String: Eq {
+  fn eq(self, other: Self) -> Bool {
+    if self.byte_len == other.byte_len {
+      if self.is_static() {
+        if other.is_static() {
+          // 静的プールは内容で 1 つにまとめてあるので、位置が同じなら等しく、違えば違う。
+          self.off == other.off
+        } else {
+          bytes_equal(self, other)
+        }
+      } else {
+        bytes_equal(self, other)
+      }
+    } else {
+      FALSE
+    }
+  }
+}
+
+fn bytes_equal(a: String, b: String) -> Bool {
+  let i = 0;
+  let same = TRUE;
+  while i < a.byte_len {
+    if a.byte_at(i) == b.byte_at(i) {
+      i = i + 1;
+    } else {
+      same = FALSE;
+      i = a.byte_len;
+    }
+  }
+  same
+}
+
+// syscall に渡すために使ったスクラッチ領域を捨てる。
+pub(package) fn host_release() {
+  scratch_release();
+}
+
+// --- 数値から文字列へ ---------------------------------------------------------
+
+// 10 進で書く (`-12`)。
+pub(package) fn int_to_string(n: Int) -> String {
+  // 正の数を負にしてから桁を取る (`-2147483648` は正にできないため)。
+  let m = n;
+  if m > 0 {
+    m = 0 - m;
+  } else {
+  }
+  let reversed: Vec[Int] = Vec::new();
+  push_digit(reversed, m);
+  m = m / 10;
+  while m < 0 {
+    push_digit(reversed, m);
+    m = m / 10;
+  }
+  let codes: Vec[Int] = Vec::new();
+  if n < 0 {
+    codes.push(45);
+  } else {
+  }
+  push_reversed(codes, reversed);
+  String::from_ascii(codes)
+}
+
+// 0 以下の `m` の 1 の位の数字を足す (`i32.rem_s` は負の余りを返す)。
+fn push_digit(out: Vec[Int], m: Int) {
+  out.push(48 + (0 - (m % 10)));
+}
+
+fn push_reversed(out: Vec[Int], reversed: Vec[Int]) {
+  let i = reversed.len();
+  while i > 0 {
+    i = i - 1;
+    out.push(code_at(reversed, i));
+  }
+}
+
+// 0 以上の整数の数字を足す。
+fn push_uint(out: Vec[Int], n: Int) {
+  let reversed: Vec[Int] = Vec::new();
+  push_digit(reversed, 0 - n);
+  let m = (0 - n) / 10;
+  while m < 0 {
+    push_digit(reversed, m);
+    m = m / 10;
+  }
+  push_reversed(out, reversed);
+}
+
+fn push_zeros(out: Vec[Int], count: Int) {
+  let i = 0;
+  while i < count {
+    out.push(48);
+    i = i + 1;
+  }
+}
+
+// `digits` の `from` 番目から `to` 番目の手前までを足す。
+fn push_range(out: Vec[Int], digits: Vec[Int], from: Int, to: Int) {
+  let i = from;
+  while i < to {
+    out.push(code_at(digits, i));
+    i = i + 1;
+  }
+}
+
+// f32 として往復できる最短の 10 進表記 (`0.3` は `"0.3"`)。
+//
+// 指数表記に切り替える範囲と `NaN` / `Infinity` の綴りは JavaScript の `Number.prototype.toString` と同じ:
+// 小数点の位置 n (値 = 0.d1d2… × 10^n) が -6 < n ≤ 21 なら固定小数点、それ以外は `1.5e-7` / `1e+21`。
+pub(package) fn float_to_string(x: Float) -> String {
+  if f32_is_nan(x) {
+    "NaN"
+  } else {
+    if x == 0.0 {
+      // -0 も "0"。
+      "0"
+    } else {
+      finite_or_infinite_to_string(x)
+    }
+  }
+}
+
+fn finite_or_infinite_to_string(x: Float) -> String {
+  let negative = x < 0.0;
+  let a = x;
+  if negative {
+    a = 0.0 - x;
+  } else {
+  }
+  if f32_is_infinite(a) {
+    if negative {
+      "-Infinity"
+    } else {
+      "Infinity"
+    }
+  } else {
+    positive_to_string(a, negative)
+  }
+}
+
+fn positive_to_string(a: Float, negative: Bool) -> String {
+  // 値 = s × 10^q。s は最短の桁。
+  let s = f32_shortest(a, FALSE);
+  let q = f32_shortest(a, TRUE);
+  let digits: Vec[Int] = Vec::new();
+  push_uint(digits, s);
+  // 末尾の 0 は指数に回す。
+  let trimming = TRUE;
+  while trimming {
+    if digits.len() > 1 {
+      if code_at(digits, digits.len() - 1) == 48 {
+        let _zero = digits.pop();
+        q = q + 1;
+      } else {
+        trimming = FALSE;
+      }
+    } else {
+      trimming = FALSE;
+    }
+  }
+  let k = digits.len();
+  // 小数点の位置: 値 = 0.d1d2…dk × 10^n。
+  let n = q + k;
+
+  let out: Vec[Int] = Vec::new();
+  if negative {
+    out.push(45);
+  } else {
+  }
+  if fixed_notation(k, n) {
+    if k <= n {
+      // 整数: 数字の後ろに 0 を足す。
+      push_range(out, digits, 0, k);
+      push_zeros(out, n - k);
+    } else {
+      if n > 0 {
+        // 小数点が数字の途中にある。
+        push_range(out, digits, 0, n);
+        out.push(46);
+        push_range(out, digits, n, k);
+      } else {
+        // 0.000ddd
+        out.push(48);
+        out.push(46);
+        push_zeros(out, 0 - n);
+        push_range(out, digits, 0, k);
+      }
+    }
+  } else {
+    // 指数表記: d.ddde+x
+    push_range(out, digits, 0, 1);
+    if k > 1 {
+      out.push(46);
+      push_range(out, digits, 1, k);
+    } else {
+    }
+    out.push(101);
+    let e = n - 1;
+    if e < 0 {
+      out.push(45);
+      push_uint(out, 0 - e);
+    } else {
+      out.push(43);
+      push_uint(out, e);
+    }
+  }
+  String::from_ascii(out)
+}
+
+fn fixed_notation(k: Int, n: Int) -> Bool {
+  if n <= 21 {
+    n > -6
+  } else {
+    FALSE
+  }
+}
+
+// --- wasm の基本操作 ---------------------------------------------------------
+
+[[native(arch="wasm")]]
+{{
+  ;; 動的な文字列の中身 (UTF-8)。
+  (type $biwa.bytes (array (mut i8)))
+
+  ;; スクラッチ領域の次の空き。0 なら `__biwa_static_end` から始める。
+  ;; syscall の wrapper が使い、戻った後に `host_release` で 0 に戻す (再入は無いので単純な bump で足りる)。
+  (global $biwa.scratch_top (mut i32) (i32.const 0))
+
+  ;; 10^k (k >= 0)。
+  (func $biwa.pow10 (param $k i32) (result f64)
+    (local $r f64)
+    f64.const 1
+    local.set $r
+    block $done
+      loop $next
+        local.get $k
+        i32.eqz
+        br_if $done
+        local.get $r
+        f64.const 10
+        f64.mul
+        local.set $r
+        local.get $k
+        i32.const 1
+        i32.sub
+        local.set $k
+        br $next
+      end
+    end
+    local.get $r)
+
+  ;; s × 10^q
+  (func $biwa.scale_up (param $s f64) (param $q i32) (result f64)
+    local.get $q
+    i32.const 0
+    i32.ge_s
+    if (result f64)
+      local.get $s
+      local.get $q
+      call $biwa.pow10
+      f64.mul
+    else
+      local.get $s
+      i32.const 0
+      local.get $q
+      i32.sub
+      call $biwa.pow10
+      f64.div
+    end)
+
+  ;; d × 10^-q
+  (func $biwa.scale_down (param $d f64) (param $q i32) (result f64)
+    local.get $q
+    i32.const 0
+    i32.ge_s
+    if (result f64)
+      local.get $d
+      local.get $q
+      call $biwa.pow10
+      f64.div
+    else
+      local.get $d
+      i32.const 0
+      local.get $q
+      i32.sub
+      call $biwa.pow10
+      f64.mul
+    end)
+
+  ;; 10^k <= d < 10^(k+1) となる k (d > 0)。
+  (func $biwa.dec_exp (param $d f64) (result i32)
+    (local $k i32)
+    ;; 2 進の指数から見積もってから合わせる。
+    local.get $d
+    i64.reinterpret_f64
+    i64.const 52
+    i64.shr_u
+    i64.const 2047
+    i64.and
+    i32.wrap_i64
+    i32.const 1023
+    i32.sub
+    f64.convert_i32_s
+    f64.const 0.30102999566398114
+    f64.mul
+    f64.floor
+    i32.trunc_f64_s
+    local.set $k
+    block $up_done
+      loop $up
+        f64.const 1
+        local.get $k
+        i32.const 1
+        i32.add
+        call $biwa.scale_up
+        local.get $d
+        f64.le
+        i32.eqz
+        br_if $up_done
+        local.get $k
+        i32.const 1
+        i32.add
+        local.set $k
+        br $up
+      end
+    end
+    block $down_done
+      loop $down
+        f64.const 1
+        local.get $k
+        call $biwa.scale_up
+        local.get $d
+        f64.gt
+        i32.eqz
+        br_if $down_done
+        local.get $k
+        i32.const 1
+        i32.sub
+        local.set $k
+        br $down
+      end
+    end
+    local.get $k)
+
+  ;; 正の有限の f32 を、往復できる最短の桁 s と指数 q (値 = s × 10^q) にする。
+  ;; 桁の数 p を 1 から増やし、d / 10^q を丸めた s を f32 に戻して元と一致したところで止める。
+  ;; f32 は 9 桁あれば必ず往復できる。$want_q が 0 なら s、そうでなければ q を返す。
+  (func $biwa.f32_shortest (param $x f32) (param $want_q i32) (result i32)
+    (local $d f64)
+    (local $k i32)
+    (local $p i32)
+    (local $q i32)
+    (local $s f64)
+    local.get $x
+    f64.promote_f32
+    local.set $d
+    local.get $d
+    call $biwa.dec_exp
+    local.set $k
+    i32.const 1
+    local.set $p
+    block $found
+      loop $next
+        local.get $k
+        local.get $p
+        i32.sub
+        i32.const 1
+        i32.add
+        local.set $q
+        local.get $d
+        local.get $q
+        call $biwa.scale_down
+        f64.nearest
+        local.set $s
+        local.get $s
+        local.get $q
+        call $biwa.scale_up
+        f32.demote_f64
+        local.get $x
+        f32.eq
+        br_if $found
+        local.get $p
+        i32.const 9
+        i32.ge_s
+        br_if $found
+        local.get $p
+        i32.const 1
+        i32.add
+        local.set $p
+        br $next
+      end
+    end
+    local.get $want_q
+    if (result i32)
+      local.get $q
+    else
+      local.get $s
+      i32.trunc_sat_f64_u
+    end)
+}}
+
+[[native(arch="wasm")]]
+fn f32_shortest(x: Float, want_exponent: Bool) -> Int {{
+  local.get 0
+  local.get 1
+  call $biwa.f32_shortest
+}}
+
+[[native(arch="wasm")]]
+fn f32_is_nan(x: Float) -> Bool {{
+  local.get 0
+  local.get 0
+  f32.ne
+}}
+
+// 正の数を渡す。
+[[native(arch="wasm")]]
+fn f32_is_infinite(x: Float) -> Bool {{
+  local.get 0
+  f32.const inf
+  f32.eq
+}}
+
+[[native(arch="wasm")]]
+fn bytes_null() -> Bytes {{
+  ref.null $biwa.bytes
+}}
+
+[[native(arch="wasm")]]
+fn bytes_is_null(b: Bytes) -> Bool {{
+  local.get 0
+  ref.is_null
+}}
+
+// 長さ `len` の 0 で埋めたバイト列。
+[[native(arch="wasm")]]
+fn bytes_new(len: Uint) -> Bytes {{
+  local.get 0
+  array.new_default $biwa.bytes
+}}
+
+[[native(arch="wasm")]]
+fn bytes_get(b: Bytes, i: Uint) -> Uint {{
+  local.get 0
+  local.get 1
+  array.get_u $biwa.bytes
+}}
+
+[[native(arch="wasm")]]
+fn bytes_set(b: Bytes, i: Uint, v: Uint) {{
+  local.get 0
+  local.get 1
+  local.get 2
+  array.set $biwa.bytes
+}}
+
+[[native(arch="wasm")]]
+fn bytes_copy(dst: Bytes, dst_index: Uint, src: Bytes, src_index: Uint, len: Uint) {{
+  local.get 0
+  local.get 1
+  local.get 2
+  local.get 3
+  local.get 4
+  array.copy $biwa.bytes $biwa.bytes
+}}
+
+// 線形メモリの `ptr` から `len` バイトを `dst` の `dst_index` からに写す。
+[[native(arch="wasm")]]
+fn bytes_from_memory(dst: Bytes, dst_index: Uint, ptr: Uint, len: Uint) {{
+  (local $i i32)
+  block $done
+    loop $next
+      local.get $i
+      local.get 3
+      i32.ge_u
+      br_if $done
+      local.get 0
+      local.get 1
+      local.get $i
+      i32.add
+      local.get 2
+      local.get $i
+      i32.add
+      i32.load8_u
+      array.set $biwa.bytes
+      local.get $i
+      i32.const 1
+      i32.add
+      local.set $i
+      br $next
+    end
+  end
+}}
+
+// `src` の先頭から `len` バイトを線形メモリの `ptr` からに写す。
+[[native(arch="wasm")]]
+fn bytes_to_memory(src: Bytes, ptr: Uint, len: Uint) {{
+  (local $i i32)
+  block $done
+    loop $next
+      local.get $i
+      local.get 2
+      i32.ge_u
+      br_if $done
+      local.get 1
+      local.get $i
+      i32.add
+      local.get 0
+      local.get $i
+      array.get_u $biwa.bytes
+      i32.store8
+      local.get $i
+      i32.const 1
+      i32.add
+      local.set $i
+      br $next
+    end
+  end
+}}
+
+[[native(arch="wasm")]]
+fn mem_load8(ptr: Uint) -> Uint {{
+  local.get 0
+  i32.load8_u
+}}
+
+// スクラッチ領域から `len` バイトを取り、先頭を返す。足りなければ memory を伸ばす。
+[[native(arch="wasm")]]
+fn scratch_alloc(len: Uint) -> Uint {{
+  (local $ptr i32)
+  (local $end i32)
+  (local $have i32)
+  global.get $biwa.scratch_top
+  i32.eqz
+  if
+    global.get $__biwa_static_end
+    global.set $biwa.scratch_top
+  end
+  global.get $biwa.scratch_top
+  local.set $ptr
+  local.get $ptr
+  local.get 0
+  i32.add
+  local.set $end
+  memory.size
+  i32.const 16
+  i32.shl
+  local.set $have
+  local.get $end
+  local.get $have
+  i32.gt_u
+  if
+    local.get $end
+    local.get $have
+    i32.sub
+    i32.const 65535
+    i32.add
+    i32.const 16
+    i32.shr_u
+    memory.grow
+    i32.const -1
+    i32.eq
+    if
+      unreachable
+    end
+  end
+  ;; 次の確保は 8 バイト境界から。
+  local.get $end
+  i32.const 7
+  i32.add
+  i32.const -8
+  i32.and
+  global.set $biwa.scratch_top
+  local.get $ptr
+}}
+
+[[native(arch="wasm")]]
+fn scratch_release() {{
+  i32.const 0
+  global.set $biwa.scratch_top
+}}

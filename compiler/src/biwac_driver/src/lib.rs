@@ -639,6 +639,7 @@ fn load_analyze_and_codegen_single_package(
                 &dep_mirs,
                 &entrypoints,
                 &host_exports,
+                &lang_items,
                 interner,
             )?;
             println!(
@@ -662,6 +663,7 @@ fn load_analyze_and_codegen_single_package(
             &dep_mirs,
             &entrypoints,
             &host_exports,
+            &lang_items,
             interner,
         )?;
 
@@ -785,6 +787,7 @@ fn monomorphize_program(
     dep_mirs: &[(PackageId, biwac_mir::Mir)],
     entrypoints: &biwac_entrypoint::Entrypoints,
     host_exports: &biwac_host_export::HostExportTable,
+    lang_items: &biwac_lang_item::LangItemTable,
     interner: &mut IdentInterner,
 ) -> Result<biwac_mir::MonoMir, ()> {
     // 根はランタイムが名前で呼ぶ `fn main()` と、host export された関数である。
@@ -797,6 +800,12 @@ fn monomorphize_program(
         .iter()
         .filter_map(|s| entrypoints.get(*s))
         .chain(host_exports.iter().map(|(def_id, _)| def_id))
+        // 文字列リテラルはこの関数の呼び出しに落ちる (`emit` が呼ぶ)。MIR の上では呼ばれないので根に足す。
+        .chain(
+            lang_items
+                .get(&biwac_lang_item::LangItem::StringStatic)
+                .map(biwac_span::ValDefId::new),
+        )
         .collect();
 
     let deps: Vec<(PackageId, &DepMetadata, &biwac_mir::Mir)> = dep_mirs

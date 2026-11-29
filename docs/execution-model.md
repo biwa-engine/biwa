@@ -346,27 +346,27 @@ E の後半 (JSPI) を採らなかった理由:
 
 ### ホストが埋める import
 
-| 名前空間       | 名前                             | 区分         | 実行される場所                    |
-| -------------- | -------------------------------- | ------------ | --------------------------------- |
-| `biwa:runtime` | `string_const`                   | -            | Worker (memory から UTF-8 を復号) |
-| `biwa:engine`  | `sys_content_push_text` ほか     | 積んで返る   | Main                              |
-| `biwa:engine`  | `sys_timeline_wait_click`                       | **中断する** | Main                              |
-| `biwa:engine`  | `sys_create_image`               | 積んで返る   | Main                              |
-| `biwa:engine`  | `sys_string_concat`              | -            | Worker                            |
-| `biwa:engine`  | `sys_int_to_string` ほか         | -            | Worker                            |
-| `biwa:engine`  | `sys_map_insert` / `sys_map_get` | -            | Worker                            |
+| 名前空間      | 名前                         | 区分         | 実行される場所                         |
+| ------------- | ---------------------------- | ------------ | -------------------------------------- |
+| `biwa:engine` | `sys_content_push_text` ほか | 積んで返る   | Main (文字列は Worker で UTF-8 を復号) |
+| `biwa:engine` | `sys_timeline_wait_click`    | **中断する** | Main                                   |
+| `biwa:engine` | `sys_canvas_object_create`   | 積んで返る   | Main (id の採番のみ Worker)            |
 
-`biwa:engine` の名前空間と名前は **std とエンジンの取り決め**であり、
+import は `biwa:engine` だけである。名前空間と名前は **std とエンジンの取り決め**であり、
 std が `[[native(arch="wasm")]]` の中に import 文を自分で書き、
 コンパイラはそれをそのまま生成物の先頭に置く。
-`biwa:runtime` だけは std ではなくコンパイラ自身が要求するもので、
-今のところ文字列リテラルの実体化 (データセグメント上のバイト列 → JS 文字列) だけである。
 
-Worker 側で実行するものを分けているのは速さのためではなく、
-`externref` / `anyref` が JS のオブジェクト参照そのもので、
-**スレッド境界を越えられない**からである。
-`String` は externref、`Map` / `Option` も externref / anyref なので、
-それらを触るだけの操作は wasm と同じスレッドに置くしかない。
+**値の中身はすべて wasm の側にある** (ABI 4)。`String` / `Vec` / `Map` は std の struct で、
+WasmGC のヒープと線形メモリに置かれる。ホストに渡るのはプリミティブ (i32 / f32)、
+線形メモリ上の文字列 `(ptr, byte_len)`、中身を見ない参照 (funcref / anyref の `retain`) だけである。
+
+- 線形メモリは `[0, __biwa_static_end)` が文字列リテラルの静的プール (読み取り専用の約束)、
+  その後ろが std のスクラッチ領域である。動的な文字列は syscall の前にスクラッチへ写され、戻ると捨てられる。
+- Worker は文字列を取る syscall (`contract.ts` の `STRING_ARGS`) の `(ptr, byte_len)` を**呼ばれたその場で**復号し、
+  1 つの JS 文字列に置き換えてからメインスレッドへ投げる (cast は溜めてから送るので、後ではスクラッチが残っていない)。
+- 以前は `String` が externref (JS の文字列) で、`biwa:runtime` の `string_const` と、
+  値を触るだけの `local` 区分の syscall (`sys_string_*`、`sys_vec_*`、`sys_map_*`、`sys_*_to_string`) があった。
+  どれも無くなった。
 
 import object は `WebAssembly.Module.imports()` を見てから組み立てる。
 std に native を足したとき、`LinkError` ではなく
@@ -376,7 +376,7 @@ std に native を足したとき、`LinkError` ではなく
 
 ```
 src/engine/vm/wasm/
-  contract.ts  # import 名 → 区分 (local / cast / call)。std との合意点
+  contract.ts  # import 名 → 区分 (cast / alloc / retain / call) と文字列の引数の位置。std との合意点
   bridge.ts    # SAB のプロトコル。Worker 側の窓口と Main 側の書き戻し
   worker.ts    # wasm の instantiate と実行。ここが VM の中
   host.ts      # Main 側の kernel。syscall を api/* に流す
@@ -396,8 +396,6 @@ TypeScript (deprecated) を読み込む経路は無い (2026-11-07)。
   scene が `g` のフィールドを読むと trap する。
   コンパイラ側に初期 `Game` を組み立てる入口 (export) が要る。
 - **ブロッキング syscall の戻り値は JSON にできる値に限られる** (上述)。
-- std の `sys_map_get` は戻り値を `anyref` と宣言しているが、
-  実際に入るのは `externref` (JS の値) である。現状到達しない。
 
 ## セーブ・ロード
 

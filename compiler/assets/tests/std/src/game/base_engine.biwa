@@ -17,33 +17,19 @@
 {{
   (import "biwa:engine" "sys_content_push_text"
     (func $sys_content_push_text
-      (param externref f32 i32 f32 i32 i32 i32 i32 i32)))
+      (param i32 i32 f32 i32 f32 i32 i32 i32 i32 i32)))
   (import "biwa:engine" "sys_content_flush" (func $sys_content_flush))
   (import "biwa:engine" "sys_content_clear" (func $sys_content_clear))
   (import "biwa:engine" "sys_wait" (func $sys_wait))
   (import "biwa:engine" "sys_create_object"
     (func $sys_create_object
-      (param externref i32 i32 i32 i32 i32 i32 i32) (result i32)))
+      (param i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
   (import "biwa:engine" "sys_delete_object" (func $sys_delete_object (param i32 i32)))
   (import "biwa:engine" "sys_add_transition"
     (func $sys_add_transition (param i32 i32 i32 i32 i32 i32)))
   (import "biwa:engine" "sys_start_transitions" (func $sys_start_transitions (param i32)))
   (import "biwa:engine" "sys_await_transitions" (func $sys_await_transitions))
   (import "biwa:engine" "sys_sleep" (func $sys_sleep (param i32)))
-  (import "biwa:engine" "sys_string_concat"
-    (func $sys_string_concat (param externref externref) (result externref)))
-  (import "biwa:engine" "sys_int_to_string"
-    (func $sys_int_to_string (param i32) (result externref)))
-  (import "biwa:engine" "sys_float_to_string"
-    (func $sys_float_to_string (param f32) (result externref)))
-  (import "biwa:engine" "sys_vec_new" (func $sys_vec_new (result externref)))
-  (import "biwa:engine" "sys_vec_of" (func $sys_vec_of (param anyref) (result externref)))
-  (import "biwa:engine" "sys_vec_push" (func $sys_vec_push (param externref anyref)))
-  (import "biwa:engine" "sys_vec_len" (func $sys_vec_len (param externref) (result i32)))
-  (import "biwa:engine" "sys_vec_get"
-    (func $sys_vec_get (param externref i32) (result anyref)))
-  (import "biwa:engine" "sys_map_insert" (func $sys_map_insert (param externref anyref anyref)))
-  (import "biwa:engine" "sys_map_get" (func $sys_map_get (param externref anyref) (result anyref)))
 }}
 
 import package::string::String;
@@ -65,9 +51,10 @@ import package::game::window::Size;
 //
 // 読み込みは非同期だが、この呼び出しは待たない。
 // 読み込みに失敗しても id は返る (ゲーム側にできることが無いため)。
+// 文字列は線形メモリ上の `(ptr, byte_len)` で渡す。
 [[native(arch="wasm")]]
-pub fn sys_create_object(
-  path: String, layer: Uint,
+fn sys_create_object_raw(
+  path_ptr: Uint, path_len: Uint, layer: Uint,
   x: Int, y: Int, w: Int, h: Int, alpha: Int, theta: Int,
 ) -> Uint {{
   local.get 0
@@ -78,8 +65,18 @@ pub fn sys_create_object(
   local.get 5
   local.get 6
   local.get 7
+  local.get 8
   call $sys_create_object
 }}
+
+pub fn sys_create_object(
+  path: String, layer: Uint,
+  x: Int, y: Int, w: Int, h: Int, alpha: Int, theta: Int,
+) -> Uint {
+  let id = sys_create_object_raw(path.host_ptr(), path.host_len(), layer, x, y, w, h, alpha, theta);
+  package::string::host_release();
+  id
+}
 
 pub struct X {
   pub x: Size,
@@ -177,8 +174,8 @@ pub fn sleep(ms: Uint) {{
 //   1 語に詰めないのは、biwa にビット演算が無く、
 //   算術で詰めると `a` が i32 の符号を跨ぐためである
 [[native(arch="wasm")]]
-pub fn sys_content_push_text(
-  text: String, speed: Float,
+fn sys_content_push_text_raw(
+  text_ptr: Uint, text_len: Uint, speed: Float,
   size_unit: Uint, size_value: Float,
   weight: Uint,
   r: Uint, g: Uint, b: Uint, a: Uint,
@@ -192,8 +189,19 @@ pub fn sys_content_push_text(
   local.get 6
   local.get 7
   local.get 8
+  local.get 9
   call $sys_content_push_text
 }}
+
+pub fn sys_content_push_text(
+  text: String, speed: Float,
+  size_unit: Uint, size_value: Float,
+  weight: Uint,
+  r: Uint, g: Uint, b: Uint, a: Uint,
+) {
+  sys_content_push_text_raw(text.host_ptr(), text.host_len(), speed, size_unit, size_value, weight, r, g, b, a);
+  package::string::host_release();
+}
 
 // 積まれた content をまとめて出し始める。
 [[native(arch="wasm")]]
@@ -220,17 +228,12 @@ pub fn wait() {{
 
 // --- 値の変換 --------------------------------------------------------------
 //
-// エンジン呼び出しではなく、wasm の値に対する操作である。
-// `String` の実体はホスト側にしか無いので、数値から作るのもホストに頼む。
+// 文字列の中身は wasm の側にあるので、数値からの変換も std で行う (`std::string`)。
 
-[[native(arch="wasm")]]
-pub fn int_to_string(val: Int) -> String {{
-  local.get 0
-  call $sys_int_to_string
-}}
+pub fn int_to_string(val: Int) -> String {
+  package::string::int_to_string(val)
+}
 
-[[native(arch="wasm")]]
-pub fn float_to_string(val: Float) -> String {{
-  local.get 0
-  call $sys_float_to_string
-}}
+pub fn float_to_string(val: Float) -> String {
+  package::string::float_to_string(val)
+}
