@@ -212,7 +212,7 @@ images.len()
 
 `Vec[T]` は std の struct で、固定長の配列 `Array[T]` (lang item `array`) を倍々で伸ばして使う。
 中身は wasm 側 (WasmGC の配列) にあり、ホストは関わらない。要素の型に制限は無い (`Vec[Int]`、`Vec[String]`、関数型も入る)。
-`Array[T]` もそのまま使える (`Array::new(len, value)`、`at` / `set` / `len` / `copy_from`。範囲外は trap)。
+`Array[T]` は `pub(package)` で、std の中だけで使う部品である (利用者には `Vec` だけを見せ、同じ種類の列の API を 2 つ並べない)。
 
 `Map[K, V]` も std の struct で、キーは `std::ops::Eq` で**中身で**比べる (今は線形に探す)。
 `Eq` は `Int` (`Uint`)、`Float`、`Bool`、`String` に実装してある。

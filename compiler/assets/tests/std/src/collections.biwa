@@ -9,17 +9,20 @@ import package::ops::Eq;
 // (native の本体は使わない)。要素は生の型のまま入るので、`Array[Int]` も `Array[String]` も書ける。
 // 範囲外の添字で読み書きすると、実行を打ち切る (wasm の trap)。
 //
-// 長さは作るときに決まり、変わらない。伸びる列が要るときは `Vec` を使う。
+// 長さは作るときに決まり、変わらない。
+//
+// std の中だけで使う部品である (`Vec` / `Map` などをこの上に書く)。利用者には `Vec` を見せ、
+// 同じ種類の列の API を 2 つ並べない。
 [[lang="array"]]
 [[native(arch="wasm")]]
-pub type Array[T] = {{
+pub(package) type Array[T] = {{
   (; lang item `array`: the compiler emits (array (mut T)) for each T ;)
 }};
 
 impl[T] Array[T] {
   // 長さ `len` の配列を、すべて `value` で埋めて作る。
   [[native(arch="wasm")]]
-  pub fn new(len: Uint, value: T) -> Self {{
+  pub(package) fn new(len: Uint, value: T) -> Self {{
     local.get 1
     local.get 0
     array.new %heap:ret%
@@ -27,19 +30,19 @@ impl[T] Array[T] {
 
   // 長さ 0 の配列。
   [[native(arch="wasm")]]
-  pub fn empty() -> Self {{
+  pub(package) fn empty() -> Self {{
     i32.const 0
     array.new_default %heap:ret%
   }}
 
   [[native(arch="wasm")]]
-  pub fn len(self) -> Uint {{
+  pub(package) fn len(self) -> Uint {{
     local.get 0
     array.len
   }}
 
   // `index` 番目の値。範囲外なら None。
-  pub fn get(self, index: Uint) -> Option[T] {
+  pub(package) fn get(self, index: Uint) -> Option[T] {
     if index < self.len() {
       Some(self.at(index))
     } else {
@@ -49,7 +52,7 @@ impl[T] Array[T] {
 
   // `index` 番目の値。範囲外なら実行を打ち切る。
   [[native(arch="wasm")]]
-  pub fn at(self, index: Uint) -> T {{
+  pub(package) fn at(self, index: Uint) -> T {{
     local.get 0
     local.get 1
     array.get %heap:param0%
@@ -57,7 +60,7 @@ impl[T] Array[T] {
 
   // `index` 番目を `value` にする。範囲外なら実行を打ち切る。
   [[native(arch="wasm")]]
-  pub fn set(self, index: Uint, value: T) {{
+  pub(package) fn set(self, index: Uint, value: T) {{
     local.get 0
     local.get 1
     local.get 2
@@ -66,7 +69,7 @@ impl[T] Array[T] {
 
   // `src` の `src_index` から `len` 個を、この配列の `index` からに写す。範囲外なら実行を打ち切る。
   [[native(arch="wasm")]]
-  pub fn copy_from(self, index: Uint, src: Self, src_index: Uint, len: Uint) {{
+  pub(package) fn copy_from(self, index: Uint, src: Self, src_index: Uint, len: Uint) {{
     local.get 0
     local.get 1
     local.get 2
