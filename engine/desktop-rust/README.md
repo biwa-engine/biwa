@@ -144,6 +144,20 @@ WasmGC の struct・externref の文字列・funcref のハンドラ・止まる
 - test1 は compile 約 55 ms、wasm の実行 0.5 ms 未満。
 - リリースのバイナリは 13.3 MB (wasmtime + Cranelift、LTO、strip)。
 
+**ABI 4 (値の中身を wasm の側に移した後) の再測定** (2026-11-29、同じ 4 コアの Linux サーバ、リリースビルドで 3 回ずつ):
+文字列・Vec・struct はもうホストを通らないので、ホスト呼び出しは約 600 万回から 118 回になった。
+
+|                               | wasm の実行 | 全体         | 最大 RSS |
+| ----------------------------- | ----------- | ------------ | -------- |
+| wasmtime (既定 = auto)        | 330〜350 ms | 360〜380 ms  | 53 MB    |
+| wasmtime (null = 回収しない)  | 270〜280 ms | 310 ms       | 233 MB   |
+| V8 (node)                     | 115〜160 ms | 115〜160 ms  | —        |
+
+- ホスト呼び出しがほとんど無いので、「最大の間隔」はもう GC の停止ではなく、シーンの区切りの間の処理全体 (約 200 ms) を表す。
+  GC の停止を見るには、wasm の中に時刻を取る手段 (または GC のイベント) が要る。
+- 循環 (自分自身を指す Vec を持つ struct を作って捨てる) も既定の collector で回収される。DRC (`--collector drc`) は循環を回収しない
+  (`~/memo/biwa-memory-buffer-redesign.md` §7.7)。
+
 ### 段 3: 文字 — 済
 
 test1 の scene の Message Window をウィンドウに描き、クリックで進められる
