@@ -338,4 +338,9 @@ lang_item_table!(
     // `>>` の展開先。引数は (game) で、ジェネリック引数は `Game[S]` の 1 つ。
     ContentFlushAndWait, "content_flush_and_wait",
         LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
+
+    // 固定長の配列 `Array[T]`。native 型として宣言し、本体は使わない。
+    // wasm では単相化ごとに `(array (mut T))` の型を作る (`Vec` などはこの上に std で書く)。
+    // native の本体からは `%heap:param0%` / `%heap:ret%` でその型の名前を引く。
+    Array,     "array",     LangItemKind::Ty, LangItemGenericRequirement::Exact(1);
 );

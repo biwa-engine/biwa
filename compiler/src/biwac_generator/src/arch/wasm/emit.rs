@@ -17,6 +17,7 @@
 //! | struct | `(ref null $S)` — WasmGC の struct |
 //! | native 型 (`String` / `Option` など) | その native 本体に書かれた wasm 型 |
 //! | 関数型 `fn(A) -> B` | `(ref null $F)` — 型付き関数参照。`$F` は `(func (param A) (result B))` |
+//! | `Array[T]` (lang item `array`) | `(ref null $A)` — WasmGC の配列。`$A` は `(array (mut T))` で、単相化ごとに 1 つ |
 //!
 //! 関数型の値は `ref.func` で作り、`call_ref` で呼ぶ。
 //! 関数型の定義は struct と同じ再帰グループに置く (互いに参照しうるため)。
@@ -92,8 +93,12 @@ pub fn emit(
     mono: &MonoMir,
     mangler: &Mangler,
     host_exports: &biwac_host_export::HostExportTable,
+    lang_items: &biwac_lang_item::LangItemTable,
 ) -> Result<String, WasmError> {
-    Emitter::new(mono, mangler, host_exports).run()
+    let array = lang_items
+        .get(&biwac_lang_item::LangItem::Array)
+        .map(TyDefId::new);
+    Emitter::new(mono, mangler, host_exports, array).run()
 }
 
 struct Emitter<'a> {
@@ -109,6 +114,8 @@ struct Emitter<'a> {
     variant_ty_names: HashMap<(TyInstanceKey, u32), String>,
     /// 具体型 → native 本体に書かれた wasm 型 (native type alias のみ)。
     native_tys: HashMap<TyInstanceKey, String>,
+    /// `Array[T]` の実体 → wasm の配列型の名前。並びは発見順 (出力を決定的にするため)。
+    array_tys: Vec<(TyInstanceKey, String)>,
     /// 文字列リテラルの (線形メモリ上の先頭, バイト長)。
     strings: Vec<(u32, u32)>,
     /// 関数型 → wasm の関数型の名前。並びは出現順 (出力を決定的にするため)。
@@ -130,6 +137,7 @@ impl<'a> Emitter<'a> {
         mono: &'a MonoMir,
         mangler: &'a Mangler<'a>,
         host_exports: &'a biwac_host_export::HostExportTable,
+        array: Option<TyDefId>,
     ) -> Self {
         // 名前は実体の索引を添えて一意にする。
         // 同じシンボルでもジェネリック引数が違えば別の関数になるためである。
@@ -145,6 +153,7 @@ impl<'a> Emitter<'a> {
 
         let mut ty_names = HashMap::new();
         let mut native_tys = HashMap::new();
+        let mut array_tys = Vec::new();
         // enum のバリアントごとの子型の名前。(実体, バリアント番号) で引く。
         let mut variant_ty_names: HashMap<(TyInstanceKey, u32), String> = HashMap::new();
         for (i, def) in mono.types.iter().enumerate() {
@@ -162,6 +171,11 @@ impl<'a> Emitter<'a> {
                             .insert((def.key.clone(), n as u32), format!("{parent}.v{n}"));
                     }
                     ty_names.insert(def.key.clone(), parent);
+                }
+                // `Array[T]` は native 型として宣言されるが、本体は使わない。
+                // 要素の型ごとに配列型を作る。
+                MonoTyDefKind::Native { .. } if Some(def.key.def_id) == array => {
+                    array_tys.push((def.key.clone(), format!("__arr.a{i}")));
                 }
                 MonoTyDefKind::Native { code } => {
                     native_tys.insert(def.key.clone(), code.trim().to_string());
@@ -198,6 +212,11 @@ impl<'a> Emitter<'a> {
                 MonoTyDefKind::Native { .. } => {}
             }
         }
+        for (key, _) in &array_tys {
+            for ty in &key.args {
+                collect_fn_tys(ty, &mut fn_tys);
+            }
+        }
         for inst in &mono.instances {
             match &inst.item {
                 MirItem::Body(b) => {
@@ -232,6 +251,7 @@ impl<'a> Emitter<'a> {
             ty_names,
             variant_ty_names,
             native_tys,
+            array_tys,
             strings,
             fn_tys,
             referenced_fns: RefCell::new(BTreeSet::new()),
@@ -286,10 +306,20 @@ impl<'a> Emitter<'a> {
                 )
             })
             .collect();
-        if !defs.is_empty() || !self.fn_tys.is_empty() {
+        if !defs.is_empty() || !self.fn_tys.is_empty() || !self.array_tys.is_empty() {
             out.push_str("  (rec\n");
             for (fty, name) in &self.fn_tys {
                 let _ = writeln!(out, "    (type ${name} (func{}))", self.fn_sig(fty)?);
+            }
+            for (key, name) in &self.array_tys {
+                let elem = key.args.first().ok_or_else(|| WasmError::UnsupportedType {
+                    ty: "Array without an element type (this is a compiler bug)".to_string(),
+                })?;
+                let _ = writeln!(
+                    out,
+                    "    (type ${name} (array (mut {})))",
+                    self.wasm_ty(elem)?
+                );
             }
             for def in &defs {
                 let name = &self.ty_names[&def.key];
@@ -391,6 +421,8 @@ impl<'a> Emitter<'a> {
                     args: dt.genargs.clone(),
                 };
                 if let Some(name) = self.ty_names.get(&key) {
+                    format!("(ref null ${name})")
+                } else if let Some((_, name)) = self.array_tys.iter().find(|(k, _)| *k == key) {
                     format!("(ref null ${name})")
                 } else if let Some(native) = self.native_tys.get(&key) {
                     native.clone()
@@ -503,6 +535,8 @@ impl<'a> Emitter<'a> {
     ///
     /// - `%ret%`      戻り値の型
     /// - `%param0%`.. 引数の型。番号は `local.get` と同じで、self があれば 0 が self
+    /// - `%heap:ret%` / `%heap:param0%`.. その型が参照型 `(ref null $X)` なら、ヒープ型の名前 `$X`。
+    ///   `array.get` / `struct.new` などの即値に要る (`Array[T]` の native が使う)
     ///
     /// wat に `%` は現れないので、区切りとして使っている。
     fn expand_native_placeholders(&self, n: &NativeItem) -> Result<String, WasmError> {
@@ -513,19 +547,28 @@ impl<'a> Emitter<'a> {
 
         let mut out = body.clone();
 
-        if out.contains("%ret%") {
+        if out.contains("%ret%") || out.contains("%heap:ret%") {
             if Self::is_void(&n.rty) {
                 return Err(WasmError::UnsupportedType {
                     ty: "%ret% in a native with no return value".to_string(),
                 });
             }
-            out = out.replace("%ret%", &self.wasm_ty(&n.rty)?);
+            let wty = self.wasm_ty(&n.rty)?;
+            if out.contains("%heap:ret%") {
+                out = out.replace("%heap:ret%", heap_ty_of(&wty, "%heap:ret%")?);
+            }
+            out = out.replace("%ret%", &wty);
         }
 
         for (i, ty) in n.self_ty.iter().chain(n.args.iter()).enumerate() {
             let key = format!("%param{i}%");
-            if out.contains(&key) {
-                out = out.replace(&key, &self.wasm_ty(ty)?);
+            let heap = format!("%heap:param{i}%");
+            if out.contains(&key) || out.contains(&heap) {
+                let wty = self.wasm_ty(ty)?;
+                if out.contains(&heap) {
+                    out = out.replace(&heap, heap_ty_of(&wty, &heap)?);
+                }
+                out = out.replace(&key, &wty);
             }
         }
 
@@ -1381,4 +1424,17 @@ fn escape_data(s: &str) -> String {
         }
     }
     out
+}
+
+/// `(ref null $X)` からヒープ型の名前 `$X` を取り出す。参照型でなければ誤り。
+fn heap_ty_of<'s>(wasm_ty: &'s str, placeholder: &str) -> Result<&'s str, WasmError> {
+    wasm_ty
+        .strip_prefix("(ref null ")
+        .and_then(|s| s.strip_suffix(')'))
+        .filter(|s| s.starts_with('$'))
+        .ok_or_else(|| WasmError::UnsupportedType {
+            ty: format!(
+                "{placeholder} for `{wasm_ty}`, which is not a reference to a named heap type"
+            ),
+        })
 }

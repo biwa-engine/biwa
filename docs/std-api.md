@@ -210,14 +210,12 @@ let found = images.get(1);   // Option[T]。範囲外なら none
 images.len()
 ```
 
-実体はホスト (Worker) が持つ JS の配列で、
-`sys_vec_*` として Worker 内で完結する syscall になっている。
-要素は `anyref` として渡るので、**wasm では要素の型は参照型 (struct) に限る**。
-(`Option[T]` はこの制約から外れた。enum になったため)
+`Vec[T]` は std の struct で、固定長の配列 `Array[T]` (lang item `array`) を倍々で伸ばして使う。
+中身は wasm 側 (WasmGC の配列) にあり、ホストは関わらない。要素の型に制限は無い (`Vec[Int]`、`Vec[String]`、関数型も入る)。
+`Array[T]` もそのまま使える (`Array::new(len, value)`、`at` / `set` / `len` / `copy_from`。範囲外は trap)。
 
-`get` は範囲を検査して `Option` を組み立てる。
-Option は enum なので native からは作れず、
-native が担うのは範囲を検査しない `get_unchecked` だけである。
+`Map[K, V]` も std の struct で、キーは `std::ops::Eq` で**中身で**比べる (今は線形に探す)。
+`Eq` は `Int` (`Uint`)、`Float`、`Bool`、`String` に実装してある。
 
 `Vec::new()` は要素の型が戻り値にしか現れないので、
 関数の中でどこからも決まらないと単相化できない (下記)。
@@ -226,7 +224,8 @@ native が担うのは範囲を検査しない `get_unchecked` だけである�
 native の本体では、単相化ごとに変わる型を **`%ret%`** で書ける
 (`%param0%`, `%param1%`, … も同様に引数の型になる。
 番号は `local.get` と同じで、self があれば 0 が self)。
-`get_unchecked` の `ref.cast %ret%` がこれである。
+**`%heap:ret%` / `%heap:param0%`** … は、その型が参照型 `(ref null $X)` のときのヒープ型の名前 `$X` になる。
+`Array` の `array.get %heap:param0%` などの即値に使う。
 
 ---
 

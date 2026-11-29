@@ -668,8 +668,8 @@ fn load_analyze_and_codegen_single_package(
         let mangler =
             biwac_generator::mangle::Mangler::new(&hir, interner, &srcs, &ext_pkgs_for_ty);
 
-        let wat =
-            biwac_generator::arch::wasm::emit(&mono, &mangler, &host_exports).map_err(|e| {
+        let wat = biwac_generator::arch::wasm::emit(&mono, &mangler, &host_exports, &lang_items)
+            .map_err(|e| {
                 eprintln!("Error: wasm code generation failed: {e}");
                 biwac_base::print_error_finish_message(1);
             })?;
