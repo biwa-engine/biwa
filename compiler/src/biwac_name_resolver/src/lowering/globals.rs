@@ -615,6 +615,7 @@ pub(super) fn lower_impl_block(
                     trait_genargs: trait_genargs.clone(),
                     vals,
                     span: impl_block.span.clone(),
+                    impl_genargs: impl_genargs.clone(),
                 });
         }
     }
@@ -986,7 +987,37 @@ fn check_trait_impl(
             continue;
         };
 
-        let expected = substitute_signature(&item.signature, &assigns);
+        // 宣言の `Self` は、impl ブロックの対象型として lower された型そのものにする。
+        // `TyKind::Defined(ty_def_id)` で代用すると、プリミティブ (`impl Uint: Eq`) では
+        // `TyKind::Int` と食い違う。
+        let mut assigns = assigns.clone();
+        if let Some(self_ty) = &actual.impl_self_ty {
+            assigns.insert(trait_def.self_gen, self_ty.kind.clone());
+        }
+        // 項目自身のジェネリック引数 (`fn a[C]`) は、宣言と実装で別の id が振られている。
+        // 位置で対応させ、宣言の側を実装の id に置き換えてから比べる (issue #4)。
+        if item.signature.genargs.len() != actual.genargs.len() {
+            errors.push(ResolveError::TraitItemSignatureMismatch {
+                name: item.name.id,
+                span: actual.span.clone(),
+                decl_span: item.signature.span.clone(),
+                detail: format!(
+                    "expected {} generic argument(s), found {}",
+                    item.signature.genargs.len(),
+                    actual.genargs.len()
+                ),
+            });
+            continue;
+        }
+        let loc_assigns: HashMap<LocalGenDefId, TyKind> = item
+            .signature
+            .genargs
+            .iter()
+            .zip(&actual.genargs)
+            .map(|(e, a)| (e.def_id, TyKind::LocGen(a.def_id)))
+            .collect();
+
+        let expected = substitute_signature(&item.signature, &assigns, &loc_assigns);
         if let Some(detail) = signature_mismatch(&expected, actual) {
             errors.push(ResolveError::TraitItemSignatureMismatch {
                 name: item.name.id,
@@ -1027,23 +1058,29 @@ fn find_signature<'a>(
     }
 }
 
-fn substitute_signature(sig: &FnSignature, assigns: &HashMap<GenDefId, TyKind>) -> FnSignature {
+fn substitute_signature(
+    sig: &FnSignature,
+    assigns: &HashMap<GenDefId, TyKind>,
+    loc_assigns: &HashMap<LocalGenDefId, TyKind>,
+) -> FnSignature {
+    let subst = |t: &Ty| {
+        t.clone()
+            .embody_by_gen_ty_id(assigns)
+            .embody_by_loc_gen_ty_id(loc_assigns)
+    };
     FnSignature {
         args: sig
             .args
             .iter()
             .map(|a| FnArgDecl {
                 id: a.id.clone(),
-                ty: a.ty.clone().embody_by_gen_ty_id(assigns),
+                ty: subst(&a.ty),
                 var_id: a.var_id,
             })
             .collect(),
         has_self: sig.has_self,
-        impl_self_ty: sig
-            .impl_self_ty
-            .clone()
-            .map(|t| t.embody_by_gen_ty_id(assigns)),
-        rty: sig.rty.clone().embody_by_gen_ty_id(assigns),
+        impl_self_ty: sig.impl_self_ty.as_ref().map(subst),
+        rty: subst(&sig.rty),
         genargs: sig.genargs.clone(),
         impl_genargs: sig.impl_genargs.clone(),
         span: sig.span.clone(),

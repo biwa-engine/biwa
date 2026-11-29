@@ -2254,6 +2254,8 @@ impl DepMetadata {
                 trait_genargs,
                 vals,
                 span: biwac_span::Span::dummy(),
+                // TODO: impl の制限を `.biwameta` に書く。それまでは外部の impl の制限は単相化で検査される。
+                impl_genargs: Vec::new(),
             });
         }
 

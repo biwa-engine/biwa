@@ -1,0 +1,6 @@
+{
+  "name": "trait_bound_ok",
+  "version": "0.1.0",
+  "description": "trait bounds checked at call sites",
+  "dependencies": []
+}

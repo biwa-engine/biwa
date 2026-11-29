@@ -456,44 +456,99 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
 
         for ob in obligations {
             let ty = self.resolve_ty(&ob.ty);
-
-            match &ty.kind {
-                // 呼び出し元自身の制限で満たす。
-                TyKind::LocGen(lgid) => {
-                    let has = self
-                        .genarg_bounds
-                        .get(lgid)
-                        .is_some_and(|bs| bs.iter().any(|b| cond_matches(b, &ob.cond)));
-                    if !has {
-                        return Err(TyError::TraitBoundNotSatisfied {
-                            ty: Box::new(ty),
-                            trait_def_id: ob.cond.def_id,
-                            span: ob.span.clone(),
-                        });
-                    }
-                }
-
-                TyKind::Infer(_) => return Err(TyError::InsufficientContext),
-
-                // 具体の型。実装があるかを見る。
-                _ => {
-                    let env = self.tctx.trait_env(self.module, self.genarg_bounds.clone());
-                    let satisfied = env
-                        .trait_impls_of_kind(&ty.kind)
-                        .into_iter()
-                        .any(|imp| imp.trait_def_id == ob.cond.def_id);
-                    if !satisfied {
-                        return Err(TyError::TraitBoundNotSatisfied {
-                            ty: Box::new(ty),
-                            trait_def_id: ob.cond.def_id,
-                            span: ob.span.clone(),
-                        });
-                    }
-                }
+            if let TyKind::Infer(_) = ty.kind {
+                return Err(TyError::InsufficientContext);
+            }
+            let cond = TraitCond {
+                def_id: ob.cond.def_id,
+                genargs: ob.cond.genargs.iter().map(|t| self.resolve_ty(t)).collect(),
+                span: ob.cond.span.clone(),
+            };
+            if !self.satisfies(&ty.kind, &cond, 0) {
+                return Err(TyError::TraitBoundNotSatisfied {
+                    ty: Box::new(ty),
+                    trait_def_id: ob.cond.def_id,
+                    span: ob.span.clone(),
+                });
             }
         }
 
         Ok(())
+    }
+
+    /// `kind` が制限 `cond` を満たすか。
+    ///
+    /// - 呼び出し元自身のジェネリック引数 → 同じ制限が付いているか
+    /// - 具体の型 → その trait の impl のうち、対象の型引数と trait の型引数が当てはまり、
+    ///   impl 自身の制限 (`impl[T: Eq] Vec[T]: Eq` の `T: Eq`) も満たすものがあるか
+    /// - まだ型変数 → ここでは判断しない (満たすとみなす。決まらなければ別の検査が報告する)
+    fn satisfies(&self, kind: &TyKind, cond: &TraitCond, depth: usize) -> bool {
+        // 制限の連鎖が深すぎるときは打ち切って満たすとみなす (単相化が最後に検査する)。
+        const MAX_DEPTH: usize = 32;
+        if depth > MAX_DEPTH {
+            return true;
+        }
+        match kind {
+            TyKind::LocGen(lgid) => self
+                .genarg_bounds
+                .get(lgid)
+                .is_some_and(|bs| bs.iter().any(|b| cond_matches(b, cond))),
+            TyKind::Infer(_) => true,
+            _ => {
+                let env = self.tctx.trait_env(self.module, self.genarg_bounds.clone());
+                let ty_genargs: &[Ty] = match kind {
+                    TyKind::Defined(dt) => &dt.genargs,
+                    _ => &[],
+                };
+                env.trait_impls_of_kind(kind).into_iter().any(|imp| {
+                    if imp.trait_def_id != cond.def_id {
+                        return false;
+                    }
+                    // impl の型引数 (`impl[T] Vec[T]` の `T`) に、いま見ている型の何が当たるか。
+                    let params: HashSet<LocalGenDefId> =
+                        imp.impl_block_genargs.values().map(|(id, _)| *id).collect();
+                    let mut bound: HashMap<LocalGenDefId, TyKind> = HashMap::new();
+                    if imp.ty_genargs.len() != ty_genargs.len()
+                        || !imp
+                            .ty_genargs
+                            .iter()
+                            .zip(ty_genargs)
+                            .all(|(p, a)| bind_impl_genargs(&p.kind, &a.kind, &params, &mut bound))
+                    {
+                        return false;
+                    }
+                    // trait の型引数 (`Into[Content]` と `Into[Float]` は別の制限)。
+                    if imp.trait_genargs.len() != cond.genargs.len()
+                        || !imp.trait_genargs.iter().zip(&cond.genargs).all(|(p, a)| {
+                            p.clone()
+                                .embody_by_loc_gen_ty_id(&bound)
+                                .kind
+                                .is_duplicated_for_impl_genarg(&a.kind)
+                        })
+                    {
+                        return false;
+                    }
+                    // impl 自身の制限。
+                    imp.impl_genargs.iter().all(|g| {
+                        let Some(arg) = bound.get(&g.def_id) else {
+                            return true;
+                        };
+                        g.bounds.iter().all(|b| {
+                            let b = TraitCond {
+                                def_id: b.def_id,
+                                genargs: b
+                                    .genargs
+                                    .iter()
+                                    .map(|t| t.clone().embody_by_loc_gen_ty_id(&bound))
+                                    .collect(),
+                                span: b.span.clone(),
+                            };
+                            self.satisfies(arg, &b, depth + 1)
+                        })
+                    })
+                })
+            }
+        }
     }
 
     fn record_obligations(
@@ -509,10 +564,22 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             let Some(ty) = assigns.get(&g.def_id) else {
                 continue;
             };
+            // 制限のジェネリック引数 (`C: Into[T]` の `T`) も、呼び先の引数をこの呼び出しの型に置き換えておく。
+            let kinds: HashMap<LocalGenDefId, TyKind> =
+                assigns.iter().map(|(k, v)| (*k, v.kind.clone())).collect();
             for cond in &g.bounds {
+                let cond = TraitCond {
+                    def_id: cond.def_id,
+                    genargs: cond
+                        .genargs
+                        .iter()
+                        .map(|t| t.clone().embody_by_loc_gen_ty_id(&kinds))
+                        .collect(),
+                    span: cond.span.clone(),
+                };
                 self.obligations.push(context::Obligation {
                     ty: ty.clone(),
-                    cond: cond.clone(),
+                    cond,
                     span: span.clone(),
                 });
             }
@@ -2664,5 +2731,33 @@ fn contains_infer(kind: &TyKind) -> bool {
             f.args.iter().any(|a| contains_infer(&a.kind)) || contains_infer(&f.rty.kind)
         }
         _ => false,
+    }
+}
+
+/// impl の対象の型 (`pattern`。impl の型引数 `params` を含みうる) が `actual` に当てはまるかを見て、
+/// impl の型引数に当たる型を `bound` に集める。
+fn bind_impl_genargs(
+    pattern: &TyKind,
+    actual: &TyKind,
+    params: &HashSet<LocalGenDefId>,
+    bound: &mut HashMap<LocalGenDefId, TyKind>,
+) -> bool {
+    match (pattern, actual) {
+        (TyKind::LocGen(id), _) if params.contains(id) => match bound.get(id) {
+            Some(prev) => prev.is_duplicated_for_impl_genarg(actual),
+            None => {
+                bound.insert(*id, actual.clone());
+                true
+            }
+        },
+        (TyKind::Defined(p), TyKind::Defined(a)) => {
+            p.def_id == a.def_id
+                && p.genargs.len() == a.genargs.len()
+                && p.genargs
+                    .iter()
+                    .zip(&a.genargs)
+                    .all(|(p, a)| bind_impl_genargs(&p.kind, &a.kind, params, bound))
+        }
+        _ => pattern.is_duplicated_for_impl_genarg(actual),
     }
 }

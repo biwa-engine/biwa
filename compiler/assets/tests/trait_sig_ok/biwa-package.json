@@ -1,0 +1,6 @@
+{
+  "name": "trait_sig_ok",
+  "version": "0.1.0",
+  "description": "trait item signatures that must match their declarations",
+  "dependencies": []
+}

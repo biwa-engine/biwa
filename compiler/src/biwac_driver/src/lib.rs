@@ -1952,6 +1952,37 @@ mod tests {
         }
     }
 
+    /// 呼び出しの制限は、impl の対象の型引数・trait の型引数・impl 自身の制限まで見て検査すること。
+    /// 満たす呼び出しは通る。
+    #[test]
+    fn trait_bounds_are_checked_through_impl_bounds() {
+        let mut interner = biwac_base::IdentInterner::default();
+        let resolved = resolve_fixture("trait_bound_ok", Vec::new(), &mut interner)
+            .unwrap_or_else(|e| panic!("trait_bound_ok must pass name resolution: {e:?}"));
+        if let Err(report) = biwac_type_inferrer::TyCtx::new(
+            resolved.hir,
+            resolved.lang_items,
+            Default::default(),
+            &mut interner,
+        )
+        .infer()
+        {
+            panic!(
+                "trait_bound_ok must pass type inference: {:?}",
+                report.error
+            );
+        }
+
+        // `Wrap[Foo]: Zero` は impl 自身の制限 (`T: Zero`) を満たさない。
+        // `Int: Conv[Int]` は、`Int: Conv[Bool]` があっても満たさない。
+        for pkg in ["trait_bound_ng_nested", "trait_bound_ng_genarg"] {
+            check_ty_error_of(pkg, &[], |e, _| match e {
+                biwac_type_inferrer::TyError::TraitBoundNotSatisfied { .. } => {}
+                e => panic!("{pkg}: unexpected error: {e:?}"),
+            });
+        }
+    }
+
     /// 見えないメンバのある struct は、struct リテラルで作れないこと (書いたメンバが見えていても)。
     #[test]
     fn struct_literal_with_invisible_field_is_rejected() {

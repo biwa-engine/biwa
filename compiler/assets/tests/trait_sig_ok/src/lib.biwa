@@ -1,0 +1,51 @@
+// trait の宣言と impl の突き合わせが通らなければならないもの。
+
+pub trait Same {
+  // 引数と戻り値の `Self` は impl の対象型に置き換えて比べる。
+  fn same(self, other: Self) -> Self;
+  fn make() -> Self;
+}
+
+pub struct Foo {
+  x: Int,
+}
+
+impl Foo: Same {
+  fn same(self, other: Self) -> Self { other }
+  fn make() -> Self { Foo { x = 0 } }
+}
+
+pub struct Bar {
+  x: Int,
+}
+
+// `Self` の代わりに対象型を書いてもよい。
+impl Bar: Same {
+  fn same(self, other: Bar) -> Bar { other }
+  fn make() -> Bar { Bar { x = 0 } }
+}
+
+// プリミティブへの impl。`Self` は `Int` になる (`Uint` も `Int` と同じ型)。
+impl Int: Same {
+  fn same(self, other: Int) -> Int { other }
+  fn make() -> Self { 0 }
+}
+
+pub struct Wrap[T] {
+  value: T,
+}
+
+// ジェネリックな型への impl。`Self` は `Wrap[T]` になる。
+impl[T] Wrap[T]: Same {
+  fn same(self, other: Wrap[T]) -> Self { other }
+  fn make() -> Self { Wrap::make() }
+}
+
+pub trait Pick[A] {
+  // 項目自身のジェネリック引数は、宣言と実装で別の id が振られる (issue #4)。
+  fn pick[C](self, a: A, c: C) -> C;
+}
+
+impl Foo: Pick[Int] {
+  fn pick[D](self, a: Int, d: D) -> D { d }
+}

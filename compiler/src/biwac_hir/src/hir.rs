@@ -13,8 +13,8 @@ use biwac_span::{
 };
 
 use crate::{
-    AssocValDefKind, DefinedTy, NativeCode, TraitAssocOwner, TraitDef, Ty, TyDefKind, TyKind,
-    TypeAliasDef, ValDefKind, VariantOwner,
+    AssocValDefKind, DefinedTy, GenArgDef, NativeCode, TraitAssocOwner, TraitDef, Ty, TyDefKind,
+    TyKind, TypeAliasDef, ValDefKind, VariantOwner,
 };
 
 ///  Hir は
@@ -196,6 +196,11 @@ pub struct TyTraitImpl {
     /// 項目名 -> 実装の `ValDefId`。実体は `DefinedTyImpl::vals` の側にある。
     pub vals: HashMap<InternedIdent, ValDefId>,
     /// `impl` の行の span。エラー表示に使う。
+    /// impl ブロックのジェネリック引数の宣言 (制限つき)。
+    ///
+    /// 制限を満たすかを調べるとき (`impl[T: Eq] Vec[T]: Eq` の `T: Eq`) に使う。
+    /// 外部パッケージの impl は `.biwameta` にまだ制限を書いていないので空である。
+    pub impl_genargs: Vec<GenArgDef>,
     pub span: Span,
 }
 
