@@ -757,3 +757,83 @@ import package::*;
         }
     }
 }
+
+/// 同じ優先順位の二項演算子は左結合である (issue #33)。
+///
+/// 木を括弧の付いた文字列にして、どちらに結合したかを見る。
+mod binary_operator_associativity {
+    use biwac_ast::{BinOperator, Exprs, Globals, Literal, Primary};
+    use biwac_base::{IdentInterner, ModId, ModPath};
+
+    /// `fn f() -> Int { <expr> }` を読み、末尾の式を括弧付きの文字列にする。
+    fn parse_expr(expr: &str) -> String {
+        let src = format!("fn f() -> Int {{ {expr} }}");
+        let mod_id = ModId::new_in_self(0);
+        let mut interner = IdentInterner::new();
+        let tokens = biwac_lexer::lex(&mut interner, mod_id, &src).unwrap();
+        let module = crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner)
+            .try_parse()
+            .unwrap_or_else(|e| panic!("parse failed: {e:#?}"));
+        let Some(Globals::FnDef(f)) = module.globals.into_iter().next() else {
+            panic!("not a function");
+        };
+        render(f.expr.as_ref().expect("the function has a tail expression"))
+    }
+
+    fn render(e: &Exprs) -> String {
+        match e {
+            Exprs::Binary(b) => {
+                let op = match b.op {
+                    BinOperator::Add => "+",
+                    BinOperator::Sub => "-",
+                    BinOperator::Mul => "*",
+                    BinOperator::Div => "/",
+                    BinOperator::Mod => "%",
+                    BinOperator::Gt => ">",
+                    BinOperator::Lt => "<",
+                    BinOperator::Ge => ">=",
+                    BinOperator::Le => "<=",
+                    BinOperator::Eq => "==",
+                    BinOperator::Ne => "!=",
+                };
+                format!("({} {op} {})", render(&b.left), render(&b.right))
+            }
+            Exprs::Primary(Primary::Literal(Literal::Integer(i))) => i.val.to_string(),
+            other => panic!("unexpected expression: {other:#?}"),
+        }
+    }
+
+    #[test]
+    fn additive_operators_associate_to_the_left() {
+        assert_eq!("((10 - 3) - 2)", parse_expr("10 - 3 - 2"));
+        assert_eq!("((10 - 2) + 3)", parse_expr("10 - 2 + 3"));
+        assert_eq!("(((1 + 2) - 3) + 4)", parse_expr("1 + 2 - 3 + 4"));
+    }
+
+    #[test]
+    fn multiplicative_operators_associate_to_the_left() {
+        assert_eq!("((100 / 10) / 5)", parse_expr("100 / 10 / 5"));
+        assert_eq!("((20 % 7) * 3)", parse_expr("20 % 7 * 3"));
+        assert_eq!("((8 / 4) % 3)", parse_expr("8 / 4 % 3"));
+    }
+
+    #[test]
+    fn equality_operators_associate_to_the_left() {
+        assert_eq!("((1 == 2) != 3)", parse_expr("1 == 2 != 3"));
+    }
+
+    #[test]
+    fn precedence_is_kept() {
+        assert_eq!(
+            "((10 - (2 * 3)) + (8 / 4))",
+            parse_expr("10 - 2 * 3 + 8 / 4")
+        );
+        assert_eq!("((1 + 2) < (3 - 1))", parse_expr("1 + 2 < 3 - 1"));
+        assert_eq!("((1 < 2) == (3 > 4))", parse_expr("1 < 2 == 3 > 4"));
+    }
+
+    #[test]
+    fn parentheses_still_group_to_the_right() {
+        assert_eq!("(10 - (3 - 2))", parse_expr("10 - (3 - 2)"));
+    }
+}

@@ -290,3 +290,62 @@ fn a_fn_literal_in_code_line() {
     });
     assert!(found, "expected a fn literal: {stmts:#?}");
 }
+
+/// scene の `$` の式でも、同じ優先順位の二項演算子は左結合である (issue #33)。
+mod binary_operator_associativity {
+    use biwac_ast::{BinOperator, Exprs, Literal, NovelContent, NovelStmt, Primary};
+
+    /// `$(<expr>)` を読み、式を括弧付きの文字列にする。
+    fn parse_expr(expr: &str) -> String {
+        let stmts = super::parse(&format!("$({expr})\n")).expect("should parse");
+        let expr = stmts
+            .iter()
+            .find_map(|s| match s {
+                NovelStmt::ContentPush(NovelContent::Expr { expr, .. }) => Some(expr),
+                _ => None,
+            })
+            .expect("an embedded expression");
+        render(expr)
+    }
+
+    fn render(e: &Exprs) -> String {
+        match e {
+            Exprs::Binary(b) => {
+                let op = match b.op {
+                    BinOperator::Add => "+",
+                    BinOperator::Sub => "-",
+                    BinOperator::Mul => "*",
+                    BinOperator::Div => "/",
+                    BinOperator::Mod => "%",
+                    BinOperator::Gt => ">",
+                    BinOperator::Lt => "<",
+                    BinOperator::Ge => ">=",
+                    BinOperator::Le => "<=",
+                    BinOperator::Eq => "==",
+                    BinOperator::Ne => "!=",
+                };
+                format!("({} {op} {})", render(&b.left), render(&b.right))
+            }
+            Exprs::Primary(Primary::Literal(Literal::Integer(i))) => i.val.to_string(),
+            other => panic!("unexpected expression: {other:#?}"),
+        }
+    }
+
+    #[test]
+    fn operators_of_the_same_precedence_associate_to_the_left() {
+        assert_eq!("((10 - 3) - 2)", parse_expr("10 - 3 - 2"));
+        assert_eq!("((10 - 2) + 3)", parse_expr("10 - 2 + 3"));
+        assert_eq!("((100 / 10) / 5)", parse_expr("100 / 10 / 5"));
+        assert_eq!("((20 % 7) * 3)", parse_expr("20 % 7 * 3"));
+        assert_eq!("((1 == 2) != 3)", parse_expr("1 == 2 != 3"));
+    }
+
+    #[test]
+    fn precedence_and_parentheses_are_kept() {
+        assert_eq!(
+            "((10 - (2 * 3)) + (8 / 4))",
+            parse_expr("10 - 2 * 3 + 8 / 4")
+        );
+        assert_eq!("(10 - (3 - 2))", parse_expr("10 - (3 - 2)"));
+    }
+}

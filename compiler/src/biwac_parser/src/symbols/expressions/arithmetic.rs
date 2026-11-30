@@ -5,43 +5,29 @@ use biwac_ast::{BinOperator, BinaryExpr, Exprs};
 use crate::{ParseError, TokenStream};
 
 impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
+    /// `+` `-` の並びを読む。**左結合**である (`a - b - c` は `(a - b) - c`)。
+    ///
+    /// 右辺を自分自身の再帰で読むと右結合になってしまう (issue #33) ので、
+    /// 1 つ上の優先順位の式を読んでは左へ畳み込む。
     pub(super) fn consume_arithmetic_expression(&mut self) -> Result<Exprs, ParseError<'src>> {
-        let left = self.consume_multiplication_expression()?;
+        let mut left = self.consume_multiplication_expression()?;
 
-        if let Some(t) = self.peek() {
-            match t.kind {
-                TkKind::MarkPlus => {
-                    self.next();
+        while let Some(t) = self.peek() {
+            let op = match t.kind {
+                TkKind::MarkPlus => BinOperator::Add,
+                TkKind::MarkMinus => BinOperator::Sub,
+                _ => break,
+            };
+            self.next();
 
-                    // NOTE:
-                    // arithmetic expression は
-                    // (Number ::= Int | Uint | Float と仮に置いたとき、)
-                    // (Number, Number) -> Number
-                    // つまり、戻り値と引数の型が一致しているため、
-                    // 再帰的に適用され得る
-                    let right = self.consume_arithmetic_expression()?;
-
-                    Ok(Exprs::Binary(BinaryExpr {
-                        op: BinOperator::Add,
-                        left: Box::new(left),
-                        right: Box::new(right),
-                    }))
-                }
-                TkKind::MarkMinus => {
-                    self.next();
-
-                    let right = self.consume_arithmetic_expression()?;
-
-                    Ok(Exprs::Binary(BinaryExpr {
-                        op: BinOperator::Sub,
-                        left: Box::new(left),
-                        right: Box::new(right),
-                    }))
-                }
-                _ => Ok(left),
-            }
-        } else {
-            Ok(left)
+            let right = self.consume_multiplication_expression()?;
+            left = Exprs::Binary(BinaryExpr {
+                op,
+                left: Box::new(left),
+                right: Box::new(right),
+            });
         }
+
+        Ok(left)
     }
 }
