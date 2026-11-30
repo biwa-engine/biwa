@@ -335,8 +335,6 @@ AliasOther::new("a", "b", BiwaCharacterProps {}, img, img)
 - ラムダの引数の型は、型引数 (`self` の `V` など) を通しては推論されない
   (`transition.as_fval_with(fn(v) { v.as_db() }, ..)` は `_` に `as_db` が無いと言われる)。
   `fn(v: Volume) { v.as_db() }` のように注釈を書く。
-- **同じ優先順位の二項演算子が右結合になる** (既存の不具合)。`10 - 3 - 2` は `10 - (3 - 2)` = 9、`100 / 10 / 5` は 50 になる。
-  当面は括弧で書く (`(10 - 3) - 2`)。
 - 文として書いた (値を使わない) `match` の腕を `{ 文; }` にすると、続きによっては構文エラーになる。値を返す小さな関数に分ける。
 - `&&` も無い。`package::panic::abort()` は型を注釈しないと型が決まらない (`let _never: Uint = package::panic::abort();`)。
 

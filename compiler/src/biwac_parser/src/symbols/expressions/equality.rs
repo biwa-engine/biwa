@@ -5,42 +5,29 @@ use biwac_ast::{BinOperator, BinaryExpr, Exprs};
 use crate::{ParseError, TokenStream};
 
 impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
+    /// `==` `!=` の並びを読む。**左結合**である (`a - b - c` は `(a - b) - c`)。
+    ///
+    /// 右辺を自分自身の再帰で読むと右結合になってしまう (issue #33) ので、
+    /// 1 つ上の優先順位の式を読んでは左へ畳み込む。
     pub(super) fn consume_equality_expression(&mut self) -> Result<Exprs, ParseError<'src>> {
-        let left = self.consume_relational_expression()?;
+        let mut left = self.consume_relational_expression()?;
 
-        if let Some(t) = self.peek() {
-            match t.kind {
-                TkKind::MarkEqual => {
-                    self.next();
+        while let Some(t) = self.peek() {
+            let op = match t.kind {
+                TkKind::MarkEqual => BinOperator::Eq,
+                TkKind::MarkNotEq => BinOperator::Ne,
+                _ => break,
+            };
+            self.next();
 
-                    // NOTE:
-                    // equality expression は
-                    // (Bool, Bool) -> Bool
-                    // つまり、戻り値と引数の型が一致しているため、
-                    // 再帰的に適用され得る
-                    let right = self.consume_equality_expression()?;
-
-                    Ok(Exprs::Binary(BinaryExpr {
-                        op: BinOperator::Eq,
-                        left: Box::new(left),
-                        right: Box::new(right),
-                    }))
-                }
-                TkKind::MarkNotEq => {
-                    self.next();
-
-                    let right = self.consume_equality_expression()?;
-
-                    Ok(Exprs::Binary(BinaryExpr {
-                        op: BinOperator::Ne,
-                        left: Box::new(left),
-                        right: Box::new(right),
-                    }))
-                }
-                _ => Ok(left),
-            }
-        } else {
-            Ok(left)
+            let right = self.consume_relational_expression()?;
+            left = Exprs::Binary(BinaryExpr {
+                op,
+                left: Box::new(left),
+                right: Box::new(right),
+            });
         }
+
+        Ok(left)
     }
 }

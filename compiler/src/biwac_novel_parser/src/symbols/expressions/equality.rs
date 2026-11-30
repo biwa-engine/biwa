@@ -3,42 +3,29 @@ use biwac_ast::{BinOperator, BinaryExpr, Exprs};
 use crate::{NCodeTokenOption, NovelParseError, NovelSourceStream, token::NCodeTkKind};
 
 impl<'src> NovelSourceStream<'src> {
+    /// `==` `!=` の並びを読む。**左結合**である (`a - b - c` は `(a - b) - c`)。
+    ///
+    /// 右辺を自分自身の再帰で読むと右結合になってしまう (issue #33) ので、
+    /// 1 つ上の優先順位の式を読んでは左へ畳み込む。
     pub(super) fn consume_equality_expression(&mut self) -> Result<Exprs, NovelParseError> {
-        let left = self.consume_relational_expression()?;
+        let mut left = self.consume_relational_expression()?;
 
-        if let NCodeTokenOption::Some(t) = self.peek_token()? {
-            match t.kind {
-                NCodeTkKind::MarkEqual => {
-                    self.next_token()?;
+        while let NCodeTokenOption::Some(t) = self.peek_token()? {
+            let op = match t.kind {
+                NCodeTkKind::MarkEqual => BinOperator::Eq,
+                NCodeTkKind::MarkNotEq => BinOperator::Ne,
+                _ => break,
+            };
+            self.next_token()?;
 
-                    // NOTE:
-                    // equality expression は
-                    // (Bool, Bool) -> Bool
-                    // つまり、戻り値と引数の型が一致しているため、
-                    // 再帰的に適用され得る
-                    let right = self.consume_equality_expression()?;
-
-                    Ok(Exprs::Binary(BinaryExpr {
-                        op: BinOperator::Eq,
-                        left: Box::new(left),
-                        right: Box::new(right),
-                    }))
-                }
-                NCodeTkKind::MarkNotEq => {
-                    self.next_token()?;
-
-                    let right = self.consume_equality_expression()?;
-
-                    Ok(Exprs::Binary(BinaryExpr {
-                        op: BinOperator::Ne,
-                        left: Box::new(left),
-                        right: Box::new(right),
-                    }))
-                }
-                _ => Ok(left),
-            }
-        } else {
-            Ok(left)
+            let right = self.consume_relational_expression()?;
+            left = Exprs::Binary(BinaryExpr {
+                op,
+                left: Box::new(left),
+                right: Box::new(right),
+            });
         }
+
+        Ok(left)
     }
 }
