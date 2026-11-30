@@ -17,7 +17,7 @@ import {
   ENTER_SCENE_PAGE,
   FLUSH_AFTER_CAST,
   RETAINED_ARG,
-  RUNTIME_NAMESPACE,
+  STRING_ARGS,
 } from "./contract";
 import { RetainedTable } from "../retainedTable";
 import type { SceneStartRequest } from "../../ui/UIObjects";
@@ -141,7 +141,7 @@ async function run(
 
   const module = await WebAssembly.compile(bytes);
 
-  // instance は import の実装から参照される (`string_const` が memory を読む) が、
+  // instance は import の実装から参照される (文字列を取る syscall が memory を読む) が、
   // その実装は instantiate に渡すので、この時点ではまだ存在しない。
   let instance: WebAssembly.Instance | null = null;
   const memory = (): Uint8Array => {
@@ -225,10 +225,9 @@ function buildImports(
   channel: SyscallChannel,
   memory: () => Uint8Array,
 ): WebAssembly.Imports {
-  const runtime = runtimeImports(memory);
   const declarations = declaredImports(module);
   if (declarations === null) {
-    return allImports(runtime, channel);
+    return allImports(channel, memory);
   }
 
   const imports: WebAssembly.Imports = {};
@@ -240,23 +239,13 @@ function buildImports(
       continue;
     }
 
-    if (declared.module === RUNTIME_NAMESPACE) {
-      const impl = runtime[declared.name];
-      if (impl === undefined) {
-        missing.push(`${declared.module} ${declared.name}`);
-        continue;
-      }
-      namespace[declared.name] = impl;
-      continue;
-    }
-
     if (declared.module === ENGINE_NAMESPACE) {
       const kind = ENGINE_SYSCALLS[declared.name];
       if (kind === undefined) {
         missing.push(`${declared.module} ${declared.name}`);
         continue;
       }
-      namespace[declared.name] = syscall(declared.name, kind, channel);
+      namespace[declared.name] = syscall(declared.name, kind, channel, memory);
       continue;
     }
 
@@ -299,79 +288,17 @@ function declaredImports(
  * 動かすことはできる。
  */
 function allImports(
-  runtime: Record<string, WebAssembly.ImportValue>,
   channel: SyscallChannel,
+  memory: () => Uint8Array,
 ): WebAssembly.Imports {
   const engineImports: Record<string, WebAssembly.ImportValue> = {};
   for (const [name, kind] of Object.entries(ENGINE_SYSCALLS)) {
-    engineImports[name] = syscall(name, kind, channel);
+    engineImports[name] = syscall(name, kind, channel, memory);
   }
   return {
-    [RUNTIME_NAMESPACE]: runtime,
     [ENGINE_NAMESPACE]: engineImports,
   };
 }
-
-/**
- * コンパイラ自身が要求する import。
- *
- * `string_const` は文字列リテラルの実体化である。生成物は文字列を
- * externref (= JS の文字列) として持つので、データセグメント上の
- * UTF-8 を JS 文字列に変える手段がホスト側に要る。
- */
-function runtimeImports(
-  memory: () => Uint8Array,
-): Record<string, WebAssembly.ImportValue> {
-  return {
-    string_const: (offset: number, length: number): string =>
-      decoder.decode(memory().subarray(offset, offset + length)),
-  };
-}
-
-/** Worker 内で完結する syscall の実装。 */
-const LOCAL_SYSCALLS: Record<string, (...args: never[]) => unknown> = {
-  sys_string_concat: (a: string, b: string): string => a + b,
-  /** 文字列が中身で等しいか (`Bool` は i32)。 */
-  sys_string_eq: (a: string, b: string): number => (a === b ? 1 : 0),
-
-  sys_int_to_string: (value: number): string => String(value),
-
-  // f32 として渡ってくるので、そのまま文字列にすると
-  // `0.30000001192092896` のような桁が出る。f32 が表せる精度で丸める。
-  sys_float_to_string: (value: number): string =>
-    String(Number(value.toPrecision(9))),
-
-  sys_vec_new: (): unknown[] => [],
-
-  sys_vec_of: (value: unknown): unknown[] => [value],
-
-  sys_vec_push: (vec: unknown[], value: unknown): void => {
-    vec.push(value);
-  },
-
-  sys_vec_len: (vec: unknown[]): number => vec.length,
-
-  // 範囲外は Option::none (null) として返す。
-  sys_vec_get: (vec: unknown[], index: number): unknown =>
-    index < vec.length ? vec[index] : null,
-
-  sys_map_insert: (
-    map: Map<unknown, unknown>,
-    key: unknown,
-    value: unknown,
-  ): void => {
-    map.set(key, value);
-  },
-
-  // Option[V] は「値または null」なので、未登録の undefined を null に均す。
-  //
-  // NOTE: std の宣言では戻り値が anyref だが、実際に入っている値は
-  // externref (JS の値) である。std 側の食い違いで、今のところ到達しない。
-  sys_map_get: (map: Map<unknown, unknown>, key: unknown): unknown => {
-    const value = map.get(key);
-    return value === undefined ? null : value;
-  },
-};
 
 /**
  * canvas オブジェクトの id を採る連番。
@@ -416,16 +343,28 @@ function syscall(
   name: string,
   kind: (typeof ENGINE_SYSCALLS)[string],
   channel: SyscallChannel,
+  memory: () => Uint8Array,
 ): WebAssembly.ImportValue {
-  if (kind === "local") {
-    const impl = LOCAL_SYSCALLS[name];
-    if (impl === undefined) {
-      throw new Error(
-        `[biwa] syscall \`${name}\` is declared local but has no implementation`,
-      );
-    }
-    return impl as WebAssembly.ImportValue;
+  const at = STRING_ARGS[name];
+  const inner = kindedSyscall(name, kind, channel) as (...args: unknown[]) => unknown;
+  if (at === undefined) {
+    return inner as WebAssembly.ImportValue;
   }
+  // 文字列の `(ptr, byte_len)` を、呼ばれたその場で JS の文字列にする (`STRING_ARGS`)。
+  return ((...args: unknown[]): unknown => {
+    const ptr = args[at] as number;
+    const len = args[at + 1] as number;
+    const text = decoder.decode(memory().subarray(ptr, ptr + len));
+    return inner(...args.slice(0, at), text, ...args.slice(at + 2));
+  }) as WebAssembly.ImportValue;
+}
+
+/** 区分 (`SyscallKind`) に応じた syscall の実体。文字列はもう JS の文字列になっている。 */
+function kindedSyscall(
+  name: string,
+  kind: (typeof ENGINE_SYSCALLS)[string],
+  channel: SyscallChannel,
+): WebAssembly.ImportValue {
 
   if (kind === "cast") {
     const flush = FLUSH_AFTER_CAST.has(name);

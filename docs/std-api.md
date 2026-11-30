@@ -210,14 +210,12 @@ let found = images.get(1);   // Option[T]。範囲外なら none
 images.len()
 ```
 
-実体はホスト (Worker) が持つ JS の配列で、
-`sys_vec_*` として Worker 内で完結する syscall になっている。
-要素は `anyref` として渡るので、**wasm では要素の型は参照型 (struct) に限る**。
-(`Option[T]` はこの制約から外れた。enum になったため)
+`Vec[T]` は std の struct で、固定長の配列 `Array[T]` (lang item `array`) を倍々で伸ばして使う。
+中身は wasm 側 (WasmGC の配列) にあり、ホストは関わらない。要素の型に制限は無い (`Vec[Int]`、`Vec[String]`、関数型も入る)。
+`Array[T]` は `pub(package)` で、std の中だけで使う部品である (利用者には `Vec` だけを見せ、同じ種類の列の API を 2 つ並べない)。
 
-`get` は範囲を検査して `Option` を組み立てる。
-Option は enum なので native からは作れず、
-native が担うのは範囲を検査しない `get_unchecked` だけである。
+`Map[K, V]` も std の struct で、キーは `std::ops::Eq` で**中身で**比べる (今は線形に探す)。
+`Eq` は `Int` (`Uint`)、`Float`、`Bool`、`String` に実装してある。
 
 `Vec::new()` は要素の型が戻り値にしか現れないので、
 関数の中でどこからも決まらないと単相化できない (下記)。
@@ -226,9 +224,24 @@ native が担うのは範囲を検査しない `get_unchecked` だけである�
 native の本体では、単相化ごとに変わる型を **`%ret%`** で書ける
 (`%param0%`, `%param1%`, … も同様に引数の型になる。
 番号は `local.get` と同じで、self があれば 0 が self)。
-`get_unchecked` の `ref.cast %ret%` がこれである。
+**`%heap:ret%` / `%heap:param0%`** … は、その型が参照型 `(ref null $X)` のときのヒープ型の名前 `$X` になる。
+`Array` の `array.get %heap:param0%` などの即値に使う。
 
 ---
+
+## String
+
+`String` は std の struct で、中身 (UTF-8) はすべて wasm の側にある (ABI 4)。
+
+- 文字列リテラルは線形メモリの静的プールを指す (コピーしない)。同じ内容のリテラルはコンパイラが 1 つにまとめるので、
+  静的プール上の位置がその内容の ID になる。コンパイラはリテラルを lang item `string_static` の呼び出しに落とす。
+- `concat` や数値からの変換で作ったものは、WasmGC のバイト列 `(array (mut i8))` に持つ。
+- `len()` は**コードポイント数** (`Vec` の要素数と同じ意味論)。O(1)。
+- `Eq` は中身で比べる (静的同士なら位置だけで決まる)。
+- syscall には線形メモリ上の `(ptr, byte_len)` で渡す。std の wrapper が `host_ptr` / `host_len` で取り出し、
+  動的な文字列はスクラッチ領域に写す。syscall から戻ったら `host_release()` でスクラッチを捨てる。
+- 数値からの変換 (`Int` / `Float` を `Content` にするとき) も std にある。`Float` は f32 として往復できる最短の表記
+  (`0.3` は `"0.3"`、`1e+21`、`1.5e-7`。切り替えの範囲と `NaN` / `Infinity` は JavaScript と同じ)。
 
 ## コンパイラ側の制限
 
@@ -322,6 +335,10 @@ AliasOther::new("a", "b", BiwaCharacterProps {}, img, img)
 - ラムダの引数の型は、型引数 (`self` の `V` など) を通しては推論されない
   (`transition.as_fval_with(fn(v) { v.as_db() }, ..)` は `_` に `as_db` が無いと言われる)。
   `fn(v: Volume) { v.as_db() }` のように注釈を書く。
+- **同じ優先順位の二項演算子が右結合になる** (既存の不具合)。`10 - 3 - 2` は `10 - (3 - 2)` = 9、`100 / 10 / 5` は 50 になる。
+  当面は括弧で書く (`(10 - 3) - 2`)。
+- 文として書いた (値を使わない) `match` の腕を `{ 文; }` にすると、続きによっては構文エラーになる。値を返す小さな関数に分ける。
+- `&&` も無い。`package::panic::abort()` は型を注釈しないと型が決まらない (`let _never: Uint = package::panic::abort();`)。
 
 ### `if` / `while` の条件式に構造体リテラルは置けない
 

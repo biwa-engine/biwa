@@ -64,10 +64,8 @@ fn new_game(window: WindowHandle) -> CheckGame {
 }
 
 scene opening(g: CheckGame) -> CheckGame {{
-    #let marker = Image::new("marker.png").
-        show_in_canvas(g.canvas(), 1, cx(0.0), cy(0.0), cw(40.0), Ch::Auto, Alpha::opaque())
-    #let panel = Image::new("panel.png").
-        show_in_canvas(g.canvas(), 0, cx(0.0), cy(0.0), cw(100.0), ch(100.0), Alpha::opaque())
+    #let marker = g.canvas().show(Image::new("marker.png"), 1, cx(0.0), cy(0.0), cw(40.0), Ch::Auto, Alpha::opaque())
+    #let panel = g.canvas().show(Image::new("panel.png"), 0, cx(0.0), cy(0.0), cw(100.0), ch(100.0), Alpha::opaque())
     回転なし。上端に白い帯、左が赤、右が青。 >>
     #marker.and().rotate_and(theta(30.0)).animate_for(ms(300))
     30 度 (反時計回り)。白い帯が右上がりになる。 >>

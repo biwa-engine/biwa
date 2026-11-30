@@ -287,9 +287,10 @@ sys_timeline_wait_click();
 `ContentColor::Configured` は std の側で設定値に解決されるので、
 syscall には常に具体の色が渡る。フラグは要らない。
 
-数値から `String` を作るのも syscall である
-(`sys_int_to_string` / `sys_float_to_string`)。
-wasm の `String` は externref で、実体はホスト側にしか無い。
+数値から `String` を作るのは std である (`std::string` の `int_to_string` / `float_to_string`。ABI 4)。
+`String` の中身は wasm の側にあり、テキストは線形メモリ上の `(ptr, byte_len)` で syscall に渡る。
+`float_to_string` は f32 として往復できる最短の 10 進表記を出す (`0.3` は `"0.3"`)。
+指数表記に切り替える範囲と `NaN` / `Infinity` の綴りは JavaScript の `Number.prototype.toString` と同じである。
 
 `Size` を (単位, 値) の 2 つに割るのは、
 wasm の引数に enum をそのまま渡せないためである。

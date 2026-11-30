@@ -105,7 +105,7 @@ fn report(stats: &VmStats, waits: u32, total: Duration) {
     println!("  compile          {:.1} ms", ms(stats.compile));
     println!("  wasm running     {:.1} ms", ms(stats.running));
     println!("  host calls       {}", stats.host_calls);
-    println!("  strings created  {}", stats.strings_created);
+    println!("  strings read     {}", stats.strings_read);
     println!("  max gap          {:.3} ms (between host calls; GC pauses show up here)", ms(stats.max_gap));
     println!("  gaps over 1 ms   {}", stats.gaps_over_1ms);
     println!("  total            {:.1} ms", ms(total));

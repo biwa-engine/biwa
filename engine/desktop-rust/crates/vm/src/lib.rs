@@ -9,14 +9,12 @@
 //!   ブロッキングの syscall の前と、遷移の発火の後で区切る (発火の原子性。`docs/media-object-model.md`)。
 //! - 止まる syscall は [`VmEvent::Call`] で送り、エンジンが [`CallReply`] で返事をするまで
 //!   wasm のスレッドが `recv()` で止まる。`Atomics.wait` も SharedArrayBuffer も要らない。
-//! - 文字列・Vec・Map の実体は Rust の値として externref に入れる (`values.rs`)。
-//!   JS 版では「JS にしか実体を置けない」ために `local` という区分が要ったが、ここでは
-//!   wasm のスレッドの中で済むだけで、エンジンには来ない。
+//! - 値の中身 (文字列・Vec・Map を含む) はすべて wasm の側 (WasmGC と線形メモリ) にあり、ホストは持たない。
+//!   文字列を取る syscall は線形メモリ上の `(ptr, byte_len)` を受け取り、呼ばれたその場で読む。
 
 pub mod abi;
 mod host;
 mod run;
-mod values;
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::JoinHandle;
@@ -70,8 +68,8 @@ pub enum HostCommand {
 pub struct VmStats {
     /// ホスト関数 (import) が呼ばれた回数。
     pub host_calls: u64,
-    /// ホスト側で作った文字列の数。
-    pub strings_created: u64,
+    /// 文字列を取る syscall で線形メモリから読んだ文字列の数。
+    pub strings_read: u64,
     /// wasm が実行していた時間 (エンジンの返事を待っていた時間を除く)。
     pub running: Duration,
     /// ホスト関数を呼ぶ間に wasm が走り続けた時間の最大 (GC の停止はここに出る)。

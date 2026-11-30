@@ -1,12 +1,14 @@
-//! 生成物の import (`biwa:engine` / `biwa:runtime`) の実装。
+//! 生成物の import (`biwa:engine`) の実装。
 //!
 //! 取り決めは `engine/nodejs/src/engine/vm/wasm/contract.ts` と同じで、
 //! 型 (引数の並び) は std の `.wat` の import 宣言が正である。
 //!
-//! 区分は JS 版より少ない。止まるか (`call`) 止まらないか (`cast`) だけで、
-//! wasm の値を触るだけのもの (JS 版の `local`) はこのスレッドで済ませて返す。
+//! 区分は JS 版より少ない。止まるか (`call`) 止まらないか (`cast`) だけである。
 //! JS 版の `alloc` (id をこちらで採番して止まらずに返す) と
 //! `retain` (関数・値を表に預けて番号だけ送る) は形を変えずに残している。
+//!
+//! 文字列は wasm の線形メモリ上の UTF-8 の `(ptr, byte_len)` で来る ([`read_str`])。
+//! 動的な文字列は std のスクラッチ領域にあり、syscall から戻ると捨てられるので、呼ばれたその場で写す。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,15 +16,12 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use biwa_player_core::syscall::Syscall;
-use wasmtime::{AnyRef, Caller, ExternRef, Func, Linker, OwnedRooted, Result, Rooted};
+use wasmtime::{AnyRef, Caller, Func, Linker, OwnedRooted, Result, Rooted};
 
-use crate::values::{self, HostMap, HostVec};
 use crate::{VmEvent, VmStats, reply_channel};
 
 /// std が書くエンジン API の import 名前空間。
 const ENGINE: &str = "biwa:engine";
-/// コンパイラ自身が要求する import の名前空間 (文字列リテラルの実体化)。
-const RUNTIME: &str = "biwa:runtime";
 
 /// まとめておける止まらない syscall の数。超えたら送り出す (走り続けるシーンへの保険)。
 const BATCH_LIMIT: usize = 64;
@@ -180,10 +179,8 @@ fn traced<R>(caller: &mut Caller<'_, HostState>, f: impl FnOnce(&mut Caller<'_, 
 }
 
 pub(crate) fn define(linker: &mut Linker<HostState>) -> Result<()> {
-    define_runtime(linker)?;
     define_content(linker)?;
     define_canvas(linker)?;
-    define_values(linker)?;
     define_ui(linker)?;
     define_sound(linker)?;
     Ok(())
@@ -288,7 +285,8 @@ fn define_sound(linker: &mut Linker<HostState>) -> Result<()> {
         ENGINE,
         "sys_sound_object_create",
         |mut caller: Caller<'_, HostState>,
-         path: Option<Rooted<ExternRef>>,
+         path_ptr: i32,
+         path_len: i32,
          bus: i32,
          volume_db: f32,
          x: f32,
@@ -298,7 +296,7 @@ fn define_sound(linker: &mut Linker<HostState>) -> Result<()> {
          normalize: i32|
          -> Result<i32> {
             traced(&mut caller, |caller| {
-                let path = values::string_of(&*caller, path)?;
+                let path = read_str(caller, path_ptr, path_len)?;
                 let state = caller.data_mut();
                 let id = HostState::alloc_in(&mut state.next_sound);
                 state.cast(Syscall::SoundCreate {
@@ -340,36 +338,11 @@ fn define_sound(linker: &mut Linker<HostState>) -> Result<()> {
     linker.func_wrap(
         ENGINE,
         "sys_sound_preload",
-        |mut caller: Caller<'_, HostState>, path: Option<Rooted<ExternRef>>| -> Result<()> {
+        |mut caller: Caller<'_, HostState>, path_ptr: i32, path_len: i32| -> Result<()> {
             traced(&mut caller, |caller| {
-                let path = values::string_of(&*caller, path)?;
+                let path = read_str(caller, path_ptr, path_len)?;
                 caller.data_mut().cast(Syscall::SoundPreload { path });
                 Ok(())
-            })
-        },
-    )?;
-    Ok(())
-}
-
-fn define_runtime(linker: &mut Linker<HostState>) -> Result<()> {
-    // 文字列リテラルの実体化。データセグメント上の UTF-8 を文字列にする。
-    linker.func_wrap(
-        RUNTIME,
-        "string_const",
-        |mut caller: Caller<'_, HostState>, offset: i32, len: i32| -> Result<Option<Rooted<ExternRef>>> {
-            traced(&mut caller, |caller| {
-                let memory = caller
-                    .get_export("memory")
-                    .and_then(|e| e.into_memory())
-                    .ok_or_else(|| wasmtime::format_err!("the generated module does not export its memory"))?;
-                let (start, len) = (offset as u32 as usize, len as u32 as usize);
-                let bytes = memory
-                    .data(&*caller)
-                    .get(start..start + len)
-                    .ok_or_else(|| wasmtime::format_err!("string literal out of bounds"))?;
-                let text = String::from_utf8_lossy(bytes).into_owned();
-                caller.data_mut().stats.strings_created += 1;
-                values::new_string(caller, text).map(Some)
             })
         },
     )?;
@@ -382,7 +355,8 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
         "sys_content_push_text",
         |mut caller: Caller<'_, HostState>,
          ui: i32,
-         text: Option<Rooted<ExternRef>>,
+         text_ptr: i32,
+         text_len: i32,
          speed: f32,
          size_unit: i32,
          size_value: f32,
@@ -393,7 +367,7 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
          a: i32|
          -> Result<()> {
             traced(&mut caller, |caller| {
-                let text = values::string_of(&*caller, text)?;
+                let text = read_str(caller, text_ptr, text_len)?;
                 caller.data_mut().cast(Syscall::ContentPushText {
                     ui: ui as u32,
                     text,
@@ -428,7 +402,8 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
         "sys_canvas_object_create",
         |mut caller: Caller<'_, HostState>,
          canvas: i32,
-         path: Option<Rooted<ExternRef>>,
+         path_ptr: i32,
+         path_len: i32,
          layer: i32,
          x: f32,
          y: f32,
@@ -438,7 +413,7 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
          theta: f32|
          -> Result<i32> {
             traced(&mut caller, |caller| {
-                let path = values::string_of(&*caller, path)?;
+                let path = read_str(caller, path_ptr, path_len)?;
                 let state = caller.data_mut();
                 let id = state.alloc_id();
                 state.cast(Syscall::CreateObject {
@@ -497,127 +472,6 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
 }
 
 /// wasm の値に対する操作。エンジンには行かない。
-fn define_values(linker: &mut Linker<HostState>) -> Result<()> {
-    type Ext = Option<Rooted<ExternRef>>;
-    type Any = Option<Rooted<AnyRef>>;
-
-    linker.func_wrap(
-        ENGINE,
-        "sys_string_eq",
-        |mut caller: Caller<'_, HostState>, a: Ext, b: Ext| -> Result<i32> {
-            traced(&mut caller, |caller| {
-                Ok(i32::from(values::string_of(&*caller, a)? == values::string_of(&*caller, b)?))
-            })
-        },
-    )?;
-    linker.func_wrap(
-        ENGINE,
-        "sys_string_concat",
-        |mut caller: Caller<'_, HostState>, a: Ext, b: Ext| -> Result<Ext> {
-            traced(&mut caller, |caller| {
-                let text = values::string_of(&*caller, a)? + &values::string_of(&*caller, b)?;
-                caller.data_mut().stats.strings_created += 1;
-                values::new_string(caller, text).map(Some)
-            })
-        },
-    )?;
-    linker.func_wrap(
-        ENGINE,
-        "sys_int_to_string",
-        |mut caller: Caller<'_, HostState>, value: i32| -> Result<Ext> {
-            traced(&mut caller, |caller| {
-                caller.data_mut().stats.strings_created += 1;
-                values::new_string(caller, value.to_string()).map(Some)
-            })
-        },
-    )?;
-    linker.func_wrap(
-        ENGINE,
-        "sys_float_to_string",
-        |mut caller: Caller<'_, HostState>, value: f32| -> Result<Ext> {
-            traced(&mut caller, |caller| {
-                caller.data_mut().stats.strings_created += 1;
-                values::new_string(caller, values::float_to_string(value)).map(Some)
-            })
-        },
-    )?;
-
-    linker.func_wrap(ENGINE, "sys_vec_new", |mut caller: Caller<'_, HostState>| -> Result<Ext> {
-        traced(&mut caller, |caller| ExternRef::new(caller, HostVec(Vec::new())).map(Some))
-    })?;
-    linker.func_wrap(
-        ENGINE,
-        "sys_vec_of",
-        |mut caller: Caller<'_, HostState>, value: Any| -> Result<Ext> {
-            traced(&mut caller, |caller| {
-                let value = values::own(&mut *caller, value)?;
-                ExternRef::new(caller, HostVec(vec![value])).map(Some)
-            })
-        },
-    )?;
-    linker.func_wrap(
-        ENGINE,
-        "sys_vec_push",
-        |mut caller: Caller<'_, HostState>, vec: Ext, value: Any| -> Result<()> {
-            traced(&mut caller, |caller| {
-                let value = values::own(&mut *caller, value)?;
-                with_mut::<HostVec, _>(caller, vec, |v| v.0.push(value))
-            })
-        },
-    )?;
-    linker.func_wrap(
-        ENGINE,
-        "sys_vec_len",
-        |mut caller: Caller<'_, HostState>, vec: Ext| -> Result<i32> {
-            traced(&mut caller, |caller| with_mut::<HostVec, _>(caller, vec, |v| v.0.len() as i32))
-        },
-    )?;
-    linker.func_wrap(
-        ENGINE,
-        "sys_vec_get",
-        |mut caller: Caller<'_, HostState>, vec: Ext, index: i32| -> Result<Any> {
-            traced(&mut caller, |caller| {
-                // 範囲外は Option::none (null)。
-                let item = with_mut::<HostVec, _>(caller, vec, |v| {
-                    usize::try_from(index).ok().and_then(|i| v.0.get(i).cloned()).flatten()
-                })?;
-                Ok(item.map(|owned| owned.to_rooted(caller)))
-            })
-        },
-    )?;
-
-    linker.func_wrap(
-        ENGINE,
-        "sys_map_insert",
-        |mut caller: Caller<'_, HostState>, map: Ext, key: Any, value: Any| -> Result<()> {
-            traced(&mut caller, |caller| {
-                let index = map_find(caller, map.clone(), key.clone())?;
-                let value = values::own(&mut *caller, value)?;
-                let key = values::own(&mut *caller, key)?;
-                with_mut::<HostMap, _>(caller, map, |m| match index {
-                    Some(i) => m.0[i].1 = value,
-                    None => m.0.push((key, value)),
-                })
-            })
-        },
-    )?;
-    linker.func_wrap(
-        ENGINE,
-        "sys_map_get",
-        |mut caller: Caller<'_, HostState>, map: Ext, key: Any| -> Result<Any> {
-            traced(&mut caller, |caller| {
-                // 未登録は Option::none (null)。
-                let Some(index) = map_find(caller, map.clone(), key)? else {
-                    return Ok(None);
-                };
-                let value = with_mut::<HostMap, _>(caller, map, |m| m.0[index].1.clone())?;
-                Ok(value.map(|owned| owned.to_rooted(caller)))
-            })
-        },
-    )?;
-    Ok(())
-}
-
 fn define_ui(linker: &mut Linker<HostState>) -> Result<()> {
     linker.func_wrap(ENGINE, "sys_ui_create", |mut caller: Caller<'_, HostState>, kind: i32| -> i32 {
         traced(&mut caller, |c| {
@@ -654,10 +508,11 @@ fn define_ui(linker: &mut Linker<HostState>) -> Result<()> {
          u: i32,
          i: i32,
          f: f32,
-         s: Option<Rooted<ExternRef>>|
+         s_ptr: i32,
+         s_len: i32|
          -> Result<()> {
             traced(&mut caller, |caller| {
-                let s = values::string_of(&*caller, s)?;
+                let s = read_str(caller, s_ptr, s_len)?;
                 caller
                     .data_mut()
                     .cast(Syscall::UiSetPropertyWithString { id: id as u32, kind, u, i, f, s });
@@ -702,37 +557,22 @@ fn define_ui(linker: &mut Linker<HostState>) -> Result<()> {
     Ok(())
 }
 
-/// externref の中身 (`T`) を書き換える。
-fn with_mut<T: 'static, R>(
-    caller: &mut Caller<'_, HostState>,
-    value: Option<Rooted<ExternRef>>,
-    f: impl FnOnce(&mut T) -> R,
-) -> Result<R> {
-    let value = value.ok_or_else(|| wasmtime::format_err!("expected a {}, got null", short_name::<T>()))?;
-    let data = value
-        .data_mut(&mut *caller)?
-        .and_then(|d| d.downcast_mut::<T>())
-        .ok_or_else(|| wasmtime::format_err!("expected a {}", short_name::<T>()))?;
-    Ok(f(data))
-}
-
-/// Map から `key` の位置を探す。
-fn map_find(
-    caller: &mut Caller<'_, HostState>,
-    map: Option<Rooted<ExternRef>>,
-    key: Option<Rooted<AnyRef>>,
-) -> Result<Option<usize>> {
-    let keys = with_mut::<HostMap, _>(caller, map, |m| m.0.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>())?;
-    for (i, k) in keys.into_iter().enumerate() {
-        let k = k.map(|owned| owned.to_rooted(&mut *caller));
-        if values::same_key(&mut *caller, k, key.clone())? {
-            return Ok(Some(i));
-        }
-    }
-    Ok(None)
-}
-
-fn short_name<T>() -> &'static str {
-    let name = std::any::type_name::<T>();
-    name.rsplit("::").next().unwrap_or(name)
+/// 線形メモリの `[ptr, ptr + len)` を UTF-8 の文字列として読む (文字列を取る syscall の引数)。
+///
+/// 静的プール `[0, __biwa_static_end)` の中なら中身は変わらないので、`ptr` を鍵にしてキャッシュしてもよい
+/// (今はしていない)。動的な文字列はスクラッチ領域にあり、syscall から戻ると捨てられる。
+fn read_str(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> Result<String> {
+    let memory = caller
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .ok_or_else(|| wasmtime::format_err!("the generated module does not export its memory"))?;
+    let (start, len) = (ptr as u32 as usize, len as u32 as usize);
+    let bytes = memory
+        .data(&*caller)
+        .get(start..start + len)
+        .ok_or_else(|| wasmtime::format_err!("a string argument is out of the linear memory ({start}+{len})"))?;
+    let text = String::from_utf8(bytes.to_vec())
+        .map_err(|e| wasmtime::format_err!("a string argument is not valid UTF-8: {e}"))?;
+    caller.data_mut().stats.strings_read += 1;
+    Ok(text)
 }

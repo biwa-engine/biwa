@@ -33,7 +33,7 @@ player (bin) ── つなぐだけ。外部 crate に依存しない
 | crate      | 中身                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `core`     | ゲームからの依頼 (`syscall`)、それを受けて状態を変え描画の指示を組み立てるエンジン (`engine`)、Message Window の中身と文字送り (`content`)、時間で動かせるパラメータ (`automation`。canvas と音で共通)、canvas オブジェクトと遷移 (`canvas` / `transition`)、音のミキサーの論理状態 (`sound`。バスの木・effect・SoundObject・ダッキング。鳴らす側への指示 `AudioCommand` を出す)、画像の番号と読み込みの依頼 (`image`)、UI のレイアウトのインターフェース (`layout`)、UI Element の木 (`ui`。Page の切り替え・Link・SceneStartButton・文字の書式の継承)、文字の整形とラスタライズのインターフェース (`text`)、描画の指示 (`draw`) |
-| `vm`       | game.wasm を専用の OS スレッドで動かす。import (`biwa:engine` / `biwa:runtime`) を実装し、エンジンに用がある syscall を `core::syscall::Syscall` にして送る                                                                                                                                                                                                                                                                                      |
+| `vm`       | game.wasm を専用の OS スレッドで動かす。import (`biwa:engine`) を実装し、エンジンに用がある syscall を `core::syscall::Syscall` にして送る                                                                                                                                                                                                                                                                                      |
 | `text`     | 断片の列を 1 つの段落として parley で整形し、グリフを swash でラスタライズする。禁則処理 (`kinsoku.rs`)                                                                                                                                                                                                                                                                                                                                          |
 | `image`    | 画像のアセットを裏のスレッドで読んでデコードし、`core::image::DecodedImage` で返す                                                                                                                                                                                                                                                                                                                                                               |
 | `audio-decode` | 音のアセット (MP3 / WAV / Ogg Vorbis) を裏のスレッドで読み、ステレオの PCM (`core::sound::DecodedSound`) にする |
@@ -76,8 +76,8 @@ player (bin) ── つなぐだけ。外部 crate に依存しない
   SharedArrayBuffer も `Atomics.wait` も COOP / COEP も要らない。
 - 止まらない syscall はまとめて 1 通で送る。止まる syscall の前と遷移の発火の後で区切る
   (発火の原子性。`docs/media-object-model.md`)。
-- 文字列・Vec・Map の実体は Rust の値を externref に入れる。JS 版の `local` 区分 (wasm の値だけ触る syscall) は
-  vm の中で済み、エンジンには来ない。
+- 値の中身 (文字列・Vec・Map を含む) はすべて wasm の側にある。文字列を取る syscall は線形メモリの `(ptr, byte_len)` を
+  その場で読む (`host.rs` の `read_str`)。
 - 足りない import は instantiate のときに名前付きのエラーになる (JS 版で要った `Module.imports()` の回避は無い)。
 
 ## 動かし方
@@ -143,6 +143,20 @@ WasmGC の struct・externref の文字列・funcref のハンドラ・止まる
 - メモ §1.1 の懸念 (使い捨ての instance 向けの collector に、長命な instance で負荷を掛ける) は、この負荷では問題にならなかった。
 - test1 は compile 約 55 ms、wasm の実行 0.5 ms 未満。
 - リリースのバイナリは 13.3 MB (wasmtime + Cranelift、LTO、strip)。
+
+**ABI 4 (値の中身を wasm の側に移した後) の再測定** (2026-11-29、同じ 4 コアの Linux サーバ、リリースビルドで 3 回ずつ):
+文字列・Vec・struct はもうホストを通らないので、ホスト呼び出しは約 600 万回から 118 回になった。
+
+|                               | wasm の実行 | 全体         | 最大 RSS |
+| ----------------------------- | ----------- | ------------ | -------- |
+| wasmtime (既定 = auto)        | 330〜350 ms | 360〜380 ms  | 53 MB    |
+| wasmtime (null = 回収しない)  | 270〜280 ms | 310 ms       | 233 MB   |
+| V8 (node)                     | 115〜160 ms | 115〜160 ms  | —        |
+
+- ホスト呼び出しがほとんど無いので、「最大の間隔」はもう GC の停止ではなく、シーンの区切りの間の処理全体 (約 200 ms) を表す。
+  GC の停止を見るには、wasm の中に時刻を取る手段 (または GC のイベント) が要る。
+- 循環 (自分自身を指す Vec を持つ struct を作って捨てる) も既定の collector で回収される。DRC (`--collector drc`) は循環を回収しない
+  (`~/memo/biwa-memory-buffer-redesign.md` §7.7)。
 
 ### 段 3: 文字 — 済
 

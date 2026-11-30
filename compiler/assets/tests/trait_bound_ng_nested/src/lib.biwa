@@ -1,0 +1,42 @@
+// `Wrap[Foo]` は `Zero` ではない (`Foo: Zero` が無いので、impl 自身の制限を満たさない)。
+pub trait Zero {
+  fn is_zero(self) -> Bool;
+}
+
+pub trait Conv[T] {
+  fn conv(self) -> T;
+}
+
+pub struct Foo {
+  x: Int,
+}
+
+pub struct Wrap[T] {
+  value: T,
+}
+
+impl Int: Zero {
+  fn is_zero(self) -> Bool { self == 0 }
+}
+
+// impl 自身の制限: `Wrap[T]` が `Zero` なのは `T: Zero` のときだけ。
+impl[T: Zero] Wrap[T]: Zero {
+  fn is_zero(self) -> Bool { self.value.is_zero() }
+}
+
+impl Int: Conv[Bool] {
+  fn conv(self) -> Bool { self == 0 }
+}
+
+fn need_zero[T: Zero](t: T) -> Bool { t.is_zero() }
+
+fn need_conv_bool[T: Conv[Bool]](t: T) -> Bool { t.conv() }
+
+fn need_conv_int[T: Conv[Int]](t: T) -> Int { t.conv() }
+
+// 呼び出し元の制限で満たす。
+fn forward[T: Zero](t: T) -> Bool { need_zero(Wrap { value = t }) }
+
+pub fn ng() -> Bool {
+  need_zero(Wrap { value = Foo { x = 1 } })
+}

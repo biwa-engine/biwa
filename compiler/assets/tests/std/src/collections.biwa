@@ -1,121 +1,218 @@
 import package::option::Option;
 import package::option::Option::Some;
 import package::option::Option::None;
+import package::ops::Eq;
 
-// 可変長の配列。
+// 固定長の配列。
 //
-// 実体はホスト (Worker) が持つ JS の配列である。
-// wasm の値をホスト側に置くのは、`String` や `Map` と同じ理由による
-// (可変長のコンテナを wasm 側で持つ手段がまだない)。
+// lang item で、コンパイラが要素の型ごとに WasmGC の `(array (mut T))` を作る
+// (native の本体は使わない)。要素は生の型のまま入るので、`Array[Int]` も `Array[String]` も書ける。
+// 範囲外の添字で読み書きすると、実行を打ち切る (wasm の trap)。
 //
-// 制約: wasm では要素が anyref として渡るため、
-// **要素の型は参照型 (struct) に限る**。`Vec[Int]` や `Vec[String]` は
-// バックエンドがエラーにする。
-// (`Option[T]` はこの制約から外れた。enum になったため)
+// 長さは作るときに決まり、変わらない。
+//
+// std の中だけで使う部品である (`Vec` / `Map` などをこの上に書く)。利用者には `Vec` を見せ、
+// 同じ種類の列の API を 2 つ並べない。
+[[lang="array"]]
 [[native(arch="wasm")]]
-pub type Vec[T] = {{
-  externref
+pub(package) type Array[T] = {{
+  (; lang item `array`: the compiler emits (array (mut T)) for each T ;)
 }};
 
-impl[T] Vec[T] {
-  // 空のVecを生成
+impl[T] Array[T] {
+  // 長さ `len` の配列を、すべて `value` で埋めて作る。
   [[native(arch="wasm")]]
-  pub fn new() -> Self {{
-    call $sys_vec_new
-  }}
-
-  // 最初の 1 要素から作る。
-  //
-  // `new()` は要素の型が戻り値にしか現れないため、
-  // 文脈から決められない場所では使えない (コンパイラの制限)。
-  // 引数から要素の型が決まるこちらならどこでも書ける。
-  [[native(arch="wasm")]]
-  pub fn of(value: T) -> Self {{
-    local.get 0
-    call $sys_vec_of
-  }}
-
-  // 値を後ろに追加
-  [[native(arch="wasm")]]
-  pub fn push(self, value: T) {{
-    local.get 0
+  pub(package) fn new(len: Uint, value: T) -> Self {{
     local.get 1
-    call $sys_vec_push
-  }}
-
-  // 長さを取得
-  [[native(arch="wasm")]]
-  pub fn len(self) -> Uint {{
     local.get 0
-    call $sys_vec_len
+    array.new %heap:ret%
   }}
 
-  // index指定した位置の値を取得。範囲外なら None。
-  //
-  // Option は enum なので、native から直接は組み立てられない。
-  // 範囲の検査と Option の構築は biwa 側で書き、
-  // native は「範囲内であることが分かっている取り出し」だけを担う。
-  pub fn get(self, index: Uint) -> Option[T] {
+  // 長さ 0 の配列。
+  [[native(arch="wasm")]]
+  pub(package) fn empty() -> Self {{
+    i32.const 0
+    array.new_default %heap:ret%
+  }}
+
+  [[native(arch="wasm")]]
+  pub(package) fn len(self) -> Uint {{
+    local.get 0
+    array.len
+  }}
+
+  // `index` 番目の値。範囲外なら None。
+  pub(package) fn get(self, index: Uint) -> Option[T] {
     if index < self.len() {
-      Some(self.get_unchecked(index))
+      Some(self.at(index))
     } else {
       None
     }
   }
 
-  // 範囲を検査しない取り出し。範囲外を渡してはならない。
+  // `index` 番目の値。範囲外なら実行を打ち切る。
   [[native(arch="wasm")]]
-  pub fn get_unchecked(self, index: Uint) -> T {{
+  pub(package) fn at(self, index: Uint) -> T {{
     local.get 0
     local.get 1
-    call $sys_vec_get
-    ref.cast %ret%
+    array.get %heap:param0%
   }}
-}
 
-[[native(arch="wasm")]]
-pub type Map[K, V] = {{
-  externref
-}};
-
-impl[K, V] Map[K, V] {
+  // `index` 番目を `value` にする。範囲外なら実行を打ち切る。
   [[native(arch="wasm")]]
-  pub fn insert(self, key: K, value: V) {{
+  pub(package) fn set(self, index: Uint, value: T) {{
     local.get 0
     local.get 1
     local.get 2
-    call $sys_map_insert
+    array.set %heap:param0%
   }}
 
-  // Option は enum なので、Vec と同じく構築は biwa 側で書く。
-  pub fn get(self, key: K) -> Option[V] {
-    if self.has(key) {
-      Some(self.get_unchecked(key))
+  // `src` の `src_index` から `len` 個を、この配列の `index` からに写す。範囲外なら実行を打ち切る。
+  [[native(arch="wasm")]]
+  pub(package) fn copy_from(self, index: Uint, src: Self, src_index: Uint, len: Uint) {{
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    local.get 4
+    array.copy %heap:param0% %heap:param2%
+  }}
+}
+
+// 可変長の配列。
+//
+// `Array` を倍々で伸ばしながら使う。要素の型に制限は無い (`Vec[Int]` も `Vec[String]` も書ける)。
+pub struct Vec[T] {
+  buf: Array[T],
+  len: Uint,
+}
+
+impl[T] Vec[T] {
+  // 空の Vec を作る。
+  //
+  // 要素の型が戻り値にしか現れないため、文脈から決められない場所では使えない (コンパイラの制限)。
+  // 引数から要素の型が決まる `of` ならどこでも書ける。
+  pub fn new() -> Self {
+    Self { buf = Array::empty(), len = 0 }
+  }
+
+  // 最初の 1 要素から作る。
+  pub fn of(value: T) -> Self {
+    Self { buf = Array::new(4, value), len = 1 }
+  }
+
+  // 値を後ろに足す。
+  pub fn push(self, value: T) {
+    let cap = self.buf.len();
+    if self.len == cap {
+      // 伸ばす。新しい場所は足す値で埋めておく (どの要素の型でも既定値を作れるとは限らないため)。
+      let buf = Array::new(grown_capacity(cap), value);
+      buf.copy_from(0, self.buf, 0, self.len);
+      self.buf = buf;
+    } else {
+    }
+    self.buf.set(self.len, value);
+    self.len = self.len + 1;
+  }
+
+  pub fn len(self) -> Uint {
+    self.len
+  }
+
+  pub fn is_empty(self) -> Bool {
+    self.len == 0
+  }
+
+  // `index` 番目の値。範囲外なら None。
+  pub fn get(self, index: Uint) -> Option[T] {
+    if index < self.len {
+      Some(self.buf.at(index))
     } else {
       None
     }
   }
 
-  [[native(arch="wasm")]]
-  pub fn has(self, key: K) -> Bool {{
-    local.get 0
-    local.get 1
-    call $sys_map_get
-    ref.is_null
-    i32.eqz
-  }}
+  // `index` 番目を `value` にする。範囲外なら実行を打ち切る。
+  pub fn set(self, index: Uint, value: T) {
+    if index < self.len {
+      self.buf.set(index, value);
+    } else {
+      let _never: Uint = package::panic::abort();
+    }
+  }
 
-  // キーがあることが分かっている取り出し。
-  //
-  // `Map.prototype.get` の戻りは `V | undefined` なので、
-  // キーの存在を先に確かめてある前提で押し込む。
-  [[native(arch="wasm")]]
-  pub fn get_unchecked(self, key: K) -> V {{
-    local.get 0
-    local.get 1
-    call $sys_map_get
-    ref.cast %ret%
-  }}
+  // 最後の値を取り除いて返す。空なら None。
+  pub fn pop(self) -> Option[T] {
+    if self.len == 0 {
+      None
+    } else {
+      self.len = self.len - 1;
+      Some(self.buf.at(self.len))
+    }
+  }
 }
 
+// 伸ばした後の容量 (倍々。最初は 4)。
+fn grown_capacity(cap: Uint) -> Uint {
+  if cap == 0 {
+    4
+  } else {
+    cap * 2
+  }
+}
 
+// キーから値を引く表。キーは `Eq` で**中身で**比べる。
+//
+// 中身はキーと値の 2 本の `Vec` で、探すのは線形である。
+// TODO: `Hash` を入れたらハッシュ表にする。
+pub struct Map[K, V] {
+  keys: Vec[K],
+  values: Vec[V],
+}
+
+impl[K: Eq, V] Map[K, V] {
+  // 空の Map を作る。`Vec::new` と同じく、型が文脈から決まる場所でだけ使える。
+  pub fn new() -> Self {
+    Self { keys = Vec::new(), values = Vec::new() }
+  }
+
+  // `key` の値を `value` にする。既にあれば置き換える。
+  pub fn insert(self, key: K, value: V) {
+    match self.index_of(key, 0) {
+      Some(i) => { self.values.set(i, value); },
+      None => {
+        self.keys.push(key);
+        self.values.push(value);
+      },
+    }
+  }
+
+  pub fn get(self, key: K) -> Option[V] {
+    match self.index_of(key, 0) {
+      Some(i) => self.values.get(i),
+      None => None,
+    }
+  }
+
+  pub fn has(self, key: K) -> Bool {
+    self.index_of(key, 0).is_some()
+  }
+
+  pub fn len(self) -> Uint {
+    self.keys.len()
+  }
+
+  // `key` が何番目か (`from` 番目から探す)。
+  fn index_of(self, key: K, from: Uint) -> Option[Uint] {
+    match self.keys.get(from) {
+      Some(k) => {
+        if k.eq(key) {
+          Some(from)
+        } else {
+          self.index_of(key, from + 1)
+        }
+      },
+      None => None,
+    }
+  }
+}

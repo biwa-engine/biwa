@@ -1,0 +1,6 @@
+{
+  "name": "trait_sig_ng",
+  "version": "0.1.0",
+  "description": "trait item signatures that must not match their declarations",
+  "dependencies": []
+}

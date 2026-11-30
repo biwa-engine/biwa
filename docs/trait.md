@@ -383,8 +383,14 @@ if !ty_def_id.pkg().is_self() && !trait_def_id.pkg().is_self() {
 trait が宣言した項目がすべて実装されているか、
 余分な項目が無いか、シグニチャが一致しているかを見る。
 シグニチャの一致は「`Self` を impl 対象の型に、
-trait のジェネリック引数を `trait_genargs` に置き換えたうえで等しいこと」である。
-置換は既存の `Ty::embody_by_gen_ty_id` が使える。
+trait のジェネリック引数を `trait_genargs` に、項目自身のジェネリック引数を impl 側のものに
+置き換えたうえで等しいこと」である。
+置換は既存の `Ty::embody_by_gen_ty_id` / `Ty::embody_by_loc_gen_ty_id` が使える。
+
+- `Self` の置き換え先は、impl ブロックの対象型として lower された型 (`FnSignature::impl_self_ty`) にする。
+  `TyKind::Defined(ty_def_id)` で代用すると、プリミティブへの impl (`impl Uint: Eq` の `Self` は `TyKind::Int`) で食い違う。
+- 項目自身のジェネリック引数 (`fn a[C]`) は宣言と実装で別の id が振られるので、位置で対応させる (issue #4)。
+  数が違えば不一致として報告する。
 
 ### スコープにある trait
 
@@ -1270,13 +1276,22 @@ obligation を解くとき、割り当てられた型 `X` で場合分けする�
 
 | `X`                                            | 結果                                                             |
 | ---------------------------------------------- | ---------------------------------------------------------------- |
-| 具体の型                                       | `solve` して `ImplSource::Impl`                                  |
+| 具体の型                                       | その trait の impl のうち、下の 3 つをすべて満たすものがあること |
 | `LocGen(P)` (呼び出し元自身のジェネリック引数) | `P` の制限に同じものがあれば `ImplSource::Param`、無ければエラー |
 | `Infer` のまま                                 | `InsufficientContext`                                            |
 
 `LocGen` の照合は、制限のジェネリック引数を呼び出し位置の割り当てで置換してから
 構造的に比較する。blanket impl を禁じてあるので、
 部分的に重なる制限どうしを解く必要は無い。
+
+具体の型の照合 (`FnTyCtx::satisfies`) は、impl ごとに次を見る。
+
+1. impl の対象の型引数が当てはまる (`impl[T] Wrap[T]` に `Wrap[Int]`)。当てはめて impl の型引数の割り当てを得る
+2. trait の型引数が合う (`Int: Conv[Bool]` は `Conv[Int]` を満たさない)
+3. impl 自身の制限を、得た割り当てで再帰的に満たす (`impl[T: Zero] Wrap[T]: Zero` は `T: Zero` を要る)
+
+impl 自身の制限は `TyTraitImpl::impl_genargs` が持つ。外部パッケージの impl は `.biwameta` にまだ制限を書いていないので空で、
+その場合は 3 を飛ばす (満たさなければ単相化で "could not find the implementation" になる)。
 
 ### wasm の出力
 

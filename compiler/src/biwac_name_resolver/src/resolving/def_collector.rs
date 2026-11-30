@@ -947,6 +947,8 @@ impl DefCollector {
                     trait_genargs,
                     vals,
                     span: impl_block.span.clone(),
+                    // 名前解決のフォールバックは制限を見ない。
+                    impl_genargs: Vec::new(),
                 });
         }
 

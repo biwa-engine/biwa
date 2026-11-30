@@ -639,6 +639,7 @@ fn load_analyze_and_codegen_single_package(
                 &dep_mirs,
                 &entrypoints,
                 &host_exports,
+                &lang_items,
                 interner,
             )?;
             println!(
@@ -662,14 +663,15 @@ fn load_analyze_and_codegen_single_package(
             &dep_mirs,
             &entrypoints,
             &host_exports,
+            &lang_items,
             interner,
         )?;
 
         let mangler =
             biwac_generator::mangle::Mangler::new(&hir, interner, &srcs, &ext_pkgs_for_ty);
 
-        let wat =
-            biwac_generator::arch::wasm::emit(&mono, &mangler, &host_exports).map_err(|e| {
+        let wat = biwac_generator::arch::wasm::emit(&mono, &mangler, &host_exports, &lang_items)
+            .map_err(|e| {
                 eprintln!("Error: wasm code generation failed: {e}");
                 biwac_base::print_error_finish_message(1);
             })?;
@@ -785,6 +787,7 @@ fn monomorphize_program(
     dep_mirs: &[(PackageId, biwac_mir::Mir)],
     entrypoints: &biwac_entrypoint::Entrypoints,
     host_exports: &biwac_host_export::HostExportTable,
+    lang_items: &biwac_lang_item::LangItemTable,
     interner: &mut IdentInterner,
 ) -> Result<biwac_mir::MonoMir, ()> {
     // 根はランタイムが名前で呼ぶ `fn main()` と、host export された関数である。
@@ -797,6 +800,12 @@ fn monomorphize_program(
         .iter()
         .filter_map(|s| entrypoints.get(*s))
         .chain(host_exports.iter().map(|(def_id, _)| def_id))
+        // 文字列リテラルはこの関数の呼び出しに落ちる (`emit` が呼ぶ)。MIR の上では呼ばれないので根に足す。
+        .chain(
+            lang_items
+                .get(&biwac_lang_item::LangItem::StringStatic)
+                .map(biwac_span::ValDefId::new),
+        )
         .collect();
 
     let deps: Vec<(PackageId, &DepMetadata, &biwac_mir::Mir)> = dep_mirs
@@ -1947,6 +1956,37 @@ mod tests {
                     assert_eq!(interner.get_str(&member.id), Some(name), "{pkg}");
                     assert_eq!(*is_method, method, "{pkg}");
                 }
+                e => panic!("{pkg}: unexpected error: {e:?}"),
+            });
+        }
+    }
+
+    /// 呼び出しの制限は、impl の対象の型引数・trait の型引数・impl 自身の制限まで見て検査すること。
+    /// 満たす呼び出しは通る。
+    #[test]
+    fn trait_bounds_are_checked_through_impl_bounds() {
+        let mut interner = biwac_base::IdentInterner::default();
+        let resolved = resolve_fixture("trait_bound_ok", Vec::new(), &mut interner)
+            .unwrap_or_else(|e| panic!("trait_bound_ok must pass name resolution: {e:?}"));
+        if let Err(report) = biwac_type_inferrer::TyCtx::new(
+            resolved.hir,
+            resolved.lang_items,
+            Default::default(),
+            &mut interner,
+        )
+        .infer()
+        {
+            panic!(
+                "trait_bound_ok must pass type inference: {:?}",
+                report.error
+            );
+        }
+
+        // `Wrap[Foo]: Zero` は impl 自身の制限 (`T: Zero`) を満たさない。
+        // `Int: Conv[Int]` は、`Int: Conv[Bool]` があっても満たさない。
+        for pkg in ["trait_bound_ng_nested", "trait_bound_ng_genarg"] {
+            check_ty_error_of(pkg, &[], |e, _| match e {
+                biwac_type_inferrer::TyError::TraitBoundNotSatisfied { .. } => {}
                 e => panic!("{pkg}: unexpected error: {e:?}"),
             });
         }

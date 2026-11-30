@@ -1,0 +1,37 @@
+// trait の宣言と impl の突き合わせで、食い違いとして報告されなければならないもの。
+
+pub trait Same {
+  fn same(self, other: Self) -> Self;
+}
+
+pub struct Foo {
+  x: Int,
+}
+
+pub struct Bar {
+  x: Int,
+}
+
+// 引数が対象型ではない。
+impl Foo: Same {
+  fn same(self, other: Bar) -> Self { self }
+}
+
+// 戻り値が対象型ではない。
+impl Bar: Same {
+  fn same(self, other: Self) -> Int { 0 }
+}
+
+pub trait Pick {
+  fn pick[C](self, c: C) -> C;
+}
+
+// 項目自身のジェネリック引数の数が違う。
+impl Foo: Pick {
+  fn pick(self, c: Int) -> Int { c }
+}
+
+// ジェネリック引数を使うべきところで使っていない。
+impl Bar: Pick {
+  fn pick[C](self, c: C) -> Int { 0 }
+}

@@ -13,14 +13,6 @@
 export const ENGINE_NAMESPACE = "biwa:engine";
 
 /**
- * コンパイラ自身が要求する import の名前空間。
- *
- * std ではなく biwac が出す。今のところ文字列リテラルの実体化だけである
- * (データセグメント上のバイト列を JS 文字列にする)。
- */
-export const RUNTIME_NAMESPACE = "biwa:runtime";
-
-/**
  * syscall の実行のされ方。
  *
  * wasm 本体は Worker で走り、描画はメインスレッドにある。
@@ -28,14 +20,6 @@ export const RUNTIME_NAMESPACE = "biwa:runtime";
  * wasm 側から見ればどれも普通の同期呼び出しで、違いは見えない。
  */
 export type SyscallKind =
-  /**
-   * Worker 内で同期実行する。
-   *
-   * エンジンには用が無く、wasm の値 (externref / anyref) を触るだけのもの。
-   * これらの値は JS のオブジェクト参照そのものなのでスレッド境界を越えられない。
-   * 越えられないから Worker に留めるのであって、速いからではない。
-   */
-  | "local"
   /**
    * メインスレッドへ投げて、結果を待たずに返る。
    *
@@ -100,28 +84,6 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   /** エンジン時計の上で指定時間止まる。 */
   sys_timeline_sleep: "call",
 
-  // 以下はエンジン呼び出しではなく、wasm の値に対する操作である。
-  // 生成物は `String` を externref、`Map` / `Option` を externref / anyref として
-  // 持っているので、その実体は JS 側にしか無い。
-  /** 文字列の連結。 */
-  sys_string_concat: "local",
-  /** 文字列の比較 (中身で)。 */
-  sys_string_eq: "local",
-  /** 数値から文字列を作る。`String` の実体はホスト側にしか無い。 */
-  sys_int_to_string: "local",
-  sys_float_to_string: "local",
-  /** 可変長配列。中身は wasm の値なので Worker 側に置く。 */
-  sys_vec_new: "local",
-  sys_vec_of: "local",
-  sys_vec_push: "local",
-  sys_vec_len: "local",
-  /** 範囲外なら null (= `Option::none`) を返す。 */
-  sys_vec_get: "local",
-  /** Map への挿入。 */
-  sys_map_insert: "local",
-  /** Map からの取得。 */
-  sys_map_get: "local",
-
   // UI Element (`docs/ui-api.md`)。kind の番号は `api/ui.ts` が正で、
   // wasm 側の std はそれを `.wat` に直書きしている。
   /** UI Element を作る。id を返すが、止まらない。 */
@@ -175,6 +137,25 @@ export const ALLOC_SPACE: Record<string, string> = {
   sys_sound_object_create: "sound",
   sys_sound_bus_create: "bus",
   sys_sound_effect_create: "effect",
+};
+
+/**
+ * 文字列を取る syscall で、`(ptr, byte_len)` の対が始まる引数の位置 (0 始まり)。
+ *
+ * 文字列は wasm の線形メモリ上の UTF-8 で、`[ptr, ptr + byte_len)` にある。
+ * 静的なもの (リテラル) は静的プール `[0, __biwa_static_end)`、動的なものはスクラッチ領域にあり、
+ * スクラッチは syscall から戻ると std が捨てる。だから Worker は**呼ばれたその場で** decode し、
+ * 対を 1 つの JS 文字列に置き換えてから区分どおりに扱う (cast は溜めてから送るので、後では読めない)。
+ * メインスレッドから見た引数の並びは、文字列が externref だったころと同じになる。
+ *
+ * 型で見分けないのは、i32 の並びのどこが文字列かを wasm の型からは判別できないからである。
+ */
+export const STRING_ARGS: Record<string, number> = {
+  sys_content_push_text: 1,
+  sys_canvas_object_create: 1,
+  sys_ui_set_property_with_string: 5,
+  sys_sound_object_create: 0,
+  sys_sound_preload: 0,
 };
 
 /**

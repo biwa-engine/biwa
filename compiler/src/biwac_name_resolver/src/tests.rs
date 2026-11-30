@@ -356,3 +356,36 @@ fn private_import_is_invisible_from_other_modules() {
         assert_eq!(names, ["kept", "secret"]);
     });
 }
+
+/// trait の宣言の `Self` (引数・戻り値) と項目自身のジェネリック引数を、impl のものに置き換えてから比べること。
+/// プリミティブ・ジェネリックな型への impl、`Self` の代わりに対象型を書くことも通る (issue #4)。
+#[test]
+fn trait_item_signatures_match_after_substitution() {
+    resolve_errors_of("trait_sig_ok", |errors, _| {
+        assert!(errors.is_empty(), "{errors:?}");
+    });
+}
+
+/// 置き換えた後もなお食い違うシグネチャは報告されること。
+#[test]
+fn trait_item_signature_mismatches_are_reported() {
+    resolve_errors_of("trait_sig_ng", |errors, _| {
+        let mut details: Vec<&str> = errors
+            .iter()
+            .map(|e| match e {
+                crate::ResolveError::TraitItemSignatureMismatch { detail, .. } => detail.as_str(),
+                e => panic!("unexpected error: {e:?}"),
+            })
+            .collect();
+        details.sort();
+        assert_eq!(
+            details,
+            [
+                "argument 1 has a different type",
+                "expected 1 generic argument(s), found 0",
+                "the return type is different",
+                "the return type is different",
+            ]
+        );
+    });
+}

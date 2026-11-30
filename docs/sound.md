@@ -198,11 +198,11 @@ Web Audio のような任意のグラフは組ませない。持つのはバス�
 (import "biwa:engine" "sys_sound_effect_add_transition" (func (param i32 i32 i32 i32 f32 i32 i32))) ;; effect param index kind value after duration
 (import "biwa:engine" "sys_sound_effect_set_param" (func (param i32 i32 i32 f32)))             ;; effect param index value
 ;; path bus volume_db x y loop_start_ms loop_end_ms (0 = ファイルの終わり) normalize → id。まだ鳴らない。
-(import "biwa:engine" "sys_sound_object_create" (func (param externref i32 f32 f32 f32 i32 i32 i32) (result i32)))
+(import "biwa:engine" "sys_sound_object_create" (func (param i32 i32 i32 f32 f32 f32 i32 i32 i32) (result i32)))  ;; path は (ptr, byte_len)
 (import "biwa:engine" "sys_sound_object_add_start" (func (param i32 i32 i32 i32)))               ;; id after offset_ms repeat (0 = 無限)
 (import "biwa:engine" "sys_sound_object_add_stop" (func (param i32 i32)))                        ;; id after
 (import "biwa:engine" "sys_sound_object_add_transition" (func (param i32 i32 i32 f32 i32 i32)))  ;; id param kind value after duration
-(import "biwa:engine" "sys_sound_preload" (func (param externref)))                       ;; path
+(import "biwa:engine" "sys_sound_preload" (func (param i32 i32)))                        ;; path (ptr, byte_len)
 ```
 
 | 対象 | param |
@@ -218,7 +218,7 @@ Web Audio のような任意のグラフは組ませない。持つのはバス�
 - `sys_timeline_fire(sync)`: canvas と音の積まれたもの (開始・停止・stop_all・3 種の遷移) をまとめて発火する。
 - `sys_timeline_await_synced()`: sync で始めた有限の音 (repeat ≥ 1) が鳴り終わるのも待つ。
 
-std の値の操作として `sys_string_eq` (文字列を中身で比べる。`local`) も ABI 3 で足した (`change_bgm` が同じ曲かを見る)。
+`change_bgm` が同じ曲かを見るのは `String` の `Eq` (中身で比べる) である。ABI 3 では `sys_string_eq` (`local`) だったが、ABI 4 で std に移った。
 
 ## std の API (`std::game::sound`)
 

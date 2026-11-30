@@ -1,0 +1,22 @@
+// 演算子に結びつく trait。
+
+// 値が等しいか。参照ではなく**中身で**比べる。
+//
+// `Map` のキーの比較などに使う。
+// TODO: `==` をこの trait に結びつける (今の `==` はプリミティブにしか使えない)。
+pub trait Eq {
+  fn eq(self, other: Self) -> Bool;
+}
+
+// `Uint` は今 `Int` と同じ型なので、これで両方を覆う。
+impl Int: Eq {
+  fn eq(self, other: Self) -> Bool { self == other }
+}
+
+impl Float: Eq {
+  fn eq(self, other: Self) -> Bool { self == other }
+}
+
+impl Bool: Eq {
+  fn eq(self, other: Self) -> Bool { self == other }
+}

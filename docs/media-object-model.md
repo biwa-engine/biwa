@@ -89,7 +89,7 @@ TypeScript ターゲットでは中断しない syscall はただの関数呼び
 **WasmGC の struct は JS から中身を読む手段が無い。** 参照は不透明で、
 フィールドを覗くリフレクション API が無い。
 
-linear memory 経由なら可能ではある (`worker.ts` の `string_const` が実際にそうしている)
+linear memory 経由なら可能ではある (文字列を取る syscall の `(ptr, byte_len)` が実際にそうしている)
 が、それも **Worker のメモリ**である。`host.ts` はメインスレッドに居るので、
 `shared` でない memory は覗けない。したがって案 3 を通すなら
 
@@ -120,7 +120,6 @@ biwa 側からロード失敗に対してできることは無いので、
 
 | 区分        | 実行される場所                  | 戻り値                 |
 | ----------- | ------------------------------- | ---------------------- |
-| `local`     | Worker                          | あり (Worker 内で完結) |
 | `cast`      | Main                            | なし                   |
 | `call`      | Main                            | あり (Worker を止める) |
 | **`alloc`** | **Main (本体) + Worker (採番)** | **あり (止めない)**    |

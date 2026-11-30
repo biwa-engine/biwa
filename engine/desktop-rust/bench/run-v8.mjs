@@ -1,21 +1,22 @@
 // 同じ game.wasm を V8 (node) で動かし、ネイティブのプレイヤー (wasmtime) と比べるためのもの。
 //
-//   node bench/run-v8.mjs <game.wasm>
+//   node bench/run-v8.mjs <game.wasm> [--print-text]
 //
 // エンジン (描画・クリック待ち) は持たない。止まる syscall はすぐ返し、
-// 止まらない syscall は捨てる。wasm の値に対する操作 (文字列・Vec・Map) だけを
-// `engine/nodejs/src/engine/vm/wasm/worker.ts` と同じ形で実装する。
+// 止まらない syscall は捨てる。文字列を取る syscall は `engine/nodejs/src/engine/vm/wasm/worker.ts` と同じく
+// 線形メモリの `(ptr, byte_len)` をその場で読む (`--print-text` なら `sys_content_push_text` の文字列を 1 行ずつ出す)。
 // 測るのは `biwa-runtime --headless` の統計と同じもの (wasm の実行時間・ホスト呼び出しの間隔)。
 
 import { readFileSync } from "node:fs";
 
 const path = process.argv[2];
 if (!path) {
-  console.error("usage: node run-v8.mjs <game.wasm>");
+  console.error("usage: node run-v8.mjs <game.wasm> [--print-text]");
   process.exit(2);
 }
+const printText = process.argv.includes("--print-text");
 
-const stats = { hostCalls: 0, stringsCreated: 0, running: 0, maxGap: 0, gapsOver1ms: 0 };
+const stats = { hostCalls: 0, stringsRead: 0, running: 0, maxGap: 0, gapsOver1ms: 0 };
 let lastReturn = performance.now();
 const traced = (f) => (...args) => {
   const gap = performance.now() - lastReturn;
@@ -35,32 +36,29 @@ const handlers = new Map();
 const nextSound = { bus: 1, effect: 1, object: 1 };
 const ui = { onClick: null, mainScene: null, windowHandle: null };
 const decoder = new TextDecoder();
+// 文字列の引数 (線形メモリ上の UTF-8)。
+const str = (ptr, len) => {
+  stats.stringsRead += 1;
+  return decoder.decode(new Uint8Array(memory.buffer, ptr, len));
+};
 
 const engine = {
-  sys_content_push_text: () => {},
+  sys_content_push_text: (ui, ptr, len) => {
+    const text = str(ptr, len);
+    if (printText) console.log(JSON.stringify(text));
+  },
   sys_content_flush: () => {},
   sys_content_clear: () => {},
   sys_timeline_wait_click: () => {},
-  sys_canvas_object_create: () => nextId++,
+  sys_canvas_object_create: (canvas, ptr, len) => (str(ptr, len), nextId++),
   sys_canvas_object_delete: () => {},
   sys_canvas_object_add_transition: () => {},
   sys_timeline_fire: () => {},
   sys_timeline_await_synced: () => {},
   sys_timeline_sleep: () => {},
-  sys_string_concat: (a, b) => { stats.stringsCreated += 1; return a + b; },
-  sys_string_eq: (a, b) => (a === b ? 1 : 0),
-  sys_int_to_string: (v) => { stats.stringsCreated += 1; return String(v); },
-  sys_float_to_string: (v) => { stats.stringsCreated += 1; return String(Number(v.toPrecision(9))); },
-  sys_vec_new: () => [],
-  sys_vec_of: (v) => [v],
-  sys_vec_push: (vec, v) => { vec.push(v); },
-  sys_vec_len: (vec) => vec.length,
-  sys_vec_get: (vec, i) => (i < vec.length ? vec[i] : null),
-  sys_map_insert: (map, k, v) => { map.set(k, v); },
-  sys_map_get: (map, k) => map.get(k) ?? null,
   sys_ui_create: () => nextId++,
   sys_ui_set_property: () => {},
-  sys_ui_set_property_with_string: () => {},
+  sys_ui_set_property_with_string: (id, kind, u, i, f, ptr, len) => { str(ptr, len); },
   sys_ui_push_child: () => {},
   sys_ui_set_handler: (id, kind, f) => {
     const handle = nextHandle++;
@@ -84,27 +82,20 @@ const engine = {
   sys_sound_effect_add_param: () => {},
   sys_sound_effect_add_transition: () => {},
   sys_sound_effect_set_param: () => {},
-  sys_sound_object_create: () => nextSound.object++,
+  sys_sound_object_create: (ptr, len) => (str(ptr, len), nextSound.object++),
   sys_sound_object_add_start: () => {},
   sys_sound_object_add_stop: () => {},
   sys_sound_object_add_transition: () => {},
-  sys_sound_preload: () => {},
+  sys_sound_preload: (ptr, len) => { str(ptr, len); },
 };
 
 const tracedEngine = Object.fromEntries(Object.entries(engine).map(([k, f]) => [k, traced(f)]));
-const runtime = {
-  string_const: traced((offset, length) => {
-    stats.stringsCreated += 1;
-    return decoder.decode(new Uint8Array(memory.buffer, offset, length));
-  }),
-};
 
 const compileStart = performance.now();
 const module = await WebAssembly.compile(readFileSync(path));
 const compile = performance.now() - compileStart;
 const { exports } = await WebAssembly.instantiate(module, {
   "biwa:engine": tracedEngine,
-  "biwa:runtime": runtime,
 });
 memory = exports.memory;
 
@@ -121,11 +112,12 @@ const game = run(ui.onClick, ui.windowHandle);
 run(ui.mainScene, game);
 const total = performance.now() - started;
 
+if (printText) process.exit(0);
 console.log("[v8] the scene finished");
 console.log(`  compile          ${compile.toFixed(1)} ms`);
 console.log(`  wasm running     ${stats.running.toFixed(1)} ms`);
 console.log(`  host calls       ${stats.hostCalls}`);
-console.log(`  strings created  ${stats.stringsCreated}`);
+console.log(`  strings read     ${stats.stringsRead}`);
 console.log(`  max gap          ${stats.maxGap.toFixed(3)} ms`);
 console.log(`  gaps over 1 ms   ${stats.gapsOver1ms}`);
 console.log(`  total            ${total.toFixed(1)} ms`);
