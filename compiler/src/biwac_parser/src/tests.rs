@@ -846,3 +846,25 @@ mod binary_operator_associativity {
         assert_eq!("(10 - (3 - 2))", parse_expr("10 - (3 - 2)"));
     }
 }
+
+/// 文のブロック (`while` / `if` の本体) の中の `match` は、アームがブロック文なら `match` 文として読む。
+mod match_in_statement_blocks {
+    use biwac_base::{IdentInterner, ModId, ModPath};
+
+    fn parses(src: &str) -> bool {
+        let mod_id = ModId::new_in_self(0);
+        let mut interner = IdentInterner::new();
+        let tokens = biwac_lexer::lex(&mut interner, mod_id, src).unwrap();
+        crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner).try_parse().is_ok()
+    }
+
+    #[test]
+    fn statement_arms_with_assignments_and_empty_arms() {
+        assert!(parses(
+            "fn f(x: Option[Int]) { let w = TRUE; while w { match x { Some(v) => { w = FALSE; }, None => {} } } }"
+        ));
+        assert!(parses("fn f(x: Option[Int]) { if TRUE { match x { Some(v) => { g(v); } _ => {} } } }"));
+        // 値を返す `match` も文として書ける (`;` は省ける)。
+        assert!(parses("fn f(x: Option[Int]) { while TRUE { match x { Some(v) => g(v), None => g(0), } } }"));
+    }
+}

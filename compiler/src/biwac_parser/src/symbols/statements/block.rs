@@ -42,6 +42,25 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
             match t.kind {
                 TkKind::KwIf => Ok(Stmt::If(self.consume_if_statement()?)),
                 TkKind::KwWhile => Ok(Stmt::While(self.consume_while_statement()?)),
+                // 文の位置の `match`。アームがブロック文なら `match` 文、値を返すなら式の文 (`;` は省ける)。
+                // 以前は式としてしか読まなかったので、文のブロックの中ではアームに代入などを書けなかった。
+                TkKind::KwMatch => match self.consume_match_expression_or_statement()? {
+                    crate::ExprOrStmt::Stmt(m) => Ok(Stmt::Match(m)),
+                    crate::ExprOrStmt::Expr(m) => {
+                        let span = m.span.clone();
+                        let end = match self.peek().copied() {
+                            Some(t) if t.kind == TkKind::MarkSemiColon => {
+                                self.next();
+                                t.span.clone()
+                            }
+                            _ => span.clone(),
+                        };
+                        Ok(Stmt::Expr(ExprStmt {
+                            span: Span::merge(&span, &end),
+                            expr: Exprs::Primary(biwac_ast::Primary::Match(m)),
+                        }))
+                    }
+                },
                 TkKind::KwReturn => {
                     // "return" <expression> ";"
                     self.next();

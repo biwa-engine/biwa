@@ -46,6 +46,7 @@ import std::game::content::bold;
 import std::game::content::big;
 import std::game::content::slow;
 
+[[serialize]]
 struct MyGameState {}
 
 type MyGame = Game[MyGameState];
