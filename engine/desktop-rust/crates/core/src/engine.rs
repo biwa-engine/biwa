@@ -163,6 +163,7 @@ impl Engine {
                 self.canvas.create(id, canvas, image, layer, values, natural).map_err(UiError)?;
             }
             Syscall::DeleteObject { id, after } => self.canvas.remove(id, after, self.now).map_err(UiError)?,
+            Syscall::ClearCanvas { canvas } => self.canvas.clear(canvas),
             Syscall::AddTransition { id, param, kind, val_i, val_f, after, duration } => self
                 .canvas
                 .add_transition(id, param, kind, val_i, val_f, after, duration)
@@ -878,6 +879,7 @@ mod tests {
             Syscall::UiSetHandler { id: 1, kind: 0, handle: 10 },
             Syscall::UiSetHandler { id: 6, kind: 1, handle: 11 },
             Syscall::UiSetValue { id: 1, kind: 0, handle: 12 },
+            Syscall::UiSetValue { id: 1, kind: 1, handle: 13 },
             Syscall::UiPushChild { parent: 5, child: 6 },
             Syscall::UiPushChild { parent: 1, child: 5 },
         ];
@@ -886,7 +888,7 @@ mod tests {
         }
         e.frame(Viewport::new(100.0, 100.0, 1.0), &mut Mono, &mut ButtonOnRight);
         let Click::StartScene(start) = e.click_at(75.0, 50.0).unwrap() else { panic!("the button was not hit") };
-        assert_eq!((start.on_click, start.main_scene, start.window_handle), (11, 10, 12));
+        assert_eq!((start.on_click, start.main_scene, start.window_handle, start.root_scene), (11, 10, 12, 13));
 
         // ボタンの外のクリックは「進む」(クリック待ちを終わらせる)。
         assert_eq!(e.begin_call(&Syscall::Wait), CallStatus::Pending);

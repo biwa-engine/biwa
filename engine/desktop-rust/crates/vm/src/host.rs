@@ -533,6 +533,9 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
             })
         },
     )?;
+    linker.func_wrap(ENGINE, "sys_canvas_clear", |mut caller: Caller<'_, HostState>, canvas: i32| {
+        traced(&mut caller, |c| c.data_mut().cast(Syscall::ClearCanvas { canvas: canvas as u32 }));
+    })?;
     linker.func_wrap(ENGINE, "sys_canvas_object_delete", |mut caller: Caller<'_, HostState>, id: i32, after: i32| {
         traced(&mut caller, |c| c.data_mut().cast(Syscall::DeleteObject { id: id as u32, after }));
     })?;

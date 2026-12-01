@@ -197,6 +197,10 @@ pub enum BinOperator {
     Le,  // <=
     Eq,  // ==
     Ne,  // !=
+    /// `a --> b`: scene の連結 (`Scene[S]` を 2 つ取って `Scene[S]` を返す)。
+    /// 名前解決の後に `biwac_scene` が lang item `scene_chain` の呼び出しに置き換えるので、
+    /// 型推論より後の段には現れない。
+    SceneChain, // -->
 }
 
 impl std::fmt::Display for BinOperator {
@@ -213,6 +217,7 @@ impl std::fmt::Display for BinOperator {
             Self::Le => "<=",
             Self::Eq => "==",
             Self::Ne => "!=",
+            Self::SceneChain => "-->",
         };
         f.write_str(s)
     }

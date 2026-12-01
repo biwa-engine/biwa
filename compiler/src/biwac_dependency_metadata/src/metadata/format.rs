@@ -18,7 +18,7 @@ use super::codec::{DiskDecode, DiskEncode, DiskVec, impl_u32_newtype_codec};
 use crate::error::DepMetadataError;
 
 pub const BIWAC_DEPENDENCY_METADATA_MAGIC: &[u8; 4] = b"bwmt";
-pub const BIWAC_DEPENDENCY_METADATA_FORMAT_VERSION: u32 = 16;
+pub const BIWAC_DEPENDENCY_METADATA_FORMAT_VERSION: u32 = 17;
 
 // --- インデックス / オフセット型 ---
 
@@ -158,6 +158,12 @@ impl TryFrom<u32> for DiskVisibility {
 /// export 名そのものは [`DiskFnData::host_export`] にある。
 pub const SYMBOL_FLAG_HOST_EXPORT: u32 = 1 << 0;
 
+/// scene (`scene foo(..) {{ .. }}`) であることを示す [`DiskSymbolHeader::flags`] のビット。
+///
+/// 依存側は、依存の scene を値として使う位置を `scene_new(id, version, ..)` に置き換えるのに使う
+/// (`biwac_scene`)。版は [`DiskFnData::def_raw_code`] から作る。
+pub const SYMBOL_FLAG_SCENE: u32 = 1 << 1;
+
 #[derive(Debug, Clone, Copy)]
 pub struct DiskSymbolHeader {
     pub kind: u32,              // DiskSymbolKind として解釈
@@ -171,6 +177,10 @@ impl DiskSymbolHeader {
 
     pub fn is_host_export(&self) -> bool {
         self.flags & SYMBOL_FLAG_HOST_EXPORT != 0
+    }
+
+    pub fn is_scene(&self) -> bool {
+        self.flags & SYMBOL_FLAG_SCENE != 0
     }
 
     pub fn kind(&self) -> Result<DiskSymbolKind, DepMetadataError> {
@@ -556,6 +566,8 @@ pub struct DiskFnData {
     /// `trait_of` と同じく、0 個か 1 個で `Option` を表す。
     /// 付いているかどうかはヘッダの [`SYMBOL_FLAG_HOST_EXPORT`] にも立つ。
     pub host_export: DiskVec<DiskStringOffset>,
+    /// scene なら 1。ヘッダの [`SYMBOL_FLAG_SCENE`] にも立つ。
+    pub is_scene: u32,
 }
 
 impl DiskDecode for DiskFnData {
@@ -583,6 +595,8 @@ impl DiskDecode for DiskFnData {
         pos += n;
         let (host_export, n) = DiskVec::<DiskStringOffset>::decode(&bytes[pos..])?;
         pos += n;
+        let (is_scene, n) = u32::decode(&bytes[pos..])?;
+        pos += n;
         Ok((
             Self {
                 name,
@@ -596,6 +610,7 @@ impl DiskDecode for DiskFnData {
                 has_self,
                 trait_of,
                 host_export,
+                is_scene,
             },
             pos,
         ))
@@ -615,6 +630,7 @@ impl DiskEncode for DiskFnData {
         self.has_self.encode(buf);
         self.trait_of.encode(buf);
         self.host_export.encode(buf);
+        self.is_scene.encode(buf);
     }
 }
 

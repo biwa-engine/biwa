@@ -88,6 +88,7 @@ fn build_novel_body(
         );
     }
 
+    check_scene_goto_is_last(stmts, errors);
     let lowered_stmts = stmts
         .iter()
         .filter_map(|s| lower_novel_stmt(&mut ctx, &novel, s, errors))
@@ -184,6 +185,12 @@ fn lower_novel_stmt(
             flush.span.clone(),
         ),
 
+        // `#--> x` は `scene_goto(game, x)` になる。戻らない (std がドライバまで throw する)。
+        NovelStmt::SceneGoto(goto) => {
+            let next = lower_expr(ctx, &goto.expr, errors)?;
+            novel.syscall(ctx, LangItem::SceneGoto, vec![next], goto.span.clone())
+        }
+
         NovelStmt::NovelEndScene(end) => {
             let expr = lower_expr(ctx, &end.expr, errors)?;
             Some(Stmt::Return(ReturnStmt {
@@ -238,6 +245,7 @@ fn lower_novel_block_stmt(
     block: &NovelBlockStmt,
     errors: &mut Vec<ResolveError>,
 ) -> BlockStmt {
+    check_scene_goto_is_last(&block.stmts, errors);
     let stmts = block
         .stmts
         .iter()
@@ -255,5 +263,19 @@ fn lower_novel_var_decl_ty(typ: &biwac_ast::TypDecl, var_span: &biwac_span::Span
             Ty::new(TyKind::Infer(biwac_hir::InferTy::Unknown), var_span.clone())
         }
         biwac_ast::TypDecl::Typ(typ_repr) => ty_from_typ_repr(typ_repr, None),
+    }
+}
+
+/// `#-->` はその列の最後の文でなければならない (後ろの文には到達しない)。
+fn check_scene_goto_is_last(stmts: &[NovelStmt], errors: &mut Vec<ResolveError>) {
+    let last = stmts.len().saturating_sub(1);
+    for (i, stmt) in stmts.iter().enumerate() {
+        if let NovelStmt::SceneGoto(goto) = stmt
+            && i < last
+        {
+            errors.push(ResolveError::StatementAfterSceneGoto {
+                goto: goto.span.clone(),
+            });
+        }
     }
 }

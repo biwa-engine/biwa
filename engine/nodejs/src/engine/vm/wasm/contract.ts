@@ -75,6 +75,7 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   sys_canvas_object_create: "alloc",
   /** オブジェクトを消す。 */
   sys_canvas_object_delete: "cast",
+  sys_canvas_clear: "cast",
   /** 次の発火に備えて遷移を積む。 */
   sys_canvas_object_add_transition: "cast",
   /** 積まれた遷移を発火する。 */

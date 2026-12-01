@@ -1,8 +1,10 @@
 mod check;
 mod error;
+mod values;
 
 pub use check::check;
 pub use error::{SceneError, SignatureProblem};
+pub use values::{SceneVersion, lower_scene_values, module_path, scene_id, version_of};
 
 // この crate は「scene が守るべき規約」を持つ。
 //

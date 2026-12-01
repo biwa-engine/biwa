@@ -13,6 +13,7 @@ impl<C: LocalResolveCtx> LocalNameResolve<C> for biwac_ast::NovelStmt {
             biwac_ast::NovelStmt::ContentPush(content) => content.resolve(ctx),
             biwac_ast::NovelStmt::ContentFlushAndWait(_) => Ok(()),
             biwac_ast::NovelStmt::NovelEndScene(end) => end.expr.resolve(ctx),
+            biwac_ast::NovelStmt::SceneGoto(goto) => goto.expr.resolve(ctx),
         }
     }
 }

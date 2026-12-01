@@ -143,6 +143,8 @@ mod handler {
 mod value {
     /// Window の寿命のものの束 (std の `WindowHandle`)。scene を始めるときに `on_click` に渡す。
     pub const WINDOW_HANDLE: i32 = 0;
+    /// Window の根の scene (std の `Scene[S]`)。scene を始めるときに `main_scene` に `Game[S]` と一緒に渡す。
+    pub const WINDOW_ROOT_SCENE: i32 = 1;
 }
 
 /// UI の大きさ。
@@ -435,7 +437,7 @@ impl UiTree {
     /// 値を設定する。規則はハンドラ ([`Self::set_handler`]) と同じ。
     pub fn set_value(&mut self, id: UiId, kind: i32, handle: u32) -> Result<(), UiError> {
         let target = match kind {
-            value::WINDOW_HANDLE => ElementKind::Window,
+            value::WINDOW_HANDLE | value::WINDOW_ROOT_SCENE => ElementKind::Window,
             _ => {
                 self.released.push(handle);
                 return Err(UiError(format!("unknown ui value kind: {kind}")));
@@ -551,10 +553,14 @@ impl UiTree {
             .values
             .get(&value::WINDOW_HANDLE)
             .ok_or_else(|| UiError(format!("Window {window} has no WindowHandle")))?;
+        let root_scene = *win
+            .values
+            .get(&value::WINDOW_ROOT_SCENE)
+            .ok_or_else(|| UiError(format!("Window {window} has no root scene")))?;
         let page = win.scene_page.ok_or_else(|| UiError(format!("Window {window} has no ScenePage")))?;
         // 出力先の ui_id は std の `WindowHandle` が持っている。ここでは確かめるだけで返さない。
         self.check_scene_outputs(page)?;
-        Ok(SceneStart { window, on_click, main_scene, window_handle })
+        Ok(SceneStart { window, on_click, main_scene, window_handle, root_scene })
     }
 
     /// Window の ScenePage の出力先。
@@ -796,6 +802,9 @@ impl UiTree {
         if !node.values.contains_key(&value::WINDOW_HANDLE) {
             missing.push("std's `WindowHandle`");
         }
+        if !node.values.contains_key(&value::WINDOW_ROOT_SCENE) {
+            missing.push("the root scene");
+        }
         if missing.is_empty() {
             Ok(())
         } else {
@@ -899,6 +908,7 @@ mod tests {
         t.set_property(1, property::WINDOW_SCENE_PAGE, [2, 0, 0, 0], [0, 0], 0.0).unwrap();
         t.set_handler(1, handler::WINDOW_MAIN_SCENE, 10).unwrap();
         t.set_value(1, value::WINDOW_HANDLE, 12).unwrap();
+        t.set_value(1, value::WINDOW_ROOT_SCENE, 13).unwrap();
         set_str(&mut t, 6, property::PAGE_ID, "main");
         set_str(&mut t, 8, property::PAGE_ID, "second");
         set_str(&mut t, 9, property::ON_CLICK_LINK, "main");
@@ -917,7 +927,7 @@ mod tests {
     #[test]
     fn finds_scene_start() {
         let start = sample().first_scene_start().unwrap();
-        assert_eq!(start, SceneStart { window: 1, on_click: 11, main_scene: 10, window_handle: 12 });
+        assert_eq!(start, SceneStart { window: 1, on_click: 11, main_scene: 10, window_handle: 12, root_scene: 13 });
     }
 
     #[test]

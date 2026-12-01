@@ -795,6 +795,7 @@ mod binary_operator_associativity {
                     BinOperator::Le => "<=",
                     BinOperator::Eq => "==",
                     BinOperator::Ne => "!=",
+                    BinOperator::SceneChain => "-->",
                 };
                 format!("({} {op} {})", render(&b.left), render(&b.right))
             }
@@ -820,6 +821,14 @@ mod binary_operator_associativity {
     #[test]
     fn equality_operators_associate_to_the_left() {
         assert_eq!("((1 == 2) != 3)", parse_expr("1 == 2 != 3"));
+    }
+
+    #[test]
+    fn scene_chain_associates_to_the_left_with_the_lowest_precedence() {
+        assert_eq!("((1 --> 2) --> 3)", parse_expr("1 --> 2 --> 3"));
+        assert_eq!("((1 == 2) --> (3 - 4))", parse_expr("1 == 2 --> 3 - 4"));
+        // `-->` は空白を挟まなくても 1 つの記号である。
+        assert_eq!("(1 --> 2)", parse_expr("1-->2"));
     }
 
     #[test]

@@ -712,6 +712,7 @@ dependencies = [
 name = "biwac_scene"
 version = "0.1.0"
 dependencies = [
+ "biwac_ast",
  "biwac_base",
  "biwac_hir",
  "biwac_lang_item",

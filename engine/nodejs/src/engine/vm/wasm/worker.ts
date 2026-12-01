@@ -174,13 +174,15 @@ async function run(
   const onClick = handlerOf(request.onClick, "on_click");
   const mainScene = handlerOf(request.mainScene, "main_scene");
   const windowHandle = valueOf(request.windowHandle, "WindowHandle");
+  const rootScene = valueOf(request.rootScene, "root scene");
 
   // 3. scene を始める。Window に預けてあった `WindowHandle` をそのままボタンの `on_click` に渡して
   //    `Game[S]` を作らせ、ScenePage を見せてから、その `Game[S]` で Window の `main_scene` を始める。
   //    値はすべて中身を見ずに受け渡す (`WindowHandle` の中身も `S` もホストに見えない)。
   const game = onClick(windowHandle);
   channel.cast(ENTER_SCENE_PAGE, [request.windowId]);
-  mainScene(game);
+  // `main_scene` は std の scene のドライバで、根の scene を `Game[S]` と一緒に受け取る。
+  mainScene(game, rootScene);
 }
 
 /** 預かった関数を引く。手放されていれば名前を添えて叱る。 */

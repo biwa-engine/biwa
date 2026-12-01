@@ -15,6 +15,7 @@ import {
   awaitTransitions,
   createObject,
   deleteObject,
+  clearCanvas,
   sleep,
   startTransitions,
 } from "../../api/object";
@@ -121,6 +122,7 @@ function createHandlers(): Record<string, SyscallHandler> {
     ) => createObject(id, canvasId, path, layer, x, y, w, h, alpha, theta),
 
     sys_canvas_object_delete: (id: number, after: number) => deleteObject(id, after),
+    sys_canvas_clear: (canvasId: number) => clearCanvas(canvasId),
 
     sys_canvas_object_add_transition: (
       id: number,

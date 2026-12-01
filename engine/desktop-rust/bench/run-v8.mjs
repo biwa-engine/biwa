@@ -34,7 +34,7 @@ let nextId = 1;
 let nextHandle = 1;
 const handlers = new Map();
 const nextSound = { bus: 1, effect: 1, object: 1 };
-const ui = { onClick: null, mainScene: null, windowHandle: null };
+const ui = { onClick: null, mainScene: null, windowHandle: null, rootScene: null };
 const decoder = new TextDecoder();
 // 文字列の引数 (線形メモリ上の UTF-8)。
 const str = (ptr, len) => {
@@ -52,6 +52,7 @@ const engine = {
   sys_timeline_wait_click: () => {},
   sys_canvas_object_create: (canvas, ptr, len) => (str(ptr, len), nextId++),
   sys_canvas_object_delete: () => {},
+  sys_canvas_clear: () => {},
   sys_canvas_object_add_transition: () => {},
   sys_timeline_fire: () => {},
   sys_timeline_await_synced: () => {},
@@ -68,6 +69,7 @@ const engine = {
   },
   sys_ui_set_value: (id, kind, v) => {
     if (kind === 0) ui.windowHandle ??= v;
+    if (kind === 1) ui.rootScene ??= v;
   },
   // 音は鳴らさない。id を空間ごとに振るだけ。
   sys_sound_bus_create: () => nextSound.bus++,
@@ -137,7 +139,7 @@ const run = (f, ...args) => {
 const started = performance.now();
 run(exports.__biwa_entrypoint);
 const game = run(ui.onClick, ui.windowHandle);
-run(ui.mainScene, game);
+run(ui.mainScene, game, ui.rootScene);
 const total = performance.now() - started;
 
 if (printText) process.exit(0);

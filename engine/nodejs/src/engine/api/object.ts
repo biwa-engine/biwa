@@ -44,6 +44,11 @@ export function deleteObject(id: number, after: number): void {
   engine().objects.remove(id, after);
 }
 
+/** 出力先の Canvas のオブジェクトをすべて今すぐ消す (std が scene の切れ目で呼ぶ)。 */
+export function clearCanvas(canvasId: number): void {
+  engine().objects.clear(canvasId);
+}
+
 /** 次の `startTransitions` に備えて遷移を積む。積むだけで何も起きない。 */
 export function addTransition(
   id: number,

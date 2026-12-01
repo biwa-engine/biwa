@@ -57,6 +57,7 @@ pub enum NCodeTkKind {
     MarkComma,             // ,
     MarkDot,               // .
     MarkArrow,             // ->
+    MarkSceneArrow,        // -->
     MarkColon,             // :
     MarkSemiColon,         // ;
     MarkDoubleColon,       // ::
@@ -105,6 +106,7 @@ pub enum NCodeTkKindName {
     MarkComma,       // ,
     MarkDot,         // .
     MarkArrow,       // ->
+    MarkSceneArrow,  // -->
     MarkColon,       // :
     MarkSemiColon,   // ;
     MarkDoubleColon, // ::
@@ -395,6 +397,7 @@ impl<'src> NovelSourceStream<'src> {
                 ';' => (NCodeTkKind::MarkSemiColon, 1),
                 ',' => (NCodeTkKind::MarkComma, 1),
                 '.' => (NCodeTkKind::MarkDot, 1),
+                '-' if remain_str.starts_with("-->") => (NCodeTkKind::MarkSceneArrow, 3),
                 '-' => match remain_chars.peek() {
                     Some('>') => {
                         remain_chars.next();
@@ -721,6 +724,7 @@ impl NCodeTkKind {
             Self::MarkComma => NCodeTkKindName::MarkComma, // ,
             Self::MarkDot => NCodeTkKindName::MarkDot, // .
             Self::MarkArrow => NCodeTkKindName::MarkArrow, // ->
+            Self::MarkSceneArrow => NCodeTkKindName::MarkSceneArrow, // -->
             Self::MarkColon => NCodeTkKindName::MarkColon, // :
             Self::MarkSemiColon => NCodeTkKindName::MarkSemiColon, // ;
             Self::MarkDoubleColon => NCodeTkKindName::MarkDoubleColon, // ::
@@ -913,6 +917,7 @@ impl NCodeTkKindName {
             Self::MarkComma => ",",
             Self::MarkDot => ".",
             Self::MarkArrow => "->",
+            Self::MarkSceneArrow => "-->",
             Self::MarkColon => ":",
             Self::MarkSemiColon => ";",
             Self::MarkDoubleColon => "::",

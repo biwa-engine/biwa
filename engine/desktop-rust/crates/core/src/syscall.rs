@@ -51,6 +51,8 @@ pub enum Syscall {
         theta: f32,
     },
     DeleteObject { id: UiId, after: i32 },
+    /// 出力先の Canvas のオブジェクトをすべて今すぐ消す。
+    ClearCanvas { canvas: UiId },
     AddTransition {
         id: UiId,
         param: i32,
@@ -158,6 +160,7 @@ impl Syscall {
             Self::Wait => "sys_timeline_wait_click",
             Self::CreateObject { .. } => "sys_canvas_object_create",
             Self::DeleteObject { .. } => "sys_canvas_object_delete",
+            Self::ClearCanvas { .. } => "sys_canvas_clear",
             Self::AddTransition { .. } => "sys_canvas_object_add_transition",
             Self::StartTransitions { .. } => "sys_timeline_fire",
             Self::AwaitTransitions => "sys_timeline_await_synced",
@@ -199,9 +202,11 @@ pub struct SceneStart {
     pub window: UiId,
     /// SceneStartButton の `on_click` (`fn(WindowHandle) -> Game[S]`) の番号。
     pub on_click: u32,
-    /// Window の `main_scene` (`fn(Game[S]) -> Game[S]`) の番号。
+    /// Window の `main_scene` の番号。std の scene のドライバ (`fn(Game[S], Scene[S]) -> Game[S]`) である。
     pub main_scene: u32,
     /// Window に預けた std の `WindowHandle` の番号。そのまま `on_click` に渡す。
     /// 出力先 (Canvas / MessageArea) もこの中にあり、エンジンからは返さない。
     pub window_handle: u32,
+    /// Window に預けた根の scene (std の `Scene[S]`) の番号。`main_scene(game, root)` で渡す。
+    pub root_scene: u32,
 }

@@ -290,6 +290,12 @@ pub enum ResolveError {
     ///
     /// 使い道がディスパッチではなく検査だけなので、まだ入れていない
     /// (`docs/trait.md` の第 3 段)。
+    /// `#-->` (今の scene を終えて次の scene を始める) の後ろに文がある。到達しない。
+    StatementAfterSceneGoto {
+        /// `#-->` の位置。
+        goto: Span,
+    },
+
     TraitBoundOnTypeDefUnsupported {
         span: Span,
     },
@@ -871,6 +877,16 @@ impl BiwacError for ResolveError {
                 } else {
                     diag.sub_label(at(decl_span), "declared here").print();
                 }
+            }
+
+            Self::StatementAfterSceneGoto { goto } => {
+                ctx.diagnostic("A statement cannot follow `-->` in a scene.")
+                    .label(
+                        at(goto),
+                        "this ends the scene; nothing after it would run",
+                    )
+                    .note("move the statements before `-->`, or put `-->` at the end of an `if` branch")
+                    .print();
             }
 
             Self::TraitBoundOnTypeDefUnsupported { span } => {

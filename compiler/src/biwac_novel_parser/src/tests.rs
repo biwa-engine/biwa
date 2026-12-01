@@ -323,12 +323,19 @@ mod binary_operator_associativity {
                     BinOperator::Le => "<=",
                     BinOperator::Eq => "==",
                     BinOperator::Ne => "!=",
+                    BinOperator::SceneChain => "-->",
                 };
                 format!("({} {op} {})", render(&b.left), render(&b.right))
             }
             Exprs::Primary(Primary::Literal(Literal::Integer(i))) => i.val.to_string(),
             other => panic!("unexpected expression: {other:#?}"),
         }
+    }
+
+    #[test]
+    fn scene_chain_associates_to_the_left_with_the_lowest_precedence() {
+        assert_eq!("((1 --> 2) --> 3)", parse_expr("1 --> 2 --> 3"));
+        assert_eq!("((1 == 2) --> (3 - 4))", parse_expr("1 == 2 --> 3 - 4"));
     }
 
     #[test]

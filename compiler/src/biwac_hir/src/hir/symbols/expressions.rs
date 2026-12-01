@@ -23,6 +23,10 @@ impl ExprId {
     pub fn new(id: usize) -> Self {
         Self(id)
     }
+
+    pub fn value(&self) -> usize {
+        self.0
+    }
 }
 
 #[derive(Debug, Clone)]

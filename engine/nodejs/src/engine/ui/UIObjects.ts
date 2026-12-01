@@ -107,6 +107,8 @@ export interface SceneStartRequest {
    * 出力先 (Canvas / MessageArea) もこの中にあり、ホストからは返さない。
    */
   windowHandle: number;
+  /** Window に預けた根の scene (std の `Scene[S]`) の番号。`main_scene(game, root)` で渡す。 */
+  rootScene: number;
 }
 
 /**
@@ -554,6 +556,7 @@ export class UIObjects {
     if (!window.handlers.has(HandlerKind.WindowMainScene)) missing.push("`main_scene`");
     // `WindowHandle` は std の `Window::show()` が必ず預ける。ゲームの作者が書き忘れるものではない。
     if (!window.values.has(ValueKind.WindowHandle)) missing.push("std's `WindowHandle`");
+    if (!window.values.has(ValueKind.WindowRootScene)) missing.push("the root scene");
     if (missing.length > 0) {
       throw new UiContractError(
         `ui element ${window.id} (Window) must have ${missing.join(" and ")} ` +
@@ -875,8 +878,9 @@ export class UIObjects {
     }
     const mainScene = win.handlers.get(HandlerKind.WindowMainScene);
     const windowHandle = win.values.get(ValueKind.WindowHandle);
+    const rootScene = win.values.get(ValueKind.WindowRootScene);
     const scenePage = win.scenePage;
-    if (mainScene === undefined || windowHandle === undefined || scenePage === null) {
+    if (mainScene === undefined || windowHandle === undefined || rootScene === undefined || scenePage === null) {
       // Page を積む時点で検査している (`requireSceneSettings`) ので、ここには来ない想定。
       console.error(`[biwa] ui element ${win.id} (Window) cannot start a scene`);
       return;
@@ -889,7 +893,7 @@ export class UIObjects {
       console.error(e);
       return;
     }
-    this.startScene({ windowId: win.id, onClick, mainScene, windowHandle });
+    this.startScene({ windowId: win.id, onClick, mainScene, windowHandle, rootScene });
   }
 }
 

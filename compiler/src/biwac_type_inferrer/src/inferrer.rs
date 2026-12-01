@@ -1058,6 +1058,10 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     )?;
                     Ok(Ty::new(TyKind::Bool, expr.span()))
                 }
+                // `biwac_scene` が名前解決の後に `scene_chain(a, b)` の呼び出しに置き換えるので、ここには来ない。
+                BinOperator::SceneChain => {
+                    unreachable!("compiler bug: `-->` must be rewritten to `scene_chain` by biwac_scene")
+                }
             },
         };
 
