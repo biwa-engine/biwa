@@ -2,8 +2,11 @@
 //!
 //! ```text
 //! biwa-runtime [--game-dir <DIR> | --wasm <FILE>] [--assets <DIR>] [--title <TITLE>] [--dev] [--headless] [--trace]
-//!              [--collector <auto|drc|null>]
+//!              [--collector <auto|drc|null>] [--game-id <ID>] [--save-dir <DIR>]
 //! ```
+//!
+//! ゲームの id (ファイルの置き場所の名前) は `--game-id`、無ければ `biwa-game.json` の `name`、
+//! それも無ければ wasm のファイル名。ファイルの置き場所は `--save-dir`、無ければ `saves.rs` の順に決める。
 //!
 //! ゲームの場所 (指定が無いとき) は Tauri 版のプレイヤーと同じく、
 //! 実行ファイルの横の `game/` (macOS は `<name>.app/Contents/Resources/game/`)。
@@ -49,6 +52,10 @@ pub struct Options {
     pub dev: bool,
     /// ゲームの画面の大きさ (論理ピクセル)。
     pub screen: (u32, u32),
+    /// ゲームの id (ファイルの置き場所の名前。パッケージ名)。
+    pub game_id: String,
+    /// ファイルの置き場所の指定 (`--save-dir`)。
+    pub save_dir: Option<PathBuf>,
 }
 
 impl Options {
@@ -61,6 +68,8 @@ impl Options {
         let mut collector = Collector::Auto;
         let mut title = None;
         let mut dev = false;
+        let mut game_id = None;
+        let mut save_dir = None;
 
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -70,6 +79,8 @@ impl Options {
                 "--game-dir" => game_dir = Some(PathBuf::from(value("--game-dir")?)),
                 "--assets" => assets = Some(PathBuf::from(value("--assets")?)),
                 "--title" => title = Some(value("--title")?),
+                "--game-id" => game_id = Some(value("--game-id")?),
+                "--save-dir" => save_dir = Some(PathBuf::from(value("--save-dir")?)),
                 "--dev" => dev = true,
                 "--headless" => headless = true,
                 "--trace" => trace = true,
@@ -115,11 +126,16 @@ impl Options {
             (Some(width), Some(height)) => (width, height),
             _ => DEFAULT_SCREEN,
         };
-        Ok(Self { wasm, assets, headless, trace, collector, title, dev, screen })
+        let game_id = game_id
+            .or_else(|| json_field(&info, "name").and_then(JsonValue::into_string))
+            .filter(|id| !id.is_empty())
+            .or_else(|| wasm.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "biwa-game".into());
+        Ok(Self { wasm, assets, headless, trace, collector, title, dev, screen, game_id, save_dir })
     }
 }
 
-const USAGE: &str = "usage: biwa-runtime [--game-dir <DIR> | --wasm <FILE>] [--assets <DIR>] [--title <TITLE>] [--dev] [--headless] [--trace] [--collector <auto|drc|null>]";
+const USAGE: &str = "usage: biwa-runtime [--game-dir <DIR> | --wasm <FILE>] [--assets <DIR>] [--title <TITLE>] [--dev] [--headless] [--trace] [--collector <auto|drc|null>] [--game-id <ID>] [--save-dir <DIR>]";
 
 /// `<project>/.biwa_build/wasm/<package>.wasm` なら `<project>/assets`。
 fn project_assets(wasm: &Path) -> Option<PathBuf> {

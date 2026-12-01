@@ -85,6 +85,7 @@ src/engine/api/
 | `biwa:engine` `sys_canvas_object_add_transition` ほか         | 積んで返る   | Main                              |
 | `biwa:engine` `sys_timeline_await_synced`           | **中断する** | Main                              |
 | `biwa:engine` `sys_timeline_sleep`                       | **中断する** | Main                              |
+| `biwa:engine` `sys_fs_*` (`docs/filesystem.md`)           | **中断する** | Main (IndexedDB。memory との受け渡しは Worker の `fsBridge.ts`) |
 | `biwa:engine` `sys_ui_set_handler`              | 積んで返る   | Main (関数は Worker に預ける)     |
 
 `sys_canvas_object_create` は戻り値 (オブジェクト id) を持つが**中断しない**。

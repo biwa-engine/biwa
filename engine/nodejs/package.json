@@ -8,13 +8,16 @@
     "build": "tsc && vite build",
     "build:runtime": "tsc && vite build --mode runtime",
     "watch:runtime": "vite build --mode runtime --watch",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "vitest run"
   },
   "dependencies": {
     "pixi.js": "^8.18.1"
   },
   "devDependencies": {
+    "fake-indexeddb": "^6.2.8",
     "typescript": "~6.0.2",
-    "vite": "^8.0.10"
+    "vite": "^8.0.10",
+    "vitest": "^5.1.2"
   }
 }

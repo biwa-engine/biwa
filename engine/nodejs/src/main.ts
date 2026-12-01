@@ -58,6 +58,7 @@ setEngineContext({
   sound,
   ui,
   host,
+  gameId: game.gameId,
 });
 
 document.title = `${game.packageName} — Biwa`;

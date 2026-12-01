@@ -46,6 +46,7 @@ import {
   soundPreload,
 } from "../../api/sound";
 import { engine } from "../../api/context";
+import { fsList, fsRead, fsRemove, fsTake, fsWrite } from "../../api/fs";
 import {
   completeCall,
   createChannelBuffer,
@@ -53,7 +54,7 @@ import {
   type WorkerMessage,
 } from "./bridge";
 import { UiContractError } from "../../ui/UIObjects";
-import { ENTER_SCENE_PAGE } from "./contract";
+import { ENTER_SCENE_PAGE, FS_TAKE } from "./contract";
 import type { ReleaseMessage, StartMessage, StartSceneMessage } from "./worker";
 
 /**
@@ -136,6 +137,14 @@ function createHandlers(): Record<string, SyscallHandler> {
     sys_timeline_await_synced: () => awaitTransitions(),
 
     sys_timeline_sleep: (ms: number) => sleep(ms),
+
+    // ファイル (`api/fs.ts`)。Worker が wasm の memory との受け渡しをする (`worker.ts` の `fsSyscall`)。
+    // 読みは全体の長さだけを返し、中身は `__biwa_fs_take` で分けて渡す。
+    sys_fs_read: (path: string) => fsRead(path),
+    sys_fs_list: (dir: string) => fsList(dir),
+    sys_fs_write: (path: string, data: Uint8Array) => fsWrite(path, data),
+    sys_fs_remove: (path: string) => fsRemove(path),
+    [FS_TAKE]: (offset: number) => fsTake(offset),
 
     // 音。`alloc` のものは先頭が Worker の採った id (`ALLOC_SPACE` の空間ごと)。
     sys_sound_bus_create: (bus: number) => soundBusCreate(bus),

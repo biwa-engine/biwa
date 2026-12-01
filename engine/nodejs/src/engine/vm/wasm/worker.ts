@@ -18,7 +18,9 @@ import {
   FLUSH_AFTER_CAST,
   RETAINED_ARG,
   STRING_ARGS,
+  FS_SYSCALLS,
 } from "./contract";
+import { fsSyscall } from "./fsBridge";
 import { RetainedTable } from "../retainedTable";
 import type { SceneStartRequest } from "../../ui/UIObjects";
 
@@ -345,6 +347,9 @@ function syscall(
   channel: SyscallChannel,
   memory: () => Uint8Array,
 ): WebAssembly.ImportValue {
+  if (FS_SYSCALLS.has(name)) {
+    return fsSyscall(name, channel, memory);
+  }
   const at = STRING_ARGS[name];
   const inner = kindedSyscall(name, kind, channel) as (...args: unknown[]) => unknown;
   if (at === undefined) {

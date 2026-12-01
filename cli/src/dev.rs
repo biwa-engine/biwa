@@ -376,6 +376,12 @@ impl NativeSession {
             .arg(&wasm)
             .arg("--title")
             .arg(format!("{} (dev)", project.name))
+            // 開発中のセーブは、ほかのゲームと混ざらないようプロジェクトの中に置く
+            // (実行ファイルはツールチェインの中の runtime なので、その隣の `saves/` は使えない)。
+            .arg("--game-id")
+            .arg(&project.name)
+            .arg("--save-dir")
+            .arg(project.build_dir().join("saves"))
             .stdin(Stdio::piped());
         let assets = project.assets_dir();
         if assets.is_dir() {

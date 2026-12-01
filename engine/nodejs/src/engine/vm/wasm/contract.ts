@@ -126,7 +126,33 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   sys_sound_object_add_transition: "cast",
   /** 音のファイルの読み込みを先に始める。 */
   sys_sound_preload: "cast",
+
+  // ファイル (`docs/filesystem.md`)。どれも止まる。wasm の memory との受け渡しがあるので、
+  // Worker は区分の汎用の実装ではなく `worker.ts` の `fsSyscall` で捌く (`FS_SYSCALLS`)。
+  sys_fs_read: "call",
+  sys_fs_write: "call",
+  sys_fs_remove: "call",
+  sys_fs_list: "call",
 };
+
+/**
+ * ファイルの syscall。引数の並びは std の import のまま (`(path_ptr, path_len, ..)`) で、
+ * Worker がパスを復号し、中身を wasm の memory と受け渡してからメインスレッドへ投げる。
+ *
+ * - `sys_fs_read` / `sys_fs_list` (`path, out_ptr, out_cap`): メインスレッドは全体の長さだけを返す。
+ *   `out_cap` に収まるときだけ、Worker は `FS_TAKE` で中身を 48 KiB ずつ (base64 で) 受け取り、`out_ptr` に写す。
+ * - `sys_fs_write` (`path, data_ptr, data_len`): Worker が中身を写し取って `Uint8Array` で送る。
+ * - `sys_fs_remove` (`path`)。
+ */
+export const FS_SYSCALLS: ReadonlySet<string> = new Set([
+  "sys_fs_read",
+  "sys_fs_write",
+  "sys_fs_remove",
+  "sys_fs_list",
+]);
+
+/** Worker がメインスレッドから読みの中身を少しずつ受け取る内部の syscall (std の import ではない)。 */
+export const FS_TAKE = "__biwa_fs_take";
 
 /**
  * `alloc` の syscall がどの id 空間で採番するか。載っていないものは canvas オブジェクトと UI Element の共通の空間。

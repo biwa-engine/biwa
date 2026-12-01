@@ -61,7 +61,7 @@ fn run_game(wasm: &[u8], options: &VmOptions, channels: Channels) -> Result<VmSt
 
     let mut linker = Linker::new(&engine);
     host::define(&mut linker)?;
-    let mut store = Store::new(&engine, HostState::new(channels.events, channels.notify));
+    let mut store = Store::new(&engine, HostState::new(channels.events, channels.notify, crate::fs::GameFiles::new(options.save_dir.clone())));
     let instance = linker.instantiate(&mut store, &module)?;
 
     // 足りないものがあれば、何かを始める前に名前で叱る。

@@ -19,7 +19,8 @@ const IDLE_LIMIT: Duration = Duration::from_secs(120);
 
 pub fn run(options: &Options, wasm: Vec<u8>) -> Result<(), String> {
     let started = Instant::now();
-    let vm = Vm::spawn(wasm, VmOptions { collector: options.collector }, || {})
+    let save_dir = crate::saves::resolve(&options.game_id, options.save_dir.as_deref());
+    let vm = Vm::spawn(wasm, VmOptions { collector: options.collector, save_dir }, || {})
         .map_err(|e| format!("failed to start the vm thread: {e}"))?;
     let mut engine = Engine::new();
     let mut waits = 0u32;
