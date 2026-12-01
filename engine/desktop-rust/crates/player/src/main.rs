@@ -19,6 +19,7 @@
 mod dev;
 mod headless;
 mod options;
+mod saves;
 mod windowed;
 
 use options::Options;

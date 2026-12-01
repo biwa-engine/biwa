@@ -87,7 +87,35 @@ const engine = {
   sys_sound_object_add_stop: () => {},
   sys_sound_object_add_transition: () => {},
   sys_sound_preload: (ptr, len) => { str(ptr, len); },
+  // ファイルはメモリの上の Map に置く (プロセスが終われば消える)。戻り値は std の取り決めどおり。
+  sys_fs_read: (pathPtr, pathLen, outPtr, outCap) => {
+    const data = files.get(str(pathPtr, pathLen));
+    if (data === undefined) return -1;
+    if (data.length <= outCap) new Uint8Array(memory.buffer).set(data, outPtr);
+    return data.length;
+  },
+  sys_fs_write: (pathPtr, pathLen, dataPtr, dataLen) => {
+    files.set(str(pathPtr, pathLen), new Uint8Array(memory.buffer).slice(dataPtr, dataPtr + dataLen));
+    return 0;
+  },
+  sys_fs_remove: (pathPtr, pathLen) => { files.delete(str(pathPtr, pathLen)); return 0; },
+  sys_fs_list: (dirPtr, dirLen, outPtr, outCap) => {
+    const dir = str(dirPtr, dirLen);
+    const prefix = dir === "" ? "" : `${dir}/`;
+    const names = new Set();
+    for (const key of files.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      const rest = key.slice(prefix.length);
+      const slash = rest.indexOf("/");
+      names.add(slash < 0 ? rest : `${rest.slice(0, slash)}/`);
+    }
+    if (dir !== "" && names.size === 0) return -1;
+    const data = new TextEncoder().encode([...names].sort().join("\n"));
+    if (data.length <= outCap) new Uint8Array(memory.buffer).set(data, outPtr);
+    return data.length;
+  },
 };
+const files = new Map();
 
 const tracedEngine = Object.fromEntries(Object.entries(engine).map(([k, f]) => [k, traced(f)]));
 

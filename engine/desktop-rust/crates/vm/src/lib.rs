@@ -13,6 +13,7 @@
 //!   文字列を取る syscall は線形メモリ上の `(ptr, byte_len)` を受け取り、呼ばれたその場で読む。
 
 pub mod abi;
+mod fs;
 mod host;
 mod run;
 
@@ -103,9 +104,12 @@ impl Collector {
 }
 
 /// vm の設定。
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct VmOptions {
     pub collector: Collector,
+    /// ゲームのファイルの置き場所 (`sys_fs_*`)。プレイヤーが起動時に決める (`docs/filesystem.md`)。
+    /// 無ければファイルの syscall はすべて失敗する。
+    pub save_dir: Option<std::path::PathBuf>,
 }
 
 /// 動いている vm への窓口。

@@ -48,6 +48,7 @@ async function load(): Promise<BiwaGame> {
   }
   return {
     packageName: info.title ?? info.name ?? "Biwa",
+    gameId: info.name ?? "biwa-game",
     url: GAME_WASM,
     buildId: info.buildId ?? String(Date.now()),
   };

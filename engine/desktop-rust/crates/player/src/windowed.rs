@@ -47,6 +47,7 @@ pub fn run(options: &Options, wasm: Vec<u8>) -> Result<(), String> {
         wasm: options.wasm.clone(),
         assets: options.assets.clone(),
         collector: options.collector,
+        save_dir: crate::saves::resolve(&options.game_id, options.save_dir.as_deref()),
     };
     if game.assets.is_none() {
         eprintln!("[biwa] no assets directory found; images will not be shown (pass --assets)");
@@ -76,6 +77,8 @@ struct GameSource {
     wasm: PathBuf,
     assets: Option<PathBuf>,
     collector: Collector,
+    /// ゲームのファイルの置き場所 (起動時に 1 度だけ決める)。
+    save_dir: Option<PathBuf>,
 }
 
 struct Player {
@@ -167,7 +170,7 @@ impl Player {
                 .ok()
         });
         let waker = self.waker.clone();
-        let vm = Vm::spawn(wasm, VmOptions { collector: self.game.collector }, move || waker.wake())
+        let vm = Vm::spawn(wasm, VmOptions { collector: self.game.collector, save_dir: self.game.save_dir.clone() }, move || waker.wake())
             .map_err(|e| format!("failed to start the vm thread: {e}"))?;
         self.vm = Some(vm);
         self.request_redraw();

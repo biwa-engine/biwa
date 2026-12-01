@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use biwa_player_core::syscall::Syscall;
 use wasmtime::{AnyRef, Caller, Func, Linker, OwnedRooted, Result, Rooted};
 
+use crate::fs::GameFiles;
 use crate::{VmEvent, VmStats, reply_channel};
 
 /// std が書くエンジン API の import 名前空間。
@@ -47,10 +48,12 @@ pub(crate) struct HostState {
     pub(crate) stats: VmStats,
     /// 最後にホスト関数から wasm に戻った時刻。
     last_return: Instant,
+    /// ゲームのファイルの置き場所 (`sys_fs_*`)。
+    files: GameFiles,
 }
 
 impl HostState {
-    pub(crate) fn new(events: Sender<VmEvent>, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub(crate) fn new(events: Sender<VmEvent>, notify: Arc<dyn Fn() + Send + Sync>, files: GameFiles) -> Self {
         Self {
             events,
             notify,
@@ -64,6 +67,7 @@ impl HostState {
             next_handle: 1,
             stats: VmStats::default(),
             last_return: Instant::now(),
+            files,
         }
     }
 
@@ -183,7 +187,104 @@ pub(crate) fn define(linker: &mut Linker<HostState>) -> Result<()> {
     define_canvas(linker)?;
     define_ui(linker)?;
     define_sound(linker)?;
+    define_fs(linker)?;
     Ok(())
+}
+
+/// FileSystem SubSystem (`docs/filesystem.md`)。エンジンには頼まず、このスレッドで読み書きして返す (止まる syscall)。
+fn define_fs(linker: &mut Linker<HostState>) -> Result<()> {
+    linker.func_wrap(
+        ENGINE,
+        "sys_fs_read",
+        |mut caller: Caller<'_, HostState>, path_ptr: i32, path_len: i32, out_ptr: i32, out_cap: i32| -> Result<i32> {
+            traced(&mut caller, |caller| {
+                let path = read_str(caller, path_ptr, path_len)?;
+                let result = caller.data().files.read(&path);
+                answer_bytes(caller, result, out_ptr, out_cap)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_fs_list",
+        |mut caller: Caller<'_, HostState>, dir_ptr: i32, dir_len: i32, out_ptr: i32, out_cap: i32| -> Result<i32> {
+            traced(&mut caller, |caller| {
+                let dir = read_str(caller, dir_ptr, dir_len)?;
+                let result = caller.data().files.list(&dir);
+                answer_bytes(caller, result, out_ptr, out_cap)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_fs_write",
+        |mut caller: Caller<'_, HostState>, path_ptr: i32, path_len: i32, data_ptr: i32, data_len: i32| -> Result<i32> {
+            traced(&mut caller, |caller| {
+                let path = read_str(caller, path_ptr, path_len)?;
+                let data = memory_slice(caller, data_ptr, data_len)?;
+                Ok(match caller.data().files.write(&path, &data) {
+                    Ok(()) => 0,
+                    Err(code) => code,
+                })
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_fs_remove",
+        |mut caller: Caller<'_, HostState>, path_ptr: i32, path_len: i32| -> Result<i32> {
+            traced(&mut caller, |caller| {
+                let path = read_str(caller, path_ptr, path_len)?;
+                Ok(match caller.data().files.remove(&path) {
+                    Ok(()) => 0,
+                    Err(code) => code,
+                })
+            })
+        },
+    )?;
+    Ok(())
+}
+
+/// 読みの syscall の返事。全体の長さを返し、`out_cap` に収まるときだけ `out_ptr` に書く。
+fn answer_bytes(
+    caller: &mut Caller<'_, HostState>,
+    result: std::result::Result<Vec<u8>, i32>,
+    out_ptr: i32,
+    out_cap: i32,
+) -> Result<i32> {
+    let bytes = match result {
+        Ok(bytes) => bytes,
+        Err(code) => return Ok(code),
+    };
+    let len = i32::try_from(bytes.len()).map_err(|_| wasmtime::format_err!("the file is too large"))?;
+    if len <= out_cap {
+        let memory = guest_memory(caller)?;
+        let start = out_ptr as u32 as usize;
+        memory
+            .data_mut(&mut *caller)
+            .get_mut(start..start + bytes.len())
+            .ok_or_else(|| wasmtime::format_err!("the output buffer is out of the linear memory ({start}+{len})"))?
+            .copy_from_slice(&bytes);
+    }
+    Ok(len)
+}
+
+/// 線形メモリの `[ptr, ptr + len)` を写し取る (syscall の引数のバイト列)。
+fn memory_slice(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> Result<Vec<u8>> {
+    let memory = guest_memory(caller)?;
+    let (start, len) = (ptr as u32 as usize, len as u32 as usize);
+    Ok(memory
+        .data(&*caller)
+        .get(start..start + len)
+        .ok_or_else(|| wasmtime::format_err!("a byte argument is out of the linear memory ({start}+{len})"))?
+        .to_vec())
+}
+
+fn guest_memory(caller: &mut Caller<'_, HostState>) -> Result<wasmtime::Memory> {
+    caller
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .ok_or_else(|| wasmtime::format_err!("the generated module does not export its memory"))
 }
 
 /// 音 (`docs/sound.md`)。止まる syscall は無い。id は空間ごとにこちらで採番して返す (`alloc`)。

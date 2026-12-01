@@ -24,6 +24,8 @@ export interface EngineContext {
   ui: UIObjects;
   /** 入力を受け取る要素 (クリック待ちの対象) */
   host: HTMLElement;
+  /** ゲームの id (パッケージ名)。ゲームのファイルの置き場所 (IndexedDB の名前) に使う (`api/fs.ts`)。 */
+  gameId: string;
 }
 
 let current: EngineContext | null = null;
