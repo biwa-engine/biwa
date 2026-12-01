@@ -24,6 +24,7 @@ pub fn run(options: &Options, wasm: Vec<u8>) -> Result<(), String> {
         .map_err(|e| format!("failed to start the vm thread: {e}"))?;
     let mut engine = Engine::new();
     let mut waits = 0u32;
+    let mut inputs = options.inputs.iter().copied();
 
     loop {
         let event = vm
@@ -55,6 +56,26 @@ pub fn run(options: &Options, wasm: Vec<u8>) -> Result<(), String> {
             }
             VmEvent::Call(call, reply) => {
                 trace(options, &call);
+                if call == Syscall::WaitInput {
+                    // 入力待ちは `--inputs` の列を順に返す (尽きたら「進む」)。
+                    let code = if engine.begin_call(&call) == CallStatus::Pending {
+                        waits += 1;
+                        // 文字送りを終わらせる (「進む」で畳むと、文字の無いページでは待ちまで終わってしまう)。
+                        engine.update(10_000_000.0);
+                        println!("[wait #{waits}] {}", engine.scene_text().replace('\n', "\n           "));
+                        let code = inputs.next().unwrap_or(biwa_player_core::syscall::input::ADVANCE);
+                        if code != biwa_player_core::syscall::input::ADVANCE {
+                            println!("[input] {code:#x}");
+                        }
+                        engine.input(code);
+                        engine.take_finished_call();
+                        engine.take_call_result()
+                    } else {
+                        engine.take_call_result()
+                    };
+                    reply.done_with(code);
+                    continue;
+                }
                 if engine.begin_call(&call) == CallStatus::Pending {
                     drive(&mut engine, &call, &mut waits);
                 }

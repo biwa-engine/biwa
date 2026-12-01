@@ -1,0 +1,44 @@
+import { engine } from "./context";
+
+/**
+ * 早送り (skip) モード (`docs/save-data.md`)。
+ *
+ * std がロードのときに、その scene の先頭から目的のチェックポイントまでを早送りで再実行するのに使う。
+ * 早送りの間、エンジンは状態だけを進め、何も待たない・見せない・鳴らさない。
+ *
+ * - 待ち (`wait_input` / `wait_click` / `sleep` / `await_synced`) はすぐ返る。入力待ちは「進む」を返す。
+ * - 時間で動くもの (文字送り・遷移・有限の音・消す予定) は、エンジン時計を大きく進めて終端にする。周期の遷移と無限の音は続く。
+ * - 音は鳴らさない。終えるときに、鳴り続けている (無限の) 音を頭から鳴らし始める。
+ *
+ * ネイティブ (`crates/core/src/engine.rs` の `fast_forward`) と同じ規則である。
+ */
+let skipping = false;
+
+/** 早送りで 1 度に進める時間 [ms] (約 2.8 時間)。 */
+const FAST_FORWARD_MS = 10_000_000;
+
+/** syscall `sys_timeline_set_skip` の実装。 */
+export function setSkip(on: boolean): void {
+  const { objects, sound } = engine();
+  skipping = on;
+  sound.mixer.setSkip(on, objects.clock);
+  sound.flush();
+  if (on) fastForward();
+}
+
+export function isSkipping(): boolean {
+  return skipping;
+}
+
+/** 時間で動くものを終端まで進める。 */
+export function fastForward(): void {
+  const { objects, sound, ui } = engine();
+  ui.skipMessageAreas();
+  objects.skipSync();
+  sound.mixer.skipSync(objects.clock);
+  objects.update(FAST_FORWARD_MS / objects.timeScale);
+  sound.update(objects.clock);
+  objects.settle();
+  ui.update(FAST_FORWARD_MS);
+  sound.flush();
+}

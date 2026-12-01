@@ -2,8 +2,11 @@
 //!
 //! ```text
 //! biwa-runtime [--game-dir <DIR> | --wasm <FILE>] [--assets <DIR>] [--title <TITLE>] [--dev] [--headless] [--trace]
-//!              [--collector <auto|drc|null>] [--game-id <ID>] [--save-dir <DIR>]
+//!              [--collector <auto|drc|null>] [--game-id <ID>] [--save-dir <DIR>] [--inputs <LIST>]
 //! ```
+//!
+//! `--inputs` は headless で、入力待ち (`sys_timeline_wait_input`) に順に返す入力の列 (`,` 区切り)。
+//! `advance` / `back` / `forward` / `menu` か、1 文字のキー (`s` など)。尽きたら `advance` を返す。
 //!
 //! ゲームの id (ファイルの置き場所の名前) は `--game-id`、無ければ `biwa-game.json` の `name`、
 //! それも無ければ wasm のファイル名。ファイルの置き場所は `--save-dir`、無ければ `saves.rs` の順に決める。
@@ -56,6 +59,8 @@ pub struct Options {
     pub game_id: String,
     /// ファイルの置き場所の指定 (`--save-dir`)。
     pub save_dir: Option<PathBuf>,
+    /// headless で入力待ちに返す入力 (`--inputs`)。
+    pub inputs: Vec<i32>,
 }
 
 impl Options {
@@ -70,6 +75,7 @@ impl Options {
         let mut dev = false;
         let mut game_id = None;
         let mut save_dir = None;
+        let mut inputs = Vec::new();
 
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -81,6 +87,7 @@ impl Options {
                 "--title" => title = Some(value("--title")?),
                 "--game-id" => game_id = Some(value("--game-id")?),
                 "--save-dir" => save_dir = Some(PathBuf::from(value("--save-dir")?)),
+                "--inputs" => inputs = parse_inputs(&value("--inputs")?)?,
                 "--dev" => dev = true,
                 "--headless" => headless = true,
                 "--trace" => trace = true,
@@ -131,11 +138,33 @@ impl Options {
             .filter(|id| !id.is_empty())
             .or_else(|| wasm.file_stem().map(|s| s.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "biwa-game".into());
-        Ok(Self { wasm, assets, headless, trace, collector, title, dev, screen, game_id, save_dir })
+        Ok(Self { wasm, assets, headless, trace, collector, title, dev, screen, game_id, save_dir, inputs })
     }
 }
 
-const USAGE: &str = "usage: biwa-runtime [--game-dir <DIR> | --wasm <FILE>] [--assets <DIR>] [--title <TITLE>] [--dev] [--headless] [--trace] [--collector <auto|drc|null>] [--game-id <ID>] [--save-dir <DIR>]";
+const USAGE: &str = "usage: biwa-runtime [--game-dir <DIR> | --wasm <FILE>] [--assets <DIR>] [--title <TITLE>] [--dev] [--headless] [--trace] [--collector <auto|drc|null>] [--game-id <ID>] [--save-dir <DIR>] [--inputs <LIST>]";
+
+/// `--inputs` の列を入力の種類 (core の `syscall::input`) にする。
+fn parse_inputs(list: &str) -> Result<Vec<i32>, String> {
+    use biwa_player_core::syscall::input;
+    list.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| match s {
+            "advance" => Ok(input::ADVANCE),
+            "back" => Ok(input::BACK),
+            "forward" => Ok(input::FORWARD),
+            "menu" => Ok(input::MENU),
+            _ => {
+                let mut chars = s.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) => Ok(input::KEY + c as i32),
+                    _ => Err(format!("unknown input `{s}` in --inputs")),
+                }
+            }
+        })
+        .collect()
+}
 
 /// `<project>/.biwa_build/wasm/<package>.wasm` なら `<project>/assets`。
 fn project_assets(wasm: &Path) -> Option<PathBuf> {

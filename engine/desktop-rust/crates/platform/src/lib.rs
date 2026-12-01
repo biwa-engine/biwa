@@ -55,6 +55,12 @@ impl WindowSize {
     }
 }
 
+// 入力の種類 (core の `syscall::input` と同じ番号)。
+const INPUT_BACK: i32 = 2;
+const INPUT_FORWARD: i32 = 3;
+const INPUT_MENU: i32 = 4;
+const INPUT_KEY: i32 = 0x10000;
+
 /// アプリに届くイベント。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
@@ -64,6 +70,8 @@ pub enum Event {
     Click { x: f32, y: f32 },
     /// Enter / Space。ノベルの「進む」。
     Advance,
+    /// 進む以外の入力。番号は core の `syscall::input` (2 = 戻る、3 = 先へ、4 = メニュー、`0x10000 +` 文字)。
+    Input(i32),
     /// F5。開発モードでゲームを読み直す。
     Reload,
     /// 描く時が来た。
@@ -287,6 +295,20 @@ impl<A: App> ApplicationHandler for Handler<A> {
                 self.cursor = (position.x, position.y);
                 return;
             }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => Event::Input(INPUT_MENU),
+            WindowEvent::MouseWheel { delta, .. } => {
+                let y = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y,
+                };
+                if y > 0.0 {
+                    Event::Input(INPUT_BACK)
+                } else if y < 0.0 {
+                    Event::Input(INPUT_FORWARD)
+                } else {
+                    return;
+                }
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 let scale = self.window.as_ref().map_or(1.0, |w| w.size().scale);
                 Event::Click { x: (self.cursor.0 / scale) as f32, y: (self.cursor.1 / scale) as f32 }
@@ -302,6 +324,13 @@ impl<A: App> ApplicationHandler for Handler<A> {
                 match logical_key {
                     Key::Named(NamedKey::Enter | NamedKey::Space) => Event::Advance,
                     Key::Named(NamedKey::F5) => Event::Reload,
+                    Key::Named(NamedKey::ArrowUp | NamedKey::PageUp) => Event::Input(INPUT_BACK),
+                    Key::Named(NamedKey::ArrowDown | NamedKey::PageDown) => Event::Input(INPUT_FORWARD),
+                    Key::Named(NamedKey::Escape) => Event::Input(INPUT_MENU),
+                    Key::Character(s) => match s.chars().next() {
+                        Some(c) => Event::Input(INPUT_KEY + c.to_lowercase().next().unwrap_or(c) as i32),
+                        None => return,
+                    },
                     _ => return,
                 }
             }

@@ -46,6 +46,8 @@ pub enum Click {
 enum PendingCall {
     /// クリック待ち。
     Wait,
+    /// 入力待ち。終わると入力の種類を返す。
+    WaitInput,
     /// 残り時間 (ミリ秒) が 0 になるまで。
     Sleep { remaining_ms: f64 },
     /// sync 印の演出がすべて終わるまで。
@@ -80,6 +82,10 @@ pub struct Engine {
     now: f64,
     call: Option<PendingCall>,
     call_finished: bool,
+    /// 終わった止まる syscall の返す値 (入力待ちの入力の種類)。
+    call_result: i32,
+    /// 早送りモード (`Syscall::SetSkip`)。
+    skip: bool,
     /// 今見えている ScenePage とその出力先。scene が始まると決まる。
     scene: Option<SceneOutputs>,
     /// Message Window の整形の使い回し (MessageArea ごと)。
@@ -102,6 +108,9 @@ pub struct Engine {
     /// まだ渡していない音の読み込みの依頼。
     sound_requests: Vec<SoundRequest>,
 }
+
+/// 早送りで 1 度に進める時間 [ms] (約 2.8 時間)。有限の遷移・音・文字送りはこれで終わる。
+const FAST_FORWARD_MS: f32 = 10_000_000.0;
 
 impl Engine {
     pub fn new() -> Self {
@@ -143,7 +152,22 @@ impl Engine {
                     color: Color::from_channels(r, g, b, a),
                 });
             }
-            Syscall::ContentFlush { ui } => self.content_mut(ui)?.flush(),
+            Syscall::ContentFlush { ui } => {
+                let skip = self.skip;
+                let content = self.content_mut(ui)?;
+                content.flush();
+                if skip {
+                    // 早送りの間は文字送りをしない。
+                    content.skip();
+                }
+            }
+            Syscall::SetSkip { on } => {
+                self.skip = on;
+                self.sound.set_skip(on, self.now);
+                if on {
+                    self.fast_forward();
+                }
+            }
             Syscall::ContentClear { ui } => self.content_mut(ui)?.clear(),
 
             Syscall::CreateObject { id, canvas, path, layer, x, y, width, height, alpha, theta } => {
@@ -231,7 +255,7 @@ impl Engine {
             Syscall::UiSetValue { id, kind, handle } => self.ui.set_value(id, kind, handle)?,
             Syscall::EnterScenePage { window } => self.scene = Some(self.ui.enter_scene_page(window)?),
 
-            Syscall::Wait | Syscall::AwaitTransitions | Syscall::Sleep { .. } => {
+            Syscall::Wait | Syscall::WaitInput | Syscall::AwaitTransitions | Syscall::Sleep { .. } => {
                 return Err(UiError(format!(
                     "{} blocks and must go through begin_call",
                     syscall.name()
@@ -243,8 +267,18 @@ impl Engine {
 
     /// 止まる syscall を始める。
     pub fn begin_call(&mut self, syscall: &Syscall) -> CallStatus {
+        self.call_result = 0;
+        if self.skip {
+            // 早送りの間は待たない。時間で動くものは終端まで進めておく。入力待ちは「進む」を返す。
+            self.fast_forward();
+            if *syscall == Syscall::WaitInput {
+                self.call_result = crate::syscall::input::ADVANCE;
+            }
+            return CallStatus::Done;
+        }
         let call = match *syscall {
             Syscall::Wait => PendingCall::Wait,
+            Syscall::WaitInput => PendingCall::WaitInput,
             Syscall::Sleep { ms } if ms > 0 => PendingCall::Sleep { remaining_ms: f64::from(ms) },
             Syscall::AwaitTransitions if self.has_sync() => PendingCall::AwaitTransitions,
             _ => return CallStatus::Done,
@@ -257,6 +291,35 @@ impl Engine {
     /// 保留中の止まる syscall が終わったか。終わっていれば 1 度だけ true を返す。
     pub fn take_finished_call(&mut self) -> bool {
         std::mem::take(&mut self.call_finished)
+    }
+
+    /// 終わった止まる syscall の返す値 (入力待ちなら入力の種類。それ以外は 0)。
+    pub fn take_call_result(&mut self) -> i32 {
+        std::mem::take(&mut self.call_result)
+    }
+
+    /// 早送り: エンジン時計を大きく進めて、時間で動くもの (文字送り・遷移・有限の音・消す予定) を終端にする。
+    /// 周期の遷移と無限の音は続く。
+    fn fast_forward(&mut self) {
+        for content in self.contents.values_mut() {
+            content.skip();
+        }
+        self.canvas.skip_sync(self.now);
+        self.sound.skip_sync(self.now);
+        self.update(FAST_FORWARD_MS);
+    }
+
+    /// 入力 (戻る・先へ・メニュー・文字のキー)。入力待ちならそれを返して終わらせる。
+    /// 「進む」は [`Self::advance`] (文字送りを先に畳む)。
+    pub fn input(&mut self, code: i32) {
+        if code == crate::syscall::input::ADVANCE {
+            self.advance();
+            return;
+        }
+        if self.call == Some(PendingCall::WaitInput) {
+            self.call_result = code;
+            self.finish_call();
+        }
     }
 
     /// エンジン時計を進める。
@@ -320,6 +383,10 @@ impl Engine {
             return;
         }
         if self.call == Some(PendingCall::Wait) {
+            self.finish_call();
+        }
+        if self.call == Some(PendingCall::WaitInput) {
+            self.call_result = crate::syscall::input::ADVANCE;
             self.finish_call();
         }
     }

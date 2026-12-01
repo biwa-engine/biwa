@@ -234,7 +234,7 @@ impl Player {
                         println!("  {call:?}");
                     }
                     match self.engine.begin_call(&call) {
-                        CallStatus::Done => reply.done(),
+                        CallStatus::Done => reply.done_with(self.engine.take_call_result()),
                         CallStatus::Pending => self.pending = Some(reply),
                     }
                 }
@@ -335,7 +335,7 @@ impl Player {
         if self.engine.take_finished_call()
             && let Some(reply) = self.pending.take()
         {
-            reply.done();
+            reply.done_with(self.engine.take_call_result());
         }
     }
 
@@ -448,6 +448,10 @@ impl App for Player {
             }
             Event::Advance => {
                 self.engine.advance();
+                self.after_input();
+            }
+            Event::Input(code) => {
+                self.engine.input(code);
                 self.after_input();
             }
             Event::Woken => {

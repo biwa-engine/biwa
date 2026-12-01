@@ -4,11 +4,13 @@
  * scene の中断は Worker のブロック (`Atomics.wait`) で起きる。
  */
 
+import { setSkip } from "../../api/skip";
 import {
   clearContent,
   flushContent,
   pushContentText,
   waitForClick,
+  waitForInput,
 } from "../../api/message";
 import {
   addTransition,
@@ -107,6 +109,8 @@ function createHandlers(): Record<string, SyscallHandler> {
     sys_content_clear: (uiId: number) => clearContent(uiId),
 
     sys_timeline_wait_click: () => waitForClick(),
+    sys_timeline_wait_input: () => waitForInput(),
+    sys_timeline_set_skip: (on: number) => setSkip(on !== 0),
 
     sys_canvas_object_create: (
       id: number,

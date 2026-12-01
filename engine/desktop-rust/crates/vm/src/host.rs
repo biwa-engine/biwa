@@ -95,14 +95,14 @@ impl HostState {
     }
 
     /// 止まる syscall。エンジンの返事が来るまでこのスレッドを止める。
-    fn call(&mut self, syscall: Syscall) -> Result<()> {
+    fn call(&mut self, syscall: Syscall) -> Result<i32> {
         // 先に積んだものを追い越さないよう、必ず流してから止まる。
         self.flush();
         let name = syscall.name();
         let (reply, rx) = reply_channel();
         self.send(VmEvent::Call(syscall, reply));
         match rx.recv() {
-            Ok(Ok(())) => Ok(()),
+            Ok(Ok(value)) => Ok(value),
             Ok(Err(message)) => Err(wasmtime::format_err!("syscall `{name}` failed: {message}")),
             Err(_) => Err(wasmtime::format_err!("the engine went away while `{name}` was waiting")),
         }
@@ -492,7 +492,13 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
         traced(&mut caller, |c| c.data_mut().cast(Syscall::ContentClear { ui: ui as u32 }));
     })?;
     linker.func_wrap(ENGINE, "sys_timeline_wait_click", |mut caller: Caller<'_, HostState>| -> Result<()> {
-        traced(&mut caller, |c| c.data_mut().call(Syscall::Wait))
+        traced(&mut caller, |c| c.data_mut().call(Syscall::Wait).map(|_| ()))
+    })?;
+    linker.func_wrap(ENGINE, "sys_timeline_wait_input", |mut caller: Caller<'_, HostState>| -> Result<i32> {
+        traced(&mut caller, |c| c.data_mut().call(Syscall::WaitInput))
+    })?;
+    linker.func_wrap(ENGINE, "sys_timeline_set_skip", |mut caller: Caller<'_, HostState>, on: i32| {
+        traced(&mut caller, |c| c.data_mut().cast(Syscall::SetSkip { on: on != 0 }));
     })?;
     Ok(())
 }
@@ -567,10 +573,10 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
         traced(&mut caller, |c| c.data_mut().cast(Syscall::StartTransitions { sync }));
     })?;
     linker.func_wrap(ENGINE, "sys_timeline_await_synced", |mut caller: Caller<'_, HostState>| -> Result<()> {
-        traced(&mut caller, |c| c.data_mut().call(Syscall::AwaitTransitions))
+        traced(&mut caller, |c| c.data_mut().call(Syscall::AwaitTransitions).map(|_| ()))
     })?;
     linker.func_wrap(ENGINE, "sys_timeline_sleep", |mut caller: Caller<'_, HostState>, ms: i32| -> Result<()> {
-        traced(&mut caller, |c| c.data_mut().call(Syscall::Sleep { ms }))
+        traced(&mut caller, |c| c.data_mut().call(Syscall::Sleep { ms }).map(|_| ()))
     })?;
     Ok(())
 }

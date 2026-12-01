@@ -36,6 +36,10 @@ pub enum Syscall {
     ContentClear { ui: UiId },
     /// クリックが来るまで止まる。
     Wait,
+    /// 入力 (進む・戻る・キーなど) が来るまで止まり、その種類 ([`crate::input`]) を返す。
+    WaitInput,
+    /// 早送りモードを切り替える (`docs/save-data.md`)。早送りの間は待たず、時間で動くものは終端まで進め、音は鳴らさない。
+    SetSkip { on: bool },
 
     /// canvas にオブジェクトを置く。`id` は vm が採番済み。
     CreateObject {
@@ -158,6 +162,8 @@ impl Syscall {
             Self::ContentFlush { .. } => "sys_content_flush",
             Self::ContentClear { .. } => "sys_content_clear",
             Self::Wait => "sys_timeline_wait_click",
+            Self::WaitInput => "sys_timeline_wait_input",
+            Self::SetSkip { .. } => "sys_timeline_set_skip",
             Self::CreateObject { .. } => "sys_canvas_object_create",
             Self::DeleteObject { .. } => "sys_canvas_object_delete",
             Self::ClearCanvas { .. } => "sys_canvas_clear",
@@ -209,4 +215,18 @@ pub struct SceneStart {
     pub window_handle: u32,
     /// Window に預けた根の scene (std の `Scene[S]`) の番号。`main_scene(game, root)` で渡す。
     pub root_scene: u32,
+}
+
+/// `sys_timeline_wait_input` が返す入力の種類 (std の `game::runtime::timeline` と同じ)。
+pub mod input {
+    /// 進む (クリック・Enter・Space)。
+    pub const ADVANCE: i32 = 1;
+    /// 戻る (ホイールを上・↑・PageUp)。
+    pub const BACK: i32 = 2;
+    /// 先へ (ホイールを下・↓・PageDown)。
+    pub const FORWARD: i32 = 3;
+    /// メニュー (右クリック・Escape)。
+    pub const MENU: i32 = 4;
+    /// 文字のキー。`KEY + Unicode のコードポイント` (小文字にしたもの)。
+    pub const KEY: i32 = 0x10000;
 }

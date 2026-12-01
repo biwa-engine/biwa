@@ -40,13 +40,18 @@ pub enum VmEvent {
 
 /// 止まる syscall への返事の手段。
 #[derive(Debug)]
-pub struct CallReply(SyncSender<Result<(), String>>);
+pub struct CallReply(SyncSender<Result<i32, String>>);
 
 impl CallReply {
     /// 終わったので wasm を進める。
     pub fn done(self) {
+        self.done_with(0);
+    }
+
+    /// 終わったので、`value` を返して wasm を進める (入力待ちの入力の種類など)。
+    pub fn done_with(self, value: i32) {
         // 送れないのは vm がもう終わっているときだけで、そのときは何もしなくてよい。
-        let _ = self.0.send(Ok(()));
+        let _ = self.0.send(Ok(value));
     }
 
     /// 失敗した。wasm の側では syscall が trap になる。
@@ -165,7 +170,7 @@ impl Drop for Vm {
 }
 
 /// 返事のチャネルを作る (`run.rs` から使う)。
-fn reply_channel() -> (CallReply, Receiver<Result<(), String>>) {
+fn reply_channel() -> (CallReply, Receiver<Result<i32, String>>) {
     let (tx, rx) = mpsc::sync_channel(1);
     (CallReply(tx), rx)
 }

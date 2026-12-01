@@ -70,6 +70,8 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   sys_content_clear: "cast",
   /** クリックが来るまで止まる。 */
   sys_timeline_wait_click: "call",
+  sys_timeline_wait_input: "call",
+  sys_timeline_set_skip: "cast",
 
   /** canvas にオブジェクトを置く。id を返すが、止まらない。 */
   sys_canvas_object_create: "alloc",
