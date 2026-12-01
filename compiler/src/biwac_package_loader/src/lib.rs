@@ -211,6 +211,9 @@ impl Pkg {
         };
 
         read_module_files(srcs, &module_tree);
+        // `[[serialize]]` の型の impl を生成して、モジュールのソースの末尾に足す (`docs/serialize.md`)。
+        let std_path = if metadata.metadata.name.value() == "std" { "package" } else { "std" };
+        append_generated_impls(srcs, interner, std_path);
 
         // モジュール木の形の誤り。`tolerant` なら失敗にせず返す。
         let mut structural: Vec<PkgLoadError<'static>> = orphan_files
@@ -254,6 +257,34 @@ impl Pkg {
 fn display_path(srcpath: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(srcpath).unwrap_or(path);
     format!("src/{}", rel.to_string_lossy())
+}
+
+/// `[[serialize]]` を含むモジュールについて、生成した impl をソースの末尾に足す。
+///
+/// ここでは判定のためだけに構文解析する (失敗したら何もしない。誤りは本来の構文解析が報告する)。
+/// 足したコードは本来の構文解析でモジュールの一部になる。生成したコードの位置は元のソースの後ろなので、
+/// 元のソースの span は変わらない。
+fn append_generated_impls(srcs: &mut SourceHolder, interner: &mut IdentInterner, std_path: &str) {
+    let ids: Vec<ModId> = srcs
+        .mods
+        .iter()
+        .filter(|(_, m)| m.src.contains("[[serialize]]"))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        let module = &srcs.mods[&id];
+        let Ok(ast) = BiwacSourceParser::parse(id, module.modu.clone(), &module.src, interner) else {
+            continue;
+        };
+        if let Some(generated) = biwac_serialize::generate(&ast, interner, std_path) {
+            let module = srcs.mods.get_mut(&id).unwrap();
+            module.src.push('\n');
+            module.src.push_str(&generated);
+            if std::env::var_os("BIWA_DUMP_GENERATED").is_some() {
+                eprintln!("{generated}");
+            }
+        }
+    }
 }
 
 fn read_module_files(srcs: &mut SourceHolder, module_tree: &ModuleTree) {

@@ -157,4 +157,15 @@ attribute_table!(
     HostExport, "host_export",
         AttrShape::Value(AttrValueKind::String),
         &[Target::Fn];
+
+    // `Serialize` / `Deserialize` の impl をコンパイラに生成させる (`docs/serialize.md`)。
+    // 生成はパッケージの読み込み (`biwac_serialize`) が、構文解析の前にソースへ足して行う。
+    //
+    //  ```biwa
+    //  [[serialize]]
+    //  struct MyState { flags: Vec[Bool], name: String }
+    //  ```
+    Serialize, "serialize",
+        AttrShape::Word,
+        &[Target::Struct, Target::Enum];
 );

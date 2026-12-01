@@ -1195,12 +1195,22 @@ impl DepMetadata {
         for item in &trait_impl_items {
             let empty_gen_ord: HashMap<GenDefId, u32> = HashMap::new();
             let empty_loc_gen: HashMap<LocalGenDefId, u32> = HashMap::new();
+            // impl ブロックのジェネリック引数の序数。項目の関数の combined genargs (impl ブロックのぶんが先頭) の
+            // 序数と同じにする。消費側の単相化は、この序数で対象型の突き合わせの結果を項目の関数の引数へ移す。
+            let impl_loc_gen: HashMap<LocalGenDefId, u32> = if item.imp.impl_genargs.is_empty() {
+                let mut ids: Vec<LocalGenDefId> =
+                    item.imp.impl_block_genargs.values().map(|(id, _)| *id).collect();
+                ids.sort_by_key(|id| id.value());
+                ids.into_iter().enumerate().map(|(i, id)| (id, i as u32)).collect()
+            } else {
+                item.imp.impl_genargs.iter().enumerate().map(|(i, g)| (g.def_id, i as u32)).collect()
+            };
 
             let self_ty = impl_encode_ty(
                 &impl_self_ty_of(item.ty_def_id, &item.imp.ty_genargs, &item.imp.span),
                 &ty_to_sym,
                 &empty_gen_ord,
-                &empty_loc_gen,
+                &impl_loc_gen,
                 &mod_to_file_idx,
                 &mut ext_syms,
             );

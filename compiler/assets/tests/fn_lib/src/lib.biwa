@@ -84,3 +84,30 @@ pub scene lib_scene(g: LibGame) -> LibGame {{
 
   #endscene g
 }}
+
+// 依存の総称の trait impl を、依存元が trait 越しに呼ぶ (単相化が impl の型引数を項目の関数へ移す)。
+// 型引数が 2 つあり、それぞれ別の型になる (序数で対応させないと取り違える)。
+pub trait Size {
+  fn size(self) -> Int;
+}
+
+impl Int: Size {
+  fn size(self) -> Int { 1 }
+}
+
+impl Bool: Size {
+  fn size(self) -> Int { 10 }
+}
+
+pub struct Both[A, B] {
+  pub a: A,
+  pub b: B,
+}
+
+impl[A: Size, B: Size] Both[A, B]: Size {
+  fn size(self) -> Int { self.a.size() + self.b.size() }
+}
+
+pub fn total[T: Size](x: T) -> Int {
+  x.size()
+}
