@@ -58,6 +58,19 @@
   - 読み込みは、まず全体の長さだけを受け取る。`out_cap` に収まるときだけ、内部の止まる syscall `__biwa_fs_take(offset)` で 48 KiB ずつ (base64 で) 受け取り、`out_ptr` に写す。止まる syscall の返事は、SharedArrayBuffer の 64 KiB の JSON だからである。
 - 同じ origin に複数のゲームを置くと、ゲームの id (パッケージ名) が同じものは場所を共有する。
 
+## テスト
+
+- **ネイティブ** (`cargo test`。CI の `runtime-native.yml` で走る):
+  - `crates/vm/src/fs.rs`: 読み書きそのもの。パスの規則、置き換えが途中で失敗しても前の版が残ること、置き場所が無いとき。
+  - `crates/vm/src/host.rs` の `fs_tests`: `sys_fs_*` を import する小さな wasm を、本物の import の定義を通して動かす。
+    - パスと中身が線形メモリの `(ptr, len)` で受け渡されること (200,000 バイトの往復、出力先が小さいときは長さだけを返すこと、一覧、削除)。
+    - 失敗のコード。memory の外を出力先にすると trap になること。
+  - `crates/player/src/saves.rs`: 置き場所の決め方 (`.app` の横、ゲームの id)。
+- **Web** (`npm test` = vitest。CI の `runtime-web.yml` で走る):
+  - `src/engine/api/fs.test.ts`: IndexedDB の読み書き・一覧・削除・規則と、ゲームごとにデータベースが分かれること (fake-indexeddb を使う)。
+  - Worker の側 (`fsBridge.ts`) が、150,000 バイトを 48 KiB ずつ受け取って memory に写すこと、書き込みで中身を写し取ること。
+- std (`std::fs` / `ByteBuf`) から通した確認は、まだ自動では走らない。std の API が `pub(package)` で、ゲームから呼べないためである (セーブの仕組みが入ったら、それを通して確かめる)。
+
 ## 既知の制限
 
 - ファイルの syscall はホストから値が来るので、セーブ/ロードの早送り (再実行) の中で使うと、結果が変わりうる。セーブの仕組みでは std が結果を記録する (セーブ/ロードの設計で扱う)。今は記録しない。

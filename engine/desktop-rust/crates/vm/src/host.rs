@@ -677,3 +677,147 @@ fn read_str(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> Result<St
     caller.data_mut().stats.strings_read += 1;
     Ok(text)
 }
+
+#[cfg(test)]
+mod fs_tests {
+    //! ファイルの syscall (`sys_fs_*`) を、本物の import の定義 ([`define`]) を通して wasm から呼ぶ。
+    //! パスと中身が線形メモリの `(ptr, len)` で正しく受け渡されることを確かめる (`fs.rs` の単体テストは読み書きそのもの)。
+
+    use std::sync::mpsc;
+
+    use wasmtime::{Config, Engine, Instance, Memory, Module, Store, TypedFunc};
+
+    use super::*;
+
+    /// `sys_fs_*` を import し、そのまま export し直すだけの生成物。
+    const WAT: &str = r#"(module
+      (import "biwa:engine" "sys_fs_read" (func $read (param i32 i32 i32 i32) (result i32)))
+      (import "biwa:engine" "sys_fs_write" (func $write (param i32 i32 i32 i32) (result i32)))
+      (import "biwa:engine" "sys_fs_remove" (func $remove (param i32 i32) (result i32)))
+      (import "biwa:engine" "sys_fs_list" (func $list (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 8)
+      (func (export "read") (param i32 i32 i32 i32) (result i32)
+        local.get 0 local.get 1 local.get 2 local.get 3 call $read)
+      (func (export "write") (param i32 i32 i32 i32) (result i32)
+        local.get 0 local.get 1 local.get 2 local.get 3 call $write)
+      (func (export "remove") (param i32 i32) (result i32)
+        local.get 0 local.get 1 call $remove)
+      (func (export "list") (param i32 i32 i32 i32) (result i32)
+        local.get 0 local.get 1 local.get 2 local.get 3 call $list)
+    )"#;
+
+    type Four = TypedFunc<(i32, i32, i32, i32), i32>;
+
+    struct Guest {
+        store: Store<HostState>,
+        memory: Memory,
+        read: Four,
+        write: Four,
+        remove: TypedFunc<(i32, i32), i32>,
+        list: Four,
+    }
+
+    impl Guest {
+        fn new(root: Option<std::path::PathBuf>) -> Self {
+            let mut config = Config::new();
+            config.wasm_gc(true).wasm_function_references(true);
+            let engine = Engine::new(&config).unwrap();
+            let module = Module::new(&engine, WAT).unwrap();
+            let mut linker = Linker::new(&engine);
+            define(&mut linker).unwrap();
+            let (events, _rx) = mpsc::channel();
+            let mut store = Store::new(&engine, HostState::new(events, Arc::new(|| {}), GameFiles::new(root)));
+            let instance: Instance = linker.instantiate(&mut store, &module).unwrap();
+            let memory = instance.get_memory(&mut store, "memory").unwrap();
+            Self {
+                read: instance.get_typed_func(&mut store, "read").unwrap(),
+                write: instance.get_typed_func(&mut store, "write").unwrap(),
+                remove: instance.get_typed_func(&mut store, "remove").unwrap(),
+                list: instance.get_typed_func(&mut store, "list").unwrap(),
+                memory,
+                store,
+            }
+        }
+
+        /// `ptr` に書いて `(ptr, len)` を返す。
+        fn put(&mut self, ptr: usize, bytes: &[u8]) -> (i32, i32) {
+            self.memory.write(&mut self.store, ptr, bytes).unwrap();
+            (ptr as i32, bytes.len() as i32)
+        }
+
+        fn get(&self, ptr: usize, len: usize) -> Vec<u8> {
+            self.memory.data(&self.store)[ptr..ptr + len].to_vec()
+        }
+
+        fn write_file(&mut self, path: &str, data: &[u8]) -> i32 {
+            let (p, pl) = self.put(0, path.as_bytes());
+            let (d, dl) = self.put(1024, data);
+            self.write.call(&mut self.store, (p, pl, d, dl)).unwrap()
+        }
+
+        /// 出力先を `out` (容量 `cap`) にして読む。
+        fn read_file(&mut self, path: &str, out: usize, cap: i32) -> i32 {
+            let (p, pl) = self.put(0, path.as_bytes());
+            self.read.call(&mut self.store, (p, pl, out as i32, cap)).unwrap()
+        }
+    }
+
+    fn temp_root(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("biwa-host-fs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn files_round_trip_through_the_linear_memory() {
+        let mut g = Guest::new(Some(temp_root("roundtrip")));
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        assert_eq!(g.write_file("save/big.dat", &data), 0);
+
+        // 出力先が小さければ、長さだけを返して何も書かない。
+        let out = 300_000;
+        assert_eq!(g.read_file("save/big.dat", out, 1000), 200_000);
+        assert!(g.get(out, 1000).iter().all(|b| *b == 0));
+        // 収まれば書く。
+        assert_eq!(g.read_file("save/big.dat", out, 200_000), 200_000);
+        assert_eq!(g.get(out, 200_000), data);
+
+        // 日本語のパスは規則に合わないが、中身は何でもよい。
+        assert_eq!(g.write_file("save/slot1.dat", "琵琶".as_bytes()), 0);
+        assert_eq!(g.read_file("save/slot1.dat", out, 100), 6);
+        assert_eq!(g.get(out, 6), "琵琶".as_bytes());
+
+        // 一覧
+        let (d, dl) = g.put(0, b"save");
+        let len = g.list.call(&mut g.store, (d, dl, out as i32, 100)).unwrap();
+        assert_eq!(g.get(out, len as usize), b"big.dat\nslot1.dat");
+
+        // 削除 (2 回目も成功) と、消した後の読み込み
+        let (p, pl) = g.put(0, b"save/big.dat");
+        assert_eq!(g.remove.call(&mut g.store, (p, pl)).unwrap(), 0);
+        assert_eq!(g.remove.call(&mut g.store, (p, pl)).unwrap(), 0);
+        assert_eq!(g.read_file("save/big.dat", out, 100), crate::fs::NOT_FOUND);
+    }
+
+    #[test]
+    fn errors_come_back_as_codes() {
+        let mut g = Guest::new(Some(temp_root("errors")));
+        assert_eq!(g.write_file("../escape.dat", b"x"), crate::fs::INVALID_PATH);
+        assert_eq!(g.write_file("琵琶.dat", b"x"), crate::fs::INVALID_PATH);
+        assert_eq!(g.read_file("missing.dat", 4096, 100), crate::fs::NOT_FOUND);
+
+        // 置き場所が無ければ、どれも入出力の失敗になる。
+        let mut none = Guest::new(None);
+        assert_eq!(none.write_file("a.dat", b"x"), crate::fs::IO_ERROR);
+        assert_eq!(none.read_file("a.dat", 4096, 100), crate::fs::IO_ERROR);
+    }
+
+    #[test]
+    fn an_output_buffer_outside_the_memory_traps_instead_of_writing() {
+        let mut g = Guest::new(Some(temp_root("bounds")));
+        assert_eq!(g.write_file("a.dat", &[1, 2, 3]), 0);
+        let (p, pl) = g.put(0, b"a.dat");
+        // memory は 8 ページ (512 KiB)。その外を出力先にすると、syscall は trap になる。
+        assert!(g.read.call(&mut g.store, (p, pl, 8 * 65_536 - 1, 100)).is_err());
+    }
+}

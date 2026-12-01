@@ -32,7 +32,8 @@ export interface FsReadReply {
   len: number;
 }
 
-let database: Promise<IDBDatabase> | null = null;
+/** 開いたデータベース (ゲームの id ごと)。 */
+const databases = new Map<string, Promise<IDBDatabase>>();
 /** 最後に読んだ中身 (`__biwa_fs_take` で Worker に渡す)。 */
 let pending: Uint8Array = new Uint8Array(0);
 let persistRequested = false;
@@ -56,14 +57,15 @@ export function validPath(path: string, allowRoot: boolean): boolean {
 }
 
 function open(): Promise<IDBDatabase> {
-  if (database !== null) return database;
+  const name = `biwa:${engine().gameId}`;
+  const opened = databases.get(name);
+  if (opened !== undefined) return opened;
   if (!persistRequested) {
     persistRequested = true;
     // ブラウザが容量の都合で消さないよう頼む。断られても使える (消されうるだけ)。
     void navigator.storage?.persist?.().catch(() => false);
   }
-  const name = `biwa:${engine().gameId}`;
-  database = new Promise((resolve, reject) => {
+  const database = new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(name, 1);
     request.onupgradeneeded = () => {
       request.result.createObjectStore(STORE);
@@ -72,9 +74,10 @@ function open(): Promise<IDBDatabase> {
     request.onerror = () =>
       reject(request.error ?? new Error(`failed to open IndexedDB ${name}`));
   });
+  databases.set(name, database);
   // 開けなかったら次の呼び出しで開き直す。
   database.catch(() => {
-    database = null;
+    databases.delete(name);
   });
   return database;
 }

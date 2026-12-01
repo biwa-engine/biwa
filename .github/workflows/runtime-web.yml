@@ -35,6 +35,9 @@ jobs:
 
       - run: npm ci
 
+      # 単体テスト (vitest)。今はファイルの syscall の Web の経路 (`src/engine/api/fs.test.ts`)。
+      - run: npm test
+
       # 型検査 (tsc) と、runtime モードの Vite のビルド (出力は dist-runtime/)。
       - run: npm run build:runtime
 
