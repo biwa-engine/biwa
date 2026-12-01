@@ -806,6 +806,28 @@ mod tests {
     }
 
     #[test]
+    fn wait_input_returns_the_input_and_skip_mode_does_not_wait() {
+        use crate::syscall::input;
+        let mut e = Engine::new();
+        assert_eq!(e.begin_call(&Syscall::WaitInput), CallStatus::Pending);
+        e.input(input::BACK);
+        assert!(e.take_finished_call());
+        assert_eq!(e.take_call_result(), input::BACK);
+
+        assert_eq!(e.begin_call(&Syscall::WaitInput), CallStatus::Pending);
+        e.input(input::KEY + 's' as i32);
+        assert!(e.take_finished_call());
+        assert_eq!(e.take_call_result(), input::KEY + 's' as i32);
+
+        e.apply(Syscall::SetSkip { on: true }).unwrap();
+        assert_eq!(e.begin_call(&Syscall::WaitInput), CallStatus::Done);
+        assert_eq!(e.take_call_result(), input::ADVANCE);
+        assert_eq!(e.begin_call(&Syscall::Sleep { ms: 1000 }), CallStatus::Done);
+        e.apply(Syscall::SetSkip { on: false }).unwrap();
+        assert_eq!(e.begin_call(&Syscall::Sleep { ms: 1000 }), CallStatus::Pending);
+    }
+
+    #[test]
     fn click_skips_then_finishes_wait() {
         let mut e = engine_with_scene();
         push(&mut e, "abcd", 1.0);
