@@ -173,6 +173,11 @@ impl Engine {
                 self.notify_finished();
             }
             Syscall::SetSkip { on } => {
+                // 終えるときは、早送りの間に始まった有限のもの (遷移・音・消す予定) を終端まで進めてから戻る。
+                // 残すと、早送りを終えた後に、それまでの演出が普通の速さで流れてしまう。
+                if self.skip && !on {
+                    self.fast_forward();
+                }
                 self.skip = on;
                 self.sound.set_skip(on, self.now);
                 if on {
@@ -208,6 +213,10 @@ impl Engine {
                 self.sound.start(sync != 0, self.now);
                 // 始まったことを覚えておく (同じ時計の 1 歩の中で終わっても、終わりの Notify を出すため)。
                 self.had_sync |= self.has_sync();
+                // 早送りの間は、発火したものをすぐ終端にする (Web の `startTransitions` と同じ)。
+                if self.skip {
+                    self.fast_forward();
+                }
             }
 
             Syscall::SoundBusCreate { bus } => self.sound.bus_create(bus).map_err(UiError)?,
@@ -1002,6 +1011,28 @@ mod tests {
         assert_eq!(event(&mut e), Event::TIMEOUT);
         e.apply(Syscall::SetSkip { on: false }).unwrap();
         assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 1000, mask: 1 }), CallStatus::Pending);
+    }
+
+    #[test]
+    fn transitions_fired_while_skipping_are_finished_and_nothing_runs_after_skip_ends() {
+        let mut e = engine_with_scene();
+        create_object(&mut e, 10, "a.png");
+        e.apply(Syscall::SetSkip { on: true }).unwrap();
+        // 早送りの間の発火 (sync 印でもそうでなくても) は、その場で終端まで進む。
+        e.apply(Syscall::AddTransition { id: 10, param: 0, kind: 1, val_i: 0, val_f: 20.0, after: 0, duration: 1000 })
+            .unwrap();
+        e.apply(Syscall::StartTransitions { sync: 0 }).unwrap();
+        assert!(!e.is_animating(), "a free transition fired while skipping must be finished at once");
+        e.apply(Syscall::AddTransition { id: 10, param: 1, kind: 1, val_i: 0, val_f: 20.0, after: 500, duration: 1000 })
+            .unwrap();
+        e.apply(Syscall::StartTransitions { sync: 1 }).unwrap();
+        assert_eq!(e.begin_call(&Syscall::HasSynced), CallStatus::Done);
+        assert_eq!(int(&mut e), 0, "a sync transition fired while skipping must be finished at once");
+        // 早送りを終えても、何も動き出さない。
+        e.apply(Syscall::SetSkip { on: false }).unwrap();
+        assert!(!e.is_animating());
+        e.update(16.0);
+        assert!(!e.is_animating());
     }
 
     #[test]

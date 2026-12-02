@@ -20,6 +20,9 @@ const FAST_FORWARD_MS = 10_000_000;
 /** syscall `sys_timeline_set_skip` の実装。 */
 export function setSkip(on: boolean): void {
   const { objects, sound } = engine();
+  // 終えるときは、早送りの間に始まった有限のもの (遷移・音・消す予定) を終端まで進めてから戻る
+  // (ネイティブの `SetSkip` と同じ)。
+  if (skipping && !on) fastForward();
   skipping = on;
   sound.mixer.setSkip(on, objects.clock);
   sound.flush();
