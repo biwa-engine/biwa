@@ -150,8 +150,10 @@ export class SyscallChannel {
     }
 
     const length = Atomics.load(this.control, RESULT_LEN);
+    // ブラウザの `TextDecoder` は SharedArrayBuffer の上の view を受け付けないので、写してから読む
+    // (`slice` は共有でない新しい ArrayBuffer を作る。Node.js は受け付けるので、テストだけでは気づかない)。
     const text =
-      length === 0 ? "" : decoder.decode(this.payload.subarray(0, length));
+      length === 0 ? "" : decoder.decode(this.payload.slice(0, length));
 
     if (Atomics.load(this.control, STATE) === State.Failed) {
       throw new Error(`[biwa] syscall \`${name}\` failed: ${text}`);
