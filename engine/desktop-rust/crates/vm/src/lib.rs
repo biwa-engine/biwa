@@ -17,6 +17,7 @@ mod fs;
 mod host;
 mod run;
 
+use biwa_player_core::input::CallValue;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -40,16 +41,16 @@ pub enum VmEvent {
 
 /// 止まる syscall への返事の手段。
 #[derive(Debug)]
-pub struct CallReply(SyncSender<Result<i32, String>>);
+pub struct CallReply(SyncSender<Result<CallValue, String>>);
 
 impl CallReply {
     /// 終わったので wasm を進める。
     pub fn done(self) {
-        self.done_with(0);
+        self.done_with(CallValue::Unit);
     }
 
-    /// 終わったので、`value` を返して wasm を進める (入力待ちの入力の種類など)。
-    pub fn done_with(self, value: i32) {
+    /// 終わったので、`value` を返して wasm を進める (入力イベントなど)。
+    pub fn done_with(self, value: CallValue) {
         // 送れないのは vm がもう終わっているときだけで、そのときは何もしなくてよい。
         let _ = self.0.send(Ok(value));
     }
@@ -170,7 +171,7 @@ impl Drop for Vm {
 }
 
 /// 返事のチャネルを作る (`run.rs` から使う)。
-fn reply_channel() -> (CallReply, Receiver<Result<i32, String>>) {
+fn reply_channel() -> (CallReply, Receiver<Result<CallValue, String>>) {
     let (tx, rx) = mpsc::sync_channel(1);
     (CallReply(tx), rx)
 }

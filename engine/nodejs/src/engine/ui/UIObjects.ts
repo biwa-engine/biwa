@@ -169,6 +169,8 @@ export class UIObjects {
    * すべての MessageArea に効かせる。毎回 `nodes` を舐めないよう別に持つ。
    */
   private readonly messageAreas = new Set<UiNode>();
+  /** 見せている ScenePage (scene の間)。 */
+  private activeScenePage: UiNode | null = null;
   /**
    * SceneStartButton が押されたときに scene を始める者。
    *
@@ -245,6 +247,59 @@ export class UIObjects {
       if (child.kind === ElementKind.Page) child.dom.style.display = "none";
     }
     window.scenePage.dom.style.display = "";
+    this.activeScenePage = window.scenePage;
+  }
+
+  /** scene の間か (ScenePage を見せた後)。入力イベントはこの間だけ溜める。 */
+  isInScene(): boolean {
+    return this.activeScenePage !== null;
+  }
+
+  /** 見せている ScenePage の、scene の出力先の Canvas の DOM。クリックの座標の基準。 */
+  sceneCanvasElement(): HTMLElement | null {
+    const id = this.activeScenePage?.sceneCanvasId;
+    if (id === null || id === undefined) return null;
+    return this.nodes.get(id)?.dom ?? null;
+  }
+
+  /**
+   * 画面の (`clientX`, `clientY`) にある、一番深い (そのうち一番手前の) UI Element の ui_id。無ければ `null`。
+   *
+   * Element は `pointer-events: none` のものもあるので、`elementFromPoint` ではなく範囲で調べる。
+   * 見えていない (どこかの祖先が `display: none`) ものは当たらない。
+   */
+  hitTest(clientX: number, clientY: number): number | null {
+    let best: UiNode | null = null;
+    let bestDepth = -1;
+    const visit = (node: UiNode, depth: number): void => {
+      if (node.dom.style.display === "none") return;
+      const r = node.dom.getBoundingClientRect();
+      const inside = clientX >= r.left && clientX < r.right && clientY >= r.top && clientY < r.bottom;
+      // 子が親の外にはみ出すこともあるので、外でも子は見る。後に積んだ子ほど手前。
+      if (inside && depth >= bestDepth && node.kind !== ElementKind.Window) {
+        best = node;
+        bestDepth = depth;
+      }
+      for (const child of node.children) visit(child, depth + 1);
+    };
+    for (const node of this.nodes.values()) {
+      if (node.kind === ElementKind.Window) visit(node, 0);
+    }
+    return best === null ? null : (best as UiNode).id;
+  }
+
+  /** ui_id の MessageArea が文字送りの途中か。 */
+  isRevealing(id: number): boolean {
+    return this.nodes.get(id)?.textBox?.isRevealing() ?? false;
+  }
+
+  /** 文字送りの途中の MessageArea の ui_id。 */
+  revealingAreas(): number[] {
+    const out: number[] = [];
+    for (const node of this.messageAreas) {
+      if (node.textBox?.isRevealing()) out.push(node.id);
+    }
+    return out;
   }
 
   /**

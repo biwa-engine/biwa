@@ -228,7 +228,8 @@ export class CanvasObjects {
     this.syncPeers.push(peer);
   }
 
-  private anySync(): boolean {
+  /** 完了していない sync 印の演出 (音を含む) があるか。 */
+  anySync(): boolean {
     return this.params.hasSync() || this.syncPeers.some((p) => p.hasSync());
   }
 

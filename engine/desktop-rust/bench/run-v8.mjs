@@ -42,6 +42,7 @@ const str = (ptr, len) => {
   return decoder.decode(new Uint8Array(memory.buffer, ptr, len));
 };
 
+let pendingKeyUp = false;
 const engine = {
   sys_content_push_text: (ui, ptr, len) => {
     const text = str(ptr, len);
@@ -49,14 +50,23 @@ const engine = {
   },
   sys_content_flush: () => {},
   sys_content_clear: () => {},
-  sys_timeline_wait_click: () => {},
+  // 入力待ちは、プレイヤーの操作を待つなら Enter を押したことにし、それ以外 (sleep など) はすぐ時間切れにする。
+  // (kind, a, b, x, y) の 5 つを返す。Enter は押して離すので、次の待ちには KeyUp を返す。
+  sys_timeline_wait_input: (_timeout, mask) => {
+    if (mask & (1 << 2) && pendingKeyUp) { pendingKeyUp = false; return [2, 0x28, 0, 0, 0]; }
+    if (mask & (1 << 1)) { pendingKeyUp = true; return [1, 0x28, 0, 0, 0]; }
+    return [0, 0, 0, 0, 0];
+  },
+  sys_timeline_complete_synced: () => 0,
+  sys_timeline_has_synced: () => 0,
+  sys_content_reveal_all: () => 0,
+  sys_content_is_revealing: () => 0,
+  sys_timeline_set_skip: () => {},
   sys_canvas_object_create: (canvas, ptr, len) => (str(ptr, len), nextId++),
   sys_canvas_object_delete: () => {},
   sys_canvas_clear: () => {},
   sys_canvas_object_add_transition: () => {},
   sys_timeline_fire: () => {},
-  sys_timeline_await_synced: () => {},
-  sys_timeline_sleep: () => {},
   sys_ui_create: () => nextId++,
   sys_ui_set_property: () => {},
   sys_ui_set_property_with_string: (id, kind, u, i, f, ptr, len) => { str(ptr, len); },

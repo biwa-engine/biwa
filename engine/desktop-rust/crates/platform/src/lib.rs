@@ -55,23 +55,21 @@ impl WindowSize {
     }
 }
 
-// 入力の種類 (core の `syscall::input` と同じ番号)。
-const INPUT_BACK: i32 = 2;
-const INPUT_FORWARD: i32 = 3;
-const INPUT_MENU: i32 = 4;
-const INPUT_KEY: i32 = 0x10000;
+
 
 /// アプリに届くイベント。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// 大きさ (か HiDPI の倍率) が変わった。
     Resized(WindowSize),
-    /// 画面のクリック。位置は論理ピクセル (ウィンドウの左上が原点)。
-    Click { x: f32, y: f32 },
-    /// Enter / Space。ノベルの「進む」。
-    Advance,
-    /// 進む以外の入力。番号は core の `syscall::input` (2 = 戻る、3 = 先へ、4 = メニュー、`0x10000 +` 文字)。
-    Input(i32),
+    /// マウスのボタン (0 左・1 中・2 右・3 戻る・4 進む)。位置は論理ピクセル (ウィンドウの左上が原点)。
+    Pointer { button: i32, down: bool, x: f32, y: f32 },
+    /// キー。`code` は物理的なキーの名前 (W3C の `KeyboardEvent.code` と同じ。`KeyA`・`Enter` など)。
+    Key { code: String, down: bool, repeat: bool },
+    /// ホイール (ノッチ数。下・右が正)。
+    Wheel { dy: i32, dx: i32 },
+    /// ウィンドウがフォーカスを失った。
+    FocusLost,
     /// F5。開発モードでゲームを読み直す。
     Reload,
     /// 描く時が来た。
@@ -186,7 +184,7 @@ pub fn run<A: App>(options: WindowOptions, make_app: impl FnOnce(Waker) -> A) ->
     event_loop.set_control_flow(ControlFlow::Wait);
     let app = make_app(Waker(event_loop.create_proxy()));
     let mut handler =
-        Handler { options, app, window: None, cursor: (0.0, 0.0), modifiers: Modifiers::default(), error: None };
+        Handler { options, app, window: None, cursor: (0.0, 0.0), wheel: (0.0, 0.0), modifiers: Modifiers::default(), error: None };
     event_loop
         .run_app(&mut handler)
         .map_err(|e| PlatformError(format!("the event loop failed: {e}")))?;
@@ -199,6 +197,8 @@ struct Handler<A> {
     window: Option<Arc<Window>>,
     /// マウスの位置 (物理ピクセル)。
     cursor: (f64, f64),
+    /// ホイールの 1 ノッチに満たない端数 (横, 縦)。
+    wheel: (f64, f64),
     modifiers: Modifiers,
     error: Option<PlatformError>,
 }
@@ -295,43 +295,53 @@ impl<A: App> ApplicationHandler for Handler<A> {
                 self.cursor = (position.x, position.y);
                 return;
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => Event::Input(INPUT_MENU),
             WindowEvent::MouseWheel { delta, .. } => {
-                let y = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(_, y) => f64::from(y),
-                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y,
+                // 1 ノッチ (1 行) に正規化する。下・右が正。ピクセルで来るもの (トラックパッド) は 100 px を 1 ノッチとし、端数は溜める。
+                let (dx, dy) = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(x, y) => (f64::from(x), f64::from(y)),
+                    winit::event::MouseScrollDelta::PixelDelta(p) => (p.x / 100.0, p.y / 100.0),
                 };
-                if y > 0.0 {
-                    Event::Input(INPUT_BACK)
-                } else if y < 0.0 {
-                    Event::Input(INPUT_FORWARD)
-                } else {
+                self.wheel.0 -= dx;
+                self.wheel.1 -= dy;
+                let (nx, ny) = (self.wheel.0.trunc(), self.wheel.1.trunc());
+                self.wheel.0 -= nx;
+                self.wheel.1 -= ny;
+                if nx == 0.0 && ny == 0.0 {
                     return;
                 }
+                Event::Wheel { dy: ny as i32, dx: nx as i32 }
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    MouseButton::Left => 0,
+                    MouseButton::Middle => 1,
+                    MouseButton::Right => 2,
+                    MouseButton::Back => 3,
+                    MouseButton::Forward => 4,
+                    MouseButton::Other(_) => return,
+                };
                 let scale = self.window.as_ref().map_or(1.0, |w| w.size().scale);
-                Event::Click { x: (self.cursor.0 / scale) as f32, y: (self.cursor.1 / scale) as f32 }
+                Event::Pointer {
+                    button,
+                    down: state == ElementState::Pressed,
+                    x: (self.cursor.0 / scale) as f32,
+                    y: (self.cursor.1 / scale) as f32,
+                }
             }
-            WindowEvent::KeyboardInput {
-                event: KeyEvent { state: ElementState::Pressed, logical_key, repeat: false, .. },
-                ..
-            } => {
-                if self.is_fullscreen_key(&logical_key) {
+            WindowEvent::Focused(false) => Event::FocusLost,
+            WindowEvent::KeyboardInput { event: KeyEvent { state, logical_key, physical_key, repeat, .. }, .. } => {
+                let down = state == ElementState::Pressed;
+                // ウィンドウの操作 (全画面) と開発モードの読み直しはプレイヤーが扱い、ゲームには渡さない。
+                if down && !repeat && self.is_fullscreen_key(&logical_key) {
                     self.toggle_fullscreen();
                     return;
                 }
-                match logical_key {
-                    Key::Named(NamedKey::Enter | NamedKey::Space) => Event::Advance,
-                    Key::Named(NamedKey::F5) => Event::Reload,
-                    Key::Named(NamedKey::ArrowUp | NamedKey::PageUp) => Event::Input(INPUT_BACK),
-                    Key::Named(NamedKey::ArrowDown | NamedKey::PageDown) => Event::Input(INPUT_FORWARD),
-                    Key::Named(NamedKey::Escape) => Event::Input(INPUT_MENU),
-                    Key::Character(s) => match s.chars().next() {
-                        Some(c) => Event::Input(INPUT_KEY + c.to_lowercase().next().unwrap_or(c) as i32),
-                        None => return,
-                    },
-                    _ => return,
+                if down && !repeat && logical_key == Key::Named(NamedKey::F5) {
+                    Event::Reload
+                } else {
+                    // 配列によらない物理的なキー。名前は W3C の `KeyboardEvent.code` と同じ。
+                    let winit::keyboard::PhysicalKey::Code(code) = physical_key else { return };
+                    Event::Key { code: format!("{code:?}"), down, repeat }
                 }
             }
             _ => return,

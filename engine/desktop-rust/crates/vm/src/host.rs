@@ -20,6 +20,7 @@ use wasmtime::{AnyRef, Caller, Func, Linker, OwnedRooted, Result, Rooted};
 
 use crate::fs::GameFiles;
 use crate::{VmEvent, VmStats, reply_channel};
+use biwa_player_core::input::{CallValue, InputEvent};
 
 /// std が書くエンジン API の import 名前空間。
 const ENGINE: &str = "biwa:engine";
@@ -95,7 +96,21 @@ impl HostState {
     }
 
     /// 止まる syscall。エンジンの返事が来るまでこのスレッドを止める。
-    fn call(&mut self, syscall: Syscall) -> Result<i32> {
+    fn call_int(&mut self, syscall: Syscall) -> Result<i32> {
+        match self.call(syscall)? {
+            CallValue::Int(v) => Ok(v),
+            other => Err(wasmtime::format_err!("the engine returned {other:?} where an integer was expected")),
+        }
+    }
+
+    fn call_event(&mut self, syscall: Syscall) -> Result<InputEvent> {
+        match self.call(syscall)? {
+            CallValue::Event(e) => Ok(e),
+            other => Err(wasmtime::format_err!("the engine returned {other:?} where an input event was expected")),
+        }
+    }
+
+    fn call(&mut self, syscall: Syscall) -> Result<CallValue> {
         // 先に積んだものを追い越さないよう、必ず流してから止まる。
         self.flush();
         let name = syscall.name();
@@ -491,12 +506,23 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
     linker.func_wrap(ENGINE, "sys_content_clear", |mut caller: Caller<'_, HostState>, ui: i32| {
         traced(&mut caller, |c| c.data_mut().cast(Syscall::ContentClear { ui: ui as u32 }));
     })?;
-    linker.func_wrap(ENGINE, "sys_timeline_wait_click", |mut caller: Caller<'_, HostState>| -> Result<()> {
-        traced(&mut caller, |c| c.data_mut().call(Syscall::Wait).map(|_| ()))
+    linker.func_wrap(ENGINE, "sys_content_reveal_all", |mut caller: Caller<'_, HostState>, ui: i32| -> Result<i32> {
+        traced(&mut caller, |c| c.data_mut().call_int(Syscall::RevealAll { ui: ui as u32 }))
     })?;
-    linker.func_wrap(ENGINE, "sys_timeline_wait_input", |mut caller: Caller<'_, HostState>| -> Result<i32> {
-        traced(&mut caller, |c| c.data_mut().call(Syscall::WaitInput))
+    linker.func_wrap(ENGINE, "sys_content_is_revealing", |mut caller: Caller<'_, HostState>, ui: i32| -> Result<i32> {
+        traced(&mut caller, |c| c.data_mut().call_int(Syscall::IsRevealing { ui: ui as u32 }))
     })?;
+    // 入力イベントを (kind, a, b, x, y) の 5 つで返す (`biwa_player_core::input`)。
+    linker.func_wrap(
+        ENGINE,
+        "sys_timeline_wait_input",
+        |mut caller: Caller<'_, HostState>, timeout: i32, mask: i32| -> Result<(i32, i32, i32, f32, f32)> {
+            traced(&mut caller, |c| {
+                let e = c.data_mut().call_event(Syscall::WaitInput { timeout, mask })?;
+                Ok((e.kind, e.a, e.b, e.x, e.y))
+            })
+        },
+    )?;
     linker.func_wrap(ENGINE, "sys_timeline_set_skip", |mut caller: Caller<'_, HostState>, on: i32| {
         traced(&mut caller, |c| c.data_mut().cast(Syscall::SetSkip { on: on != 0 }));
     })?;
@@ -572,11 +598,11 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
     linker.func_wrap(ENGINE, "sys_timeline_fire", |mut caller: Caller<'_, HostState>, sync: i32| {
         traced(&mut caller, |c| c.data_mut().cast(Syscall::StartTransitions { sync }));
     })?;
-    linker.func_wrap(ENGINE, "sys_timeline_await_synced", |mut caller: Caller<'_, HostState>| -> Result<()> {
-        traced(&mut caller, |c| c.data_mut().call(Syscall::AwaitTransitions).map(|_| ()))
+    linker.func_wrap(ENGINE, "sys_timeline_complete_synced", |mut caller: Caller<'_, HostState>| -> Result<i32> {
+        traced(&mut caller, |c| c.data_mut().call_int(Syscall::CompleteSynced))
     })?;
-    linker.func_wrap(ENGINE, "sys_timeline_sleep", |mut caller: Caller<'_, HostState>, ms: i32| -> Result<()> {
-        traced(&mut caller, |c| c.data_mut().call(Syscall::Sleep { ms }).map(|_| ()))
+    linker.func_wrap(ENGINE, "sys_timeline_has_synced", |mut caller: Caller<'_, HostState>| -> Result<i32> {
+        traced(&mut caller, |c| c.data_mut().call_int(Syscall::HasSynced))
     })?;
     Ok(())
 }

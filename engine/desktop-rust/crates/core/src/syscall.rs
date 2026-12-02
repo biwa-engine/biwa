@@ -34,10 +34,17 @@ pub enum Syscall {
     ContentFlush { ui: UiId },
     /// 枠を空にする。
     ContentClear { ui: UiId },
-    /// クリックが来るまで止まる。
-    Wait,
-    /// 入力 (進む・戻る・キーなど) が来るまで止まり、その種類 ([`crate::input`]) を返す。
-    WaitInput,
+    /// 入力イベント ([`crate::input`]) が来るまで止まり、それを返す。`mask` (`1 << kind` の和) に入るものだけを返す
+    /// (入らないものは溜めたまま)。`timeout` [ms] が過ぎたら Timeout。負なら時間切れ無し、0 ならすぐ返る。
+    WaitInput { timeout: i32, mask: i32 },
+    /// MessageArea の文字送りを完了させる。進行中だったかを返す。
+    RevealAll { ui: UiId },
+    /// MessageArea が文字送りの途中か。
+    IsRevealing { ui: UiId },
+    /// sync 印の演出 (canvas と音) を終端にする。進行中だったかを返す。
+    CompleteSynced,
+    /// sync 印の演出が進行中か。
+    HasSynced,
     /// 早送りモードを切り替える (`docs/save-data.md`)。早送りの間は待たず、時間で動くものは終端まで進め、音は鳴らさない。
     SetSkip { on: bool },
 
@@ -67,10 +74,6 @@ pub enum Syscall {
         duration: i32,
     },
     StartTransitions { sync: i32 },
-    /// sync 印の演出が終わるまで止まる。
-    AwaitTransitions,
-    /// エンジン時計の上で指定時間止まる。
-    Sleep { ms: i32 },
 
     /// UI Element を作る。`id` は vm が採番済み。
     UiCreate { id: UiId, kind: i32 },
@@ -141,9 +144,12 @@ pub enum Syscall {
 }
 
 impl Syscall {
-    /// 結果を待つ (ゲームを止める) syscall か。
+    /// 結果を待つ (ゲームを止めて返事を受け取る) syscall か。
     pub fn blocks(&self) -> bool {
-        matches!(self, Self::Wait | Self::AwaitTransitions | Self::Sleep { .. })
+        matches!(
+            self,
+            Self::WaitInput { .. } | Self::RevealAll { .. } | Self::IsRevealing { .. } | Self::CompleteSynced | Self::HasSynced
+        )
     }
 
     /// 発行した直後にまとめを送り出すべきか。
@@ -161,16 +167,17 @@ impl Syscall {
             Self::ContentPushText { .. } => "sys_content_push_text",
             Self::ContentFlush { .. } => "sys_content_flush",
             Self::ContentClear { .. } => "sys_content_clear",
-            Self::Wait => "sys_timeline_wait_click",
-            Self::WaitInput => "sys_timeline_wait_input",
+            Self::WaitInput { .. } => "sys_timeline_wait_input",
+            Self::RevealAll { .. } => "sys_content_reveal_all",
+            Self::IsRevealing { .. } => "sys_content_is_revealing",
+            Self::CompleteSynced => "sys_timeline_complete_synced",
+            Self::HasSynced => "sys_timeline_has_synced",
             Self::SetSkip { .. } => "sys_timeline_set_skip",
             Self::CreateObject { .. } => "sys_canvas_object_create",
             Self::DeleteObject { .. } => "sys_canvas_object_delete",
             Self::ClearCanvas { .. } => "sys_canvas_clear",
             Self::AddTransition { .. } => "sys_canvas_object_add_transition",
             Self::StartTransitions { .. } => "sys_timeline_fire",
-            Self::AwaitTransitions => "sys_timeline_await_synced",
-            Self::Sleep { .. } => "sys_timeline_sleep",
             Self::UiCreate { .. } => "sys_ui_create",
             Self::UiSetProperty { .. } => "sys_ui_set_property",
             Self::UiSetPropertyWithString { .. } => "sys_ui_set_property_with_string",
@@ -217,16 +224,3 @@ pub struct SceneStart {
     pub root_scene: u32,
 }
 
-/// `sys_timeline_wait_input` が返す入力の種類 (std の `game::runtime::timeline` と同じ)。
-pub mod input {
-    /// 進む (クリック・Enter・Space)。
-    pub const ADVANCE: i32 = 1;
-    /// 戻る (ホイールを上・↑・PageUp)。
-    pub const BACK: i32 = 2;
-    /// 先へ (ホイールを下・↓・PageDown)。
-    pub const FORWARD: i32 = 3;
-    /// メニュー (右クリック・Escape)。
-    pub const MENU: i32 = 4;
-    /// 文字のキー。`KEY + Unicode のコードポイント` (小文字にしたもの)。
-    pub const KEY: i32 = 0x10000;
-}

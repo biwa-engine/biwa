@@ -5,20 +5,17 @@
  */
 
 import { setSkip } from "../../api/skip";
+import { completeSynced, hasSynced, isRevealing, revealAll, waitInput } from "../../api/input";
 import {
   clearContent,
   flushContent,
   pushContentText,
-  waitForClick,
-  waitForInput,
 } from "../../api/message";
 import {
   addTransition,
-  awaitTransitions,
   createObject,
   deleteObject,
   clearCanvas,
-  sleep,
   startTransitions,
 } from "../../api/object";
 import {
@@ -108,8 +105,11 @@ function createHandlers(): Record<string, SyscallHandler> {
 
     sys_content_clear: (uiId: number) => clearContent(uiId),
 
-    sys_timeline_wait_click: () => waitForClick(),
-    sys_timeline_wait_input: () => waitForInput(),
+    sys_timeline_wait_input: (timeoutMs: number, mask: number) => waitInput(timeoutMs, mask),
+    sys_timeline_complete_synced: () => completeSynced(),
+    sys_timeline_has_synced: () => hasSynced(),
+    sys_content_reveal_all: (uiId: number) => revealAll(uiId),
+    sys_content_is_revealing: (uiId: number) => isRevealing(uiId),
     sys_timeline_set_skip: (on: number) => setSkip(on !== 0),
 
     sys_canvas_object_create: (
@@ -140,9 +140,7 @@ function createHandlers(): Record<string, SyscallHandler> {
 
     sys_timeline_fire: (sync: number) => startTransitions(sync),
 
-    sys_timeline_await_synced: () => awaitTransitions(),
 
-    sys_timeline_sleep: (ms: number) => sleep(ms),
 
     // ファイル (`api/fs.ts`)。Worker が wasm の memory との受け渡しをする (`worker.ts` の `fsSyscall`)。
     // 読みは全体の長さだけを返し、中身は `__biwa_fs_take` で分けて渡す。
