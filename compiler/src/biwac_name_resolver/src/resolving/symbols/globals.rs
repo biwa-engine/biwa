@@ -347,6 +347,13 @@ impl<C: ResolveCtx> NameResolve<C> for biwac_ast::NovelScene {
             stmt.resolve(&mut ctx).handle(&mut errors);
         }
 
+        // `scene a = b --> c;` の右辺 (scene のパス)。
+        if let Some(parts) = &self.chain {
+            for part in parts {
+                part.resolve(&mut ctx).handle(&mut errors);
+            }
+        }
+
         if errors.is_empty() {
             Ok(())
         } else {

@@ -868,3 +868,31 @@ mod match_in_statement_blocks {
         assert!(parses("fn f(x: Option[Int]) { while TRUE { match x { Some(v) => g(v), None => g(0), } } }"));
     }
 }
+
+/// `scene a = b --> c;` (連結で定義した scene)。
+mod scene_chain_definition {
+    use biwac_ast::Globals;
+    use biwac_base::{IdentInterner, ModId, ModPath};
+
+    #[test]
+    fn parses_paths_joined_by_scene_arrows() {
+        let mod_id = ModId::new_in_self(0);
+        let mut interner = IdentInterner::new();
+        let src = "scene story = prologue --> chapters::one --> ending;";
+        let tokens = biwac_lexer::lex(&mut interner, mod_id, src).unwrap();
+        let ast = crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner).try_parse().unwrap();
+        let Globals::NovelScene(scene) = &ast.globals[0] else { panic!("not a scene") };
+        assert_eq!(scene.chain.as_ref().map(Vec::len), Some(3));
+        assert!(scene.stmts.is_empty());
+    }
+
+    #[test]
+    fn rejects_other_expressions() {
+        let mod_id = ModId::new_in_self(0);
+        let mut interner = IdentInterner::new();
+        for src in ["scene s = a --> f(1);", "scene s = a --> b", "scene s = ;"] {
+            let tokens = biwac_lexer::lex(&mut interner, mod_id, src).unwrap();
+            assert!(crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner).try_parse().is_err(), "{src}");
+        }
+    }
+}

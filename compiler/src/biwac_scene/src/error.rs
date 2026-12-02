@@ -8,6 +8,10 @@ pub enum SceneError {
         reason: SignatureProblem,
         span: Span,
     },
+    /// 連結で定義した scene (`scene a = b --> c;`) が、自分自身を (間接にでも) 含む。
+    ChainCycle { name: String, span: Span },
+    /// 連結で定義した scene の右辺に、scene でないものがある。
+    ChainPartNotAScene { name: String, span: Span },
 }
 
 #[derive(Debug)]
@@ -29,6 +33,7 @@ impl SceneError {
     pub fn span(&self) -> Option<&Span> {
         match self {
             Self::InvalidSignature { span, .. } => Some(span),
+            Self::ChainCycle { span, .. } | Self::ChainPartNotAScene { span, .. } => Some(span),
         }
     }
 
@@ -46,6 +51,12 @@ impl SceneError {
                     SignatureProblem::HasReceiver => "it takes a receiver".to_string(),
                 };
                 format!("`{name}` must take exactly (`Game`) and return a `Game`, but {detail}")
+            }
+            Self::ChainCycle { name, .. } => {
+                format!("the scene chain `{name}` contains itself (`scene {name} = ..` refers back to `{name}`)")
+            }
+            Self::ChainPartNotAScene { name, .. } => {
+                format!("the scene chain `{name}` refers to something that is not a scene; only scenes can be chained with `-->`")
             }
         }
     }

@@ -624,7 +624,7 @@ fn load_analyze_and_codegen_single_package(
 
     // scene の名前の値と `-->` を、lang item の呼び出し (`scene_new` / `scene_chain`) に置き換える。
     // 型推論より前に行う (scene の値の型は `Scene[S]` になる)。
-    let scene_versions = biwac_scene::lower_scene_values(
+    let (scene_versions, chain_errors) = biwac_scene::lower_scene_values(
         &mut hir,
         &lang_items,
         &srcs,
@@ -632,6 +632,10 @@ fn load_analyze_and_codegen_single_package(
         interner,
         ext_scenes,
     );
+    if !chain_errors.is_empty() {
+        print_errors(&chain_errors, interner, &srcs, metadata);
+        return Err(());
+    }
     write_scene_versions(&build_dir_path, options.target, &scene_versions)?;
 
     let hir =
@@ -1077,7 +1081,7 @@ mod tests {
         let deps: &[&str] = match pkg {
             "test1" => &["std", "color", "greeter"],
             "greeter" => &["std", "color"],
-            "scene_main" => &["std"],
+            "scene_main" | "scene_chain_def" | "scene_chain_cycle" => &["std"],
             "main_returning_window" => &["std"],
             "missing_main" => &["std"],
             "uninferable" => &["std"],
@@ -1607,6 +1611,32 @@ mod tests {
     /// エントリポイントは `fn main()` だけで、scene は `Window` の `main_scene` として渡す。
     /// `main` という名前の scene は「`main` が関数でない」として拒否する。
     /// フィクスチャの本体は型としては正しく、失敗の理由は契約違反だけである。
+    /// 連結で定義した scene (`scene a = b --> c;`) を値として使える。
+    #[test]
+    fn scene_chain_definitions_expand_where_used() {
+        ensure_fixture_deps("scene_chain_def");
+        let result = with_build_lock(|_| {
+            compile(
+                Path::new("../../assets/tests/scene_chain_def").to_path_buf(),
+                BuildOptions { force_rebuild: true, emit_mir: true, target: biwac_base::Target::Wasm },
+            )
+        });
+        assert!(result.is_ok(), "a chained scene definition must be usable as a scene value");
+    }
+
+    /// 連結で定義した scene の循環はエラー。
+    #[test]
+    fn scene_chain_cycles_are_rejected() {
+        ensure_fixture_deps("scene_chain_cycle");
+        let result = with_build_lock(|_| {
+            compile(
+                Path::new("../../assets/tests/scene_chain_cycle").to_path_buf(),
+                BuildOptions { force_rebuild: true, emit_mir: true, target: biwac_base::Target::Wasm },
+            )
+        });
+        assert!(result.is_err(), "a cyclic scene chain must be rejected");
+    }
+
     #[test]
     fn rejects_scene_main() {
         ensure_fixture_deps("scene_main");

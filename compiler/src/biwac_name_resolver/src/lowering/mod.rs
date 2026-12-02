@@ -65,7 +65,8 @@ pub(crate) fn lower(
     globals::check_trait_impls(&tys, &traits, ext_pkgs, interner, &mut errors);
 
     // Pass 3: lower all values (fns, impls, novel scenes, native code).
-    let vals = lower_module_vals(&pkg.root_module, lang_items, &parents, &mut errors)
+    let mut chains = Vec::new();
+    let vals = lower_module_vals(&pkg.root_module, lang_items, &parents, &mut chains, &mut errors)
         .into_iter()
         .map(|(def_id, val)| (def_id, val))
         .collect();
@@ -89,6 +90,7 @@ pub(crate) fn lower(
         parents.mod_visibilities(pkg),
         parents.to_map(),
     );
+    hir.scene_chains = chains.into_iter().collect();
 
     // Pass 5: 型 alias を右辺で置き換える。
     //
@@ -157,6 +159,7 @@ fn lower_module_vals(
     module: &LoadedModule,
     lang_items: &biwac_lang_item::LangItemTable,
     parents: &ModuleParents,
+    chains: &mut Vec<(ValDefId, biwac_hir::SceneChainDef)>,
     errors: &mut Vec<ResolveError>,
 ) -> Vec<(ValDefId, ValDefKind)> {
     let mut vals = Vec::new();
@@ -174,6 +177,11 @@ fn lower_module_vals(
                     errors,
                 ));
             }
+            biwac_ast::Globals::NovelScene(scene_def) if scene_def.chain.is_some() => {
+                if let Some(chain) = novel::lower_scene_chain(scene_def, errors) {
+                    chains.push(chain);
+                }
+            }
             biwac_ast::Globals::NovelScene(scene_def) => {
                 vals.push(novel::lower_novel_scene(
                     scene_def, lang_items, parents, errors,
@@ -190,7 +198,7 @@ fn lower_module_vals(
         }
     }
     for (_, child) in module.children_ordered() {
-        vals.extend(lower_module_vals(child, lang_items, parents, errors));
+        vals.extend(lower_module_vals(child, lang_items, parents, chains, errors));
     }
 
     vals

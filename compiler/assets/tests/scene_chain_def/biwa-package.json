@@ -1,0 +1,14 @@
+{
+  "name": "scene_chain_def",
+  "version": "0.1.0",
+  "description": "scene_chain_def fixture",
+  "dependencies": [
+    {
+      "name": "std",
+      "version": {
+        "min": "0.1.0",
+        "max": "0.2.0"
+      }
+    }
+  ]
+}

@@ -430,4 +430,7 @@ pub struct NovelScene {
     pub stmts: Vec<NovelStmt>,
     pub span: Span,
     pub attrs: Attrs,
+    /// `scene a = b --> c;` (連結で定義した scene) なら、右辺の scene のパスの列 (`Exprs::Primary(Variable::Path)`)。
+    /// このとき `args`・`stmts` は空で、`rtype` は Void。本体を持たず、使う位置で連結に展開される (`biwac_scene`)。
+    pub chain: Option<Vec<Exprs>>,
 }

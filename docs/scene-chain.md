@@ -28,6 +28,20 @@ scene chapter1(g: MyGame) -> MyGame {{
 - **scene を関数として直接呼ぶことはできない** (`s(g)` は「`Scene[S]` は関数ではない」という型エラー)。
   scene を実行できるのは `-->` と Window の `main_scene` だけである。
 - 依存パッケージの scene も値にできる。
+- `#-->` で終わる scene は `#endscene` を書かなくてよい (書けない)。戻り値はコンパイラが補う (到達しない)。
+
+### 連結で scene を定義する
+
+```biwa
+scene chapter1 = ch1_intro --> ch1_main --> ch1_end;
+scene story = prologue --> chapter1 --> ending;
+```
+
+- 右辺には scene のパス (と、連結で定義した別の scene) を `-->` でつないだものだけを書ける。
+- 普通の scene の名前と同じく、`-->` の両辺・`#-->`・`Window::new` に書ける。使う位置で葉の連結に展開される。
+- 連結で定義した scene 自体には id と版が無い (`scenes.json` に載らない)。セーブ・ロード・既読は葉の scene で記録するので影響しない。
+- 循環 (`scene a = b --> a;`) と、scene でないものを右辺に書くのはエラー。
+- 今は `.biwameta` に載せないので、依存パッケージから使うことはできない。
 
 ## 出力は scene をまたがない
 
@@ -47,6 +61,9 @@ scene をまたいで背景や BGM を続けたいときは、次の scene の�
 
 - 字句: `-->` は 3 文字の記号 (`->` より先に見る)。コードの字句解析と、scene の本文の字句解析の両方にある。
 - 構文: `BinOperator::SceneChain` と、novel の文 `NovelStmt::SceneGoto`。
+- 連結の定義は `NovelScene` の AST の `chain` に右辺の式を持つ。名前の登録・可視性・import は普通の scene と同じ経路を通り、
+  lowering は本体の代わりに右辺の変数の式を `hir.scene_chains` に置く (`vals` には入らない)。
+  `biwac_scene` が使う位置で `scene_chain(scene_new(..), ..)` に展開し、循環と scene でない右辺を検査する。
 - 名前解決の lowering: `#--> x` は lang item `scene_goto(game, x)` の文になる。`#-->` の後ろに文があればエラー。
 - `biwac_scene::lower_scene_values` (名前解決の後・型推論の前):
   - scene の名前を値として使う位置 → `scene_new(id, version, <scene の本体の関数>)`
