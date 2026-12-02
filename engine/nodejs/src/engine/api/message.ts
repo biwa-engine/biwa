@@ -1,5 +1,5 @@
 import { engine } from "./context";
-import { revealStarted } from "./input";
+import { revealStarted } from "./event";
 import { isSkipping } from "./skip";
 
 /**

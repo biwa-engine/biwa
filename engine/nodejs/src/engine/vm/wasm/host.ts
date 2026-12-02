@@ -5,7 +5,7 @@
  */
 
 import { setSkip } from "../../api/skip";
-import { completeSynced, hasSynced, isRevealing, revealAll, waitInput } from "../../api/input";
+import { completeSynced, hasSynced, isRevealing, revealAll, waitEvent } from "../../api/event";
 import {
   clearContent,
   flushContent,
@@ -105,7 +105,7 @@ function createHandlers(): Record<string, SyscallHandler> {
 
     sys_content_clear: (uiId: number) => clearContent(uiId),
 
-    sys_timeline_wait_input: (timeoutMs: number, mask: number) => waitInput(timeoutMs, mask),
+    sys_timeline_wait_event: (timeoutMs: number, mask: number) => waitEvent(timeoutMs, mask),
     sys_timeline_complete_synced: () => completeSynced(),
     sys_timeline_has_synced: () => hasSynced(),
     sys_content_reveal_all: (uiId: number) => revealAll(uiId),

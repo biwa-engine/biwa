@@ -20,7 +20,7 @@ pub mod draw;
 pub mod engine;
 pub mod geometry;
 pub mod image;
-pub mod input;
+pub mod event;
 pub mod sound;
 pub mod layout;
 pub mod syscall;

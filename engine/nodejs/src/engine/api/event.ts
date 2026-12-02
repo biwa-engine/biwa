@@ -2,13 +2,13 @@ import { engine } from "./context";
 import { fastForward, isSkipping } from "./skip";
 
 /**
- * 入力イベント (`docs/input-events.md`)。
+ * イベント (`docs/events.md`)。入力 (キー・ホイール・クリック) とエンジンの知らせ (文字送り・演出の終わり)。
  *
- * ランタイムは入力に意味を付けない。キー・ホイール・クリックをそのまま `sys_timeline_wait_input` で返し、
- * 何をするか (進む・セーブ・文字送りを畳む…) は std が決める。ネイティブの `crates/core/src/input.rs` と同じ取り決め。
+ * ランタイムは入力に意味を付けない。キー・ホイール・クリックをそのまま `sys_timeline_wait_event` で返し、
+ * 何をするか (進む・セーブ・文字送りを畳む…) は std が決める。ネイティブの `crates/core/src/event.rs` と同じ取り決め。
  *
  * - 返す値は `[kind, a, b, x, y]` (wasm の multi-value)。
- * - scene の間 (ScenePage を見せた後) に来たイベントは溜め (上限 64)、`wait_input` が `mask` に入るものを古い順に返す。
+ * - scene の間 (ScenePage を見せた後) に来たイベントは溜め (上限 64)、`wait_event` が `mask` に入るものを古い順に返す。
  */
 export const Kind = {
   Timeout: 0,
@@ -23,15 +23,15 @@ export const Kind = {
 export const Notify = { RevealFinished: 1, SyncFinished: 2 } as const;
 export const Target = { None: 0, Ui: 1, CanvasObject: 2 } as const;
 
-type InputEvent = [number, number, number, number, number];
+type WaitedEvent = [number, number, number, number, number];
 
-const TIMEOUT: InputEvent = [Kind.Timeout, 0, 0, 0, 0];
+const TIMEOUT: WaitedEvent = [Kind.Timeout, 0, 0, 0, 0];
 const QUEUE_LIMIT = 64;
 /** ピクセルで来るホイール (トラックパッド) の 1 ノッチ。 */
 const PIXELS_PER_NOTCH = 100;
 
-const queue: InputEvent[] = [];
-let waiter: { mask: number; resolve: (e: InputEvent) => void } | null = null;
+const queue: WaitedEvent[] = [];
+let waiter: { mask: number; resolve: (e: WaitedEvent) => void } | null = null;
 const heldKeys = new Set<number>();
 const heldButtons = new Set<number>();
 let wheelX = 0;
@@ -39,16 +39,16 @@ let wheelY = 0;
 const revealing = new Set<number>();
 let hadSync = false;
 
-function matches(event: InputEvent, mask: number): boolean {
+function matches(event: WaitedEvent, mask: number): boolean {
   return (mask & (1 << event[0])) !== 0;
 }
 
-function take(mask: number): InputEvent | null {
+function take(mask: number): WaitedEvent | null {
   const index = queue.findIndex((e) => matches(e, mask));
   return index < 0 ? null : queue.splice(index, 1)[0];
 }
 
-function push(event: InputEvent): void {
+function push(event: WaitedEvent): void {
   if (!engine().ui.isInScene()) return;
   if (queue.length >= QUEUE_LIMIT) queue.shift();
   queue.push(event);
@@ -62,8 +62,8 @@ function push(event: InputEvent): void {
   }
 }
 
-/** syscall `sys_timeline_wait_input` の実装。 */
-export function waitInput(timeoutMs: number, mask: number): Promise<InputEvent> | InputEvent {
+/** syscall `sys_timeline_wait_event` の実装。 */
+export function waitEvent(timeoutMs: number, mask: number): Promise<WaitedEvent> | WaitedEvent {
   if (isSkipping()) {
     fastForward();
     checkFinished();
@@ -72,7 +72,7 @@ export function waitInput(timeoutMs: number, mask: number): Promise<InputEvent> 
   const found = take(mask);
   if (found !== null) return found;
   if (timeoutMs === 0) return TIMEOUT;
-  return new Promise<InputEvent>((resolve) => {
+  return new Promise<WaitedEvent>((resolve) => {
     waiter = { mask, resolve };
     if (timeoutMs > 0) {
       // エンジン時計の上で時間切れにする (ポーズ中は進まない)。
@@ -212,7 +212,7 @@ export function installInputListeners(host: HTMLElement): void {
 
 /**
  * W3C `KeyboardEvent.code` から USB HID の Keyboard/Keypad Usage ID。表に無いキーは `null`。
- * ネイティブの `crates/core/src/input.rs` の `hid_of_code` と同じ。
+ * ネイティブの `crates/core/src/event.rs` の `hid_of_code` と同じ。
  */
 export function hidOfCode(code: string): number | null {
   let m = /^Key([A-Z])$/.exec(code);

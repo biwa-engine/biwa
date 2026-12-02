@@ -14,7 +14,7 @@
 ## プレイヤーの操作 (`>>` で待っている間)
 
 クイックセーブ / ロード (`saves/quick.sav`)・スロットの画面 (1〜9)・バックログ (そのページから再開できる)・既読を飛ばす・オート。
-どの入力で何をするかは `KeyBindings` で変えられる (既定の一覧は `input-events.md`)。画面はすべて std がメッセージ欄に出している。
+どの入力で何をするかは `KeyBindings` で変えられる (既定の一覧は `events.md`)。画面はすべて std がメッセージ欄に出している。
 
 ## 仕組み
 
@@ -34,10 +34,10 @@
 
 ## ランタイム (ABI 6)
 
-- 入力は `sys_timeline_wait_input` が意味を付けずに返す (`input-events.md`)。
+- 入力は `sys_timeline_wait_event` が意味を付けずに返す (`events.md`)。
 - `sys_timeline_set_skip(on)`: 早送りモード。待たずに返り (入力待ちは「進む」)、エンジン時計を大きく進めて時間で動くものを終端にし、
   音は鳴らさない (論理状態だけ進める)。終えるときに、鳴り続けている無限の音を頭から鳴らす。両エンジンで同じ規則。
-- ネイティブのヘッドレス (`--headless`) は `--inputs key:Enter,key:KeyS,..` で入力を与えられる (テスト用。`input-events.md`)。
+- ネイティブのヘッドレス (`--headless`) は `--inputs key:Enter,key:KeyS,..` で入力を与えられる (テスト用。`events.md`)。
 
 ## 制限 (今は扱わない)
 

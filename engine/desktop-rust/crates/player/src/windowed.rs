@@ -444,7 +444,7 @@ impl App for Player {
             }
             Event::Key { code, down, repeat } => {
                 // HID に番号の無いキーはゲームに渡さない。
-                if let Some(key) = biwa_player_core::input::hid_of_code(&code) {
+                if let Some(key) = biwa_player_core::event::hid_of_code(&code) {
                     self.engine.key(key, down, repeat);
                     self.after_input();
                 }

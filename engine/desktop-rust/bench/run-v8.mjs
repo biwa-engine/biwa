@@ -52,7 +52,7 @@ const engine = {
   sys_content_clear: () => {},
   // 入力待ちは、プレイヤーの操作を待つなら Enter を押したことにし、それ以外 (sleep など) はすぐ時間切れにする。
   // (kind, a, b, x, y) の 5 つを返す。Enter は押して離すので、次の待ちには KeyUp を返す。
-  sys_timeline_wait_input: (_timeout, mask) => {
+  sys_timeline_wait_event: (_timeout, mask) => {
     if (mask & (1 << 2) && pendingKeyUp) { pendingKeyUp = false; return [2, 0x28, 0, 0, 0]; }
     if (mask & (1 << 1)) { pendingKeyUp = true; return [1, 0x28, 0, 0, 0]; }
     return [0, 0, 0, 0, 0];

@@ -34,9 +34,9 @@ pub enum Syscall {
     ContentFlush { ui: UiId },
     /// 枠を空にする。
     ContentClear { ui: UiId },
-    /// 入力イベント ([`crate::input`]) が来るまで止まり、それを返す。`mask` (`1 << kind` の和) に入るものだけを返す
+    /// イベント ([`crate::event`]) が来るまで止まり、それを返す。`mask` (`1 << kind` の和) に入るものだけを返す
     /// (入らないものは溜めたまま)。`timeout` [ms] が過ぎたら Timeout。負なら時間切れ無し、0 ならすぐ返る。
-    WaitInput { timeout: i32, mask: i32 },
+    WaitEvent { timeout: i32, mask: i32 },
     /// MessageArea の文字送りを完了させる。進行中だったかを返す。
     RevealAll { ui: UiId },
     /// MessageArea が文字送りの途中か。
@@ -148,7 +148,7 @@ impl Syscall {
     pub fn blocks(&self) -> bool {
         matches!(
             self,
-            Self::WaitInput { .. } | Self::RevealAll { .. } | Self::IsRevealing { .. } | Self::CompleteSynced | Self::HasSynced
+            Self::WaitEvent { .. } | Self::RevealAll { .. } | Self::IsRevealing { .. } | Self::CompleteSynced | Self::HasSynced
         )
     }
 
@@ -167,7 +167,7 @@ impl Syscall {
             Self::ContentPushText { .. } => "sys_content_push_text",
             Self::ContentFlush { .. } => "sys_content_flush",
             Self::ContentClear { .. } => "sys_content_clear",
-            Self::WaitInput { .. } => "sys_timeline_wait_input",
+            Self::WaitEvent { .. } => "sys_timeline_wait_event",
             Self::RevealAll { .. } => "sys_content_reveal_all",
             Self::IsRevealing { .. } => "sys_content_is_revealing",
             Self::CompleteSynced => "sys_timeline_complete_synced",

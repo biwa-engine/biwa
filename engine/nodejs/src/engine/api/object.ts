@@ -1,5 +1,5 @@
 import { engine } from "./context";
-import { markSyncStarted } from "./input";
+import { markSyncStarted } from "./event";
 import { fastForward, isSkipping } from "./skip";
 import { isIntegerParam } from "./transition";
 

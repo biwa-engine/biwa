@@ -15,7 +15,7 @@ use crate::content::{Fragment, MessageContent, SizeUnit};
 use crate::draw::{DrawItem, DrawList};
 use crate::geometry::{Color, Rect, Viewport};
 use crate::image::{ImageHandle, ImageRequest, normalize_asset_path};
-use crate::input::{self, CallValue, InputEvent};
+use crate::event::{self, CallValue, Event};
 use crate::layout::{LayoutBox, LayoutTree, Layouter};
 use crate::sound::{AudioCommand, Mixer, SoundHandle, SoundRequest};
 use crate::syscall::{SceneStart, Syscall, UiId};
@@ -45,8 +45,8 @@ pub enum Click {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum PendingCall {
-    /// 入力待ち。`remaining` [ms] が尽きたら Timeout (None なら時間切れ無し)。
-    WaitInput { remaining: Option<f64>, mask: i32 },
+    /// イベント待ち。`remaining` [ms] が尽きたら Timeout (None なら時間切れ無し)。
+    WaitEvent { remaining: Option<f64>, mask: i32 },
 }
 
 /// 整形の結果の使い回し。中身と大きさが同じなら整形し直さない。
@@ -79,8 +79,8 @@ pub struct Engine {
     call_finished: bool,
     /// 終わった止まる syscall の返す値。
     call_result: CallValue,
-    /// 溜めている入力イベント (scene の間だけ。上限 [`crate::input::QUEUE_LIMIT`])。
-    queue: VecDeque<InputEvent>,
+    /// 溜めているイベント (scene の間だけ。上限 [`crate::event::QUEUE_LIMIT`])。
+    queue: VecDeque<Event>,
     /// 文字送りの途中の MessageArea (終わったら Notify を出す)。
     revealing: BTreeSet<UiId>,
     /// sync 印の演出が進行中だったか (終わったら Notify を出す)。
@@ -268,7 +268,7 @@ impl Engine {
             Syscall::UiSetValue { id, kind, handle } => self.ui.set_value(id, kind, handle)?,
             Syscall::EnterScenePage { window } => self.scene = Some(self.ui.enter_scene_page(window)?),
 
-            Syscall::WaitInput { .. }
+            Syscall::WaitEvent { .. }
             | Syscall::RevealAll { .. }
             | Syscall::IsRevealing { .. }
             | Syscall::CompleteSynced
@@ -286,11 +286,11 @@ impl Engine {
     pub fn begin_call(&mut self, syscall: &Syscall) -> CallStatus {
         self.call_result = CallValue::Unit;
         match *syscall {
-            Syscall::WaitInput { timeout, mask } => {
+            Syscall::WaitEvent { timeout, mask } => {
                 if self.skip {
                     // 早送りの間は待たない。時間で動くものを終端まで進め、溜まっているもの (Notify など) か Timeout を返す。
                     self.fast_forward();
-                    let event = self.take_event(mask).unwrap_or(InputEvent::TIMEOUT);
+                    let event = self.take_event(mask).unwrap_or(Event::TIMEOUT);
                     self.call_result = CallValue::Event(event);
                     return CallStatus::Done;
                 }
@@ -299,11 +299,11 @@ impl Engine {
                     return CallStatus::Done;
                 }
                 if timeout == 0 {
-                    self.call_result = CallValue::Event(InputEvent::TIMEOUT);
+                    self.call_result = CallValue::Event(Event::TIMEOUT);
                     return CallStatus::Done;
                 }
                 let remaining = (timeout > 0).then(|| f64::from(timeout));
-                self.call = Some(PendingCall::WaitInput { remaining, mask });
+                self.call = Some(PendingCall::WaitEvent { remaining, mask });
                 self.call_finished = false;
                 CallStatus::Pending
             }
@@ -357,24 +357,24 @@ impl Engine {
         self.update(FAST_FORWARD_MS);
     }
 
-    // ---- 入力イベント ----
+    // ---- イベント ----
 
     /// `mask` に入る、いちばん古い溜まっているイベントを取り出す。
-    fn take_event(&mut self, mask: i32) -> Option<InputEvent> {
+    fn take_event(&mut self, mask: i32) -> Option<Event> {
         let index = self.queue.iter().position(|e| e.matches(mask))?;
         self.queue.remove(index)
     }
 
-    /// イベントを溜める。scene の外 (タイトル画面) では溜めない。入力待ちがそれを待っていれば終わらせる。
-    fn push_event(&mut self, event: InputEvent) {
+    /// イベントを溜める。scene の外 (タイトル画面) では溜めない。イベント待ちがそれを待っていれば終わらせる。
+    fn push_event(&mut self, event: Event) {
         if self.scene.is_none() {
             return;
         }
-        if self.queue.len() >= crate::input::QUEUE_LIMIT {
+        if self.queue.len() >= crate::event::QUEUE_LIMIT {
             self.queue.pop_front();
         }
         self.queue.push_back(event);
-        if let Some(PendingCall::WaitInput { mask, .. }) = self.call
+        if let Some(PendingCall::WaitEvent { mask, .. }) = self.call
             && let Some(event) = self.take_event(mask)
         {
             self.call_result = CallValue::Event(event);
@@ -386,27 +386,27 @@ impl Engine {
     pub fn key(&mut self, key: i32, down: bool, repeat: bool) {
         if down {
             self.held_keys.insert(key);
-            self.push_event(InputEvent::new(input::kind::KEY_DOWN, key, i32::from(repeat)));
+            self.push_event(Event::new(event::kind::KEY_DOWN, key, i32::from(repeat)));
         } else {
             self.held_keys.remove(&key);
-            self.push_event(InputEvent::new(input::kind::KEY_UP, key, 0));
+            self.push_event(Event::new(event::kind::KEY_UP, key, 0));
         }
     }
 
     /// ホイール (ノッチ数。下・右が正)。
     pub fn wheel(&mut self, dy: i32, dx: i32) {
         if dy != 0 || dx != 0 {
-            self.push_event(InputEvent::new(input::kind::WHEEL, dy, dx));
+            self.push_event(Event::new(event::kind::WHEEL, dy, dx));
         }
     }
 
     /// ウィンドウがフォーカスを失った。押されたままのキーとボタンを離したことにする。
     pub fn focus_lost(&mut self) {
         for key in std::mem::take(&mut self.held_keys) {
-            self.push_event(InputEvent::new(input::kind::KEY_UP, key, 0));
+            self.push_event(Event::new(event::kind::KEY_UP, key, 0));
         }
         for button in std::mem::take(&mut self.held_buttons) {
-            self.push_event(InputEvent::new(input::kind::CLICK_UP, button | (input::target::NONE << 8), 0));
+            self.push_event(Event::new(event::kind::CLICK_UP, button | (event::target::NONE << 8), 0));
         }
     }
 
@@ -416,7 +416,7 @@ impl Engine {
     /// エンジンは何もしない。scene の外 (タイトル画面) では、左ボタンを押すと Link・SceneStartButton を押す。
     pub fn pointer(&mut self, button: i32, down: bool, x: f32, y: f32) -> Result<Click, UiError> {
         if self.scene.is_none() {
-            return if down && button == input::button::LEFT { self.click_at(x, y) } else { Ok(Click::Handled) };
+            return if down && button == event::button::LEFT { self.click_at(x, y) } else { Ok(Click::Handled) };
         }
         if down {
             self.held_buttons.insert(button);
@@ -430,8 +430,8 @@ impl Engine {
             .find(|(_, r)| x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height)
             .map(|(id, _)| *id);
         let (target, id) = match hit {
-            Some(id) => (input::target::UI, id as i32),
-            None => (input::target::NONE, 0),
+            Some(id) => (event::target::UI, id as i32),
+            None => (event::target::NONE, 0),
         };
         let (cx, cy) = match self.scene_canvas {
             Some(r) if r.width > 0.0 && r.height > 0.0 => (
@@ -440,8 +440,8 @@ impl Engine {
             ),
             _ => (0.0, 0.0),
         };
-        let kind = if down { input::kind::CLICK_DOWN } else { input::kind::CLICK_UP };
-        self.push_event(InputEvent { kind, a: button | (target << 8), b: id, x: cx, y: cy });
+        let kind = if down { event::kind::CLICK_DOWN } else { event::kind::CLICK_UP };
+        self.push_event(Event { kind, a: button | (target << 8), b: id, x: cx, y: cy });
         Ok(Click::Handled)
     }
 
@@ -455,11 +455,11 @@ impl Engine {
             .collect();
         for id in finished {
             self.revealing.remove(&id);
-            self.push_event(InputEvent::new(input::kind::NOTIFY, input::notify::REVEAL_FINISHED, id as i32));
+            self.push_event(Event::new(event::kind::NOTIFY, event::notify::REVEAL_FINISHED, id as i32));
         }
         let has_sync = self.has_sync();
         if self.had_sync && !has_sync {
-            self.push_event(InputEvent::new(input::kind::NOTIFY, input::notify::SYNC_FINISHED, 0));
+            self.push_event(Event::new(event::kind::NOTIFY, event::notify::SYNC_FINISHED, 0));
         }
         self.had_sync = has_sync;
     }
@@ -474,10 +474,10 @@ impl Engine {
         self.canvas.update(self.now);
         self.sound.update(self.now);
         self.notify_finished();
-        if let Some(PendingCall::WaitInput { remaining: Some(remaining), .. }) = &mut self.call {
+        if let Some(PendingCall::WaitEvent { remaining: Some(remaining), .. }) = &mut self.call {
             *remaining -= delta;
             if *remaining <= 0.0 {
-                self.call_result = CallValue::Event(InputEvent::TIMEOUT);
+                self.call_result = CallValue::Event(Event::TIMEOUT);
                 self.finish_call();
             }
         }
@@ -504,7 +504,7 @@ impl Engine {
 
     /// 時間で動くものがあるか (無ければ描き直さずに眠ってよい)。
     pub fn is_animating(&self) -> bool {
-        matches!(self.call, Some(PendingCall::WaitInput { remaining: Some(_), .. }))
+        matches!(self.call, Some(PendingCall::WaitEvent { remaining: Some(_), .. }))
             || self.contents.values().any(MessageContent::is_revealing)
             || self.canvas.is_animating(self.now)
             || self.sound.is_animating(self.now)
@@ -924,7 +924,7 @@ mod tests {
 
     const ALL: i32 = 0x7f;
 
-    fn event(e: &mut Engine) -> InputEvent {
+    fn event(e: &mut Engine) -> Event {
         match e.take_call_result() {
             CallValue::Event(ev) => ev,
             other => panic!("expected an event, got {other:?}"),
@@ -939,46 +939,46 @@ mod tests {
     }
 
     #[test]
-    fn wait_input_returns_queued_events_by_mask_and_times_out() {
+    fn wait_event_returns_queued_events_by_mask_and_times_out() {
         let mut e = engine_with_scene();
         // 溜まっているものはすぐ返る。mask に入らないものは溜めたまま。
         e.key(0x28, true, false);
         e.wheel(1, 0);
-        assert_eq!(e.begin_call(&Syscall::WaitInput { timeout: -1, mask: 1 << input::kind::WHEEL }), CallStatus::Done);
-        assert_eq!(event(&mut e), InputEvent::new(input::kind::WHEEL, 1, 0));
-        assert_eq!(e.begin_call(&Syscall::WaitInput { timeout: -1, mask: ALL }), CallStatus::Done);
-        assert_eq!(event(&mut e), InputEvent::new(input::kind::KEY_DOWN, 0x28, 0));
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: -1, mask: 1 << event::kind::WHEEL }), CallStatus::Done);
+        assert_eq!(event(&mut e), Event::new(event::kind::WHEEL, 1, 0));
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: -1, mask: ALL }), CallStatus::Done);
+        assert_eq!(event(&mut e), Event::new(event::kind::KEY_DOWN, 0x28, 0));
         // 何も無ければ待つ。来たら返る。
-        assert_eq!(e.begin_call(&Syscall::WaitInput { timeout: -1, mask: ALL }), CallStatus::Pending);
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: -1, mask: ALL }), CallStatus::Pending);
         e.key(0x28, false, false);
         assert!(e.take_finished_call());
-        assert_eq!(event(&mut e), InputEvent::new(input::kind::KEY_UP, 0x28, 0));
+        assert_eq!(event(&mut e), Event::new(event::kind::KEY_UP, 0x28, 0));
         // 時間切れ (エンジン時計)。timeout 0 はすぐ返る。
-        assert_eq!(e.begin_call(&Syscall::WaitInput { timeout: 100, mask: ALL }), CallStatus::Pending);
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 100, mask: ALL }), CallStatus::Pending);
         e.update(60.0);
         assert!(!e.take_finished_call());
         e.update(60.0);
         assert!(e.take_finished_call());
-        assert_eq!(event(&mut e), InputEvent::TIMEOUT);
-        assert_eq!(e.begin_call(&Syscall::WaitInput { timeout: 0, mask: ALL }), CallStatus::Done);
-        assert_eq!(event(&mut e), InputEvent::TIMEOUT);
+        assert_eq!(event(&mut e), Event::TIMEOUT);
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 0, mask: ALL }), CallStatus::Done);
+        assert_eq!(event(&mut e), Event::TIMEOUT);
     }
 
     #[test]
     fn focus_loss_releases_held_keys_and_events_are_not_queued_outside_a_scene() {
         let mut e = Engine::new();
         e.key(0x04, true, false);
-        assert_eq!(e.begin_call(&Syscall::WaitInput { timeout: 0, mask: ALL }), CallStatus::Done);
-        assert_eq!(event(&mut e), InputEvent::TIMEOUT, "no scene yet");
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 0, mask: ALL }), CallStatus::Done);
+        assert_eq!(event(&mut e), Event::TIMEOUT, "no scene yet");
 
         let mut e = engine_with_scene();
         e.key(0x04, true, false);
         e.key(0x16, true, true);
         e.focus_lost();
         let mut kinds = Vec::new();
-        while e.begin_call(&Syscall::WaitInput { timeout: 0, mask: ALL }) == CallStatus::Done {
+        while e.begin_call(&Syscall::WaitEvent { timeout: 0, mask: ALL }) == CallStatus::Done {
             let ev = event(&mut e);
-            if ev == InputEvent::TIMEOUT {
+            if ev == Event::TIMEOUT {
                 break;
             }
             kinds.push((ev.kind, ev.a, ev.b));
@@ -986,10 +986,10 @@ mod tests {
         assert_eq!(
             kinds,
             vec![
-                (input::kind::KEY_DOWN, 0x04, 0),
-                (input::kind::KEY_DOWN, 0x16, 1),
-                (input::kind::KEY_UP, 0x04, 0),
-                (input::kind::KEY_UP, 0x16, 0),
+                (event::kind::KEY_DOWN, 0x04, 0),
+                (event::kind::KEY_DOWN, 0x16, 1),
+                (event::kind::KEY_UP, 0x04, 0),
+                (event::kind::KEY_UP, 0x16, 0),
             ]
         );
     }
@@ -998,10 +998,10 @@ mod tests {
     fn skip_mode_does_not_wait() {
         let mut e = engine_with_scene();
         e.apply(Syscall::SetSkip { on: true }).unwrap();
-        assert_eq!(e.begin_call(&Syscall::WaitInput { timeout: 1000, mask: 1 }), CallStatus::Done);
-        assert_eq!(event(&mut e), InputEvent::TIMEOUT);
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 1000, mask: 1 }), CallStatus::Done);
+        assert_eq!(event(&mut e), Event::TIMEOUT);
         e.apply(Syscall::SetSkip { on: false }).unwrap();
-        assert_eq!(e.begin_call(&Syscall::WaitInput { timeout: 1000, mask: 1 }), CallStatus::Pending);
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 1000, mask: 1 }), CallStatus::Pending);
     }
 
     #[test]
@@ -1016,9 +1016,9 @@ mod tests {
         assert_eq!(glyph_count(&mut e), 4);
         assert_eq!(e.begin_call(&Syscall::RevealAll { ui: 4 }), CallStatus::Done);
         assert_eq!(int(&mut e), 0, "nothing left to reveal");
-        let mask = 1 << input::kind::NOTIFY;
-        assert_eq!(e.begin_call(&Syscall::WaitInput { timeout: 0, mask }), CallStatus::Done);
-        assert_eq!(event(&mut e), InputEvent::new(input::kind::NOTIFY, input::notify::REVEAL_FINISHED, 4));
+        let mask = 1 << event::kind::NOTIFY;
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 0, mask }), CallStatus::Done);
+        assert_eq!(event(&mut e), Event::new(event::kind::NOTIFY, event::notify::REVEAL_FINISHED, 4));
     }
 
     fn create_object(e: &mut Engine, id: u32, path: &str) {
@@ -1088,13 +1088,13 @@ mod tests {
         e.apply(Syscall::StartTransitions { sync: 1 }).unwrap();
         assert_eq!(e.begin_call(&Syscall::HasSynced), CallStatus::Done);
         assert_eq!(int(&mut e), 1);
-        let mask = 1 << input::kind::NOTIFY;
-        assert_eq!(e.begin_call(&Syscall::WaitInput { timeout: -1, mask }), CallStatus::Pending);
+        let mask = 1 << event::kind::NOTIFY;
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: -1, mask }), CallStatus::Pending);
         e.update(500.0);
         assert!(!e.take_finished_call());
         e.update(600.0);
         assert!(e.take_finished_call());
-        assert_eq!(event(&mut e), InputEvent::new(input::kind::NOTIFY, input::notify::SYNC_FINISHED, 0));
+        assert_eq!(event(&mut e), Event::new(event::kind::NOTIFY, event::notify::SYNC_FINISHED, 0));
 
         e.apply(Syscall::AddTransition { id: 10, param: 0, kind: 1, val_i: 0, val_f: 0.0, after: 0, duration: 1000 })
             .unwrap();
@@ -1151,12 +1151,12 @@ mod tests {
     fn clicks_in_a_scene_become_events_with_the_deepest_element_and_canvas_coordinates() {
         let mut e = engine_with_scene();
         e.frame(Viewport::new(100.0, 100.0, 1.0), &mut Mono, &mut ButtonOnRight);
-        e.pointer(input::button::RIGHT, true, 75.0, 25.0).unwrap();
-        assert_eq!(e.begin_call(&Syscall::WaitInput { timeout: 0, mask: ALL }), CallStatus::Done);
+        e.pointer(event::button::RIGHT, true, 75.0, 25.0).unwrap();
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 0, mask: ALL }), CallStatus::Done);
         let ev = event(&mut e);
-        assert_eq!(ev.kind, input::kind::CLICK_DOWN);
-        assert_eq!(ev.a & 0xff, input::button::RIGHT);
-        assert_eq!(ev.a >> 8, input::target::UI);
+        assert_eq!(ev.kind, event::kind::CLICK_DOWN);
+        assert_eq!(ev.a & 0xff, event::button::RIGHT);
+        assert_eq!(ev.a >> 8, event::target::UI);
         assert!(ev.b > 0);
         assert!((ev.x - 25.0).abs() < 1e-3 && (ev.y - 25.0).abs() < 1e-3, "{ev:?}");
     }

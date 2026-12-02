@@ -69,7 +69,7 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   /** 枠を空にする。時機を決めるのは std であってエンジンではない。 */
   sys_content_clear: "cast",
   /** クリックが来るまで止まる。 */
-  sys_timeline_wait_input: "call",
+  sys_timeline_wait_event: "call",
   sys_timeline_complete_synced: "call",
   sys_timeline_has_synced: "call",
   sys_content_reveal_all: "call",
@@ -220,6 +220,6 @@ export const FLUSH_AFTER_CAST: ReadonlySet<string> = new Set([
   "sys_timeline_fire",
 ]);
 
-// NOTE: `sys_content_flush` はここに要らない。直後に `sys_timeline_wait_input` が来て、
+// NOTE: `sys_content_flush` はここに要らない。直後に `sys_timeline_wait_event` が来て、
 // `call` は必ず溜めてある cast を先に流すためである (`bridge.ts`)。
 // 「flush はするが待たない」API を std が持ったら、ここに足すこと。

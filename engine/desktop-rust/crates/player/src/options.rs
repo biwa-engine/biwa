@@ -180,7 +180,7 @@ fn parse_inputs(list: &str) -> Result<Vec<Gesture>, String> {
         .map(|s| {
             let (kind, arg) = s.split_once(':').ok_or_else(|| format!("unknown input `{s}` in --inputs"))?;
             match kind {
-                "key" => biwa_player_core::input::hid_of_code(arg)
+                "key" => biwa_player_core::event::hid_of_code(arg)
                     .map(Gesture::Key)
                     .ok_or_else(|| format!("unknown key `{arg}` in --inputs")),
                 "click" => match arg {

@@ -75,14 +75,14 @@ pub fn run(options: &Options, wasm: Vec<u8>) -> Result<(), String> {
     }
 }
 
-/// 止まっている入力待ちを、人の代わりに終わらせる。
+/// 止まっているイベント待ちを、人の代わりに終わらせる。
 ///
 /// - 時間切れのある待ち (std の `sleep` など) は、エンジン時計をその分だけ進める。
 /// - それ以外は、まず時計を大きく進めて文字送りと演出を終わらせる (終わりの Notify で返ることがある)。
 /// - それでも待っていれば人の入力を待っているので、Message Window の文字をログに出し、`--inputs` の次の操作を入れる
 ///   (尽きたら Enter を押す)。
 fn drive(engine: &mut Engine, call: &Syscall, waits: &mut u32, inputs: &mut impl Iterator<Item = Gesture>) {
-    if let Syscall::WaitInput { timeout, .. } = *call
+    if let Syscall::WaitEvent { timeout, .. } = *call
         && timeout > 0
     {
         engine.update(timeout as f32);

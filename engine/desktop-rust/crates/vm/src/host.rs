@@ -20,7 +20,7 @@ use wasmtime::{AnyRef, Caller, Func, Linker, OwnedRooted, Result, Rooted};
 
 use crate::fs::GameFiles;
 use crate::{VmEvent, VmStats, reply_channel};
-use biwa_player_core::input::{CallValue, InputEvent};
+use biwa_player_core::event::{CallValue, Event};
 
 /// std が書くエンジン API の import 名前空間。
 const ENGINE: &str = "biwa:engine";
@@ -103,7 +103,7 @@ impl HostState {
         }
     }
 
-    fn call_event(&mut self, syscall: Syscall) -> Result<InputEvent> {
+    fn call_event(&mut self, syscall: Syscall) -> Result<Event> {
         match self.call(syscall)? {
             CallValue::Event(e) => Ok(e),
             other => Err(wasmtime::format_err!("the engine returned {other:?} where an input event was expected")),
@@ -512,13 +512,13 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
     linker.func_wrap(ENGINE, "sys_content_is_revealing", |mut caller: Caller<'_, HostState>, ui: i32| -> Result<i32> {
         traced(&mut caller, |c| c.data_mut().call_int(Syscall::IsRevealing { ui: ui as u32 }))
     })?;
-    // 入力イベントを (kind, a, b, x, y) の 5 つで返す (`biwa_player_core::input`)。
+    // イベントを (kind, a, b, x, y) の 5 つで返す (`biwa_player_core::event`)。
     linker.func_wrap(
         ENGINE,
-        "sys_timeline_wait_input",
+        "sys_timeline_wait_event",
         |mut caller: Caller<'_, HostState>, timeout: i32, mask: i32| -> Result<(i32, i32, i32, f32, f32)> {
             traced(&mut caller, |c| {
-                let e = c.data_mut().call_event(Syscall::WaitInput { timeout, mask })?;
+                let e = c.data_mut().call_event(Syscall::WaitEvent { timeout, mask })?;
                 Ok((e.kind, e.a, e.b, e.x, e.y))
             })
         },

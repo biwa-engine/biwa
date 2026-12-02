@@ -5,7 +5,7 @@ import { Renderer } from "./engine/Renderer";
 import { SoundEngine } from "./engine/sound/SoundEngine";
 import { UIObjects } from "./engine/ui/UIObjects";
 import { runWasm } from "./engine/vm/wasm/host";
-import { checkFinished, installInputListeners } from "./engine/api/input";
+import { checkFinished, installInputListeners } from "./engine/api/event";
 import game from "./game/entry";
 import "./style.css";
 
@@ -54,7 +54,7 @@ renderer.ticker.add((ticker) => {
   surfaces.render();
 });
 
-// 入力 (キー・クリック・ホイール) は意味を付けずに溜め、std が `sys_timeline_wait_input` で受け取る。
+// 入力 (キー・クリック・ホイール) は意味を付けずに溜め、std が `sys_timeline_wait_event` で受け取る。
 installInputListeners(host);
 
 // 以降、syscall の実装はこのコンテキストを通してエンジンを触る。

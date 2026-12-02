@@ -17,7 +17,7 @@ mod fs;
 mod host;
 mod run;
 
-use biwa_player_core::input::CallValue;
+use biwa_player_core::event::CallValue;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -49,7 +49,7 @@ impl CallReply {
         self.done_with(CallValue::Unit);
     }
 
-    /// 終わったので、`value` を返して wasm を進める (入力イベントなど)。
+    /// 終わったので、`value` を返して wasm を進める (イベントなど)。
     pub fn done_with(self, value: CallValue) {
         // 送れないのは vm がもう終わっているときだけで、そのときは何もしなくてよい。
         let _ = self.0.send(Ok(value));

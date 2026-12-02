@@ -1,11 +1,11 @@
-//! 入力イベント (`docs/input-events.md`)。
+//! イベント (`docs/events.md`)。入力 (キー・ホイール・クリック) とエンジンの知らせ (文字送り・演出の終わり)。
 //!
-//! ランタイムは入力に意味を付けない。キー・ホイール・クリックをそのまま `sys_timeline_wait_input` で返し、
+//! ランタイムは入力に意味を付けない。キー・ホイール・クリックをそのまま `sys_timeline_wait_event` で返し、
 //! 何をするか (進む・セーブ・文字送りを畳む…) は std が決める。
 //!
 //! 返す値は `(kind, a, b, x, y)` の 5 つ (wasm の multi-value)。std の `game::runtime::timeline` と同じ取り決め。
 
-/// イベントの種類 (`kind`)。`sys_timeline_wait_input` の `mask` は `1 << kind` の和。
+/// イベントの種類 (`kind`)。`sys_timeline_wait_event` の `mask` は `1 << kind` の和。
 pub mod kind {
     pub const TIMEOUT: i32 = 0;
     /// `a` = キー (USB HID の Keyboard/Keypad Usage ID)、`b` = リピートなら 1。
@@ -49,9 +49,9 @@ pub mod button {
 /// 溜めておくイベントの上限。溢れたら古いものから捨てる。
 pub const QUEUE_LIMIT: usize = 64;
 
-/// 1 つの入力イベント。
+/// 1 つのイベント。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct InputEvent {
+pub struct Event {
     pub kind: i32,
     pub a: i32,
     pub b: i32,
@@ -59,7 +59,7 @@ pub struct InputEvent {
     pub y: f32,
 }
 
-impl InputEvent {
+impl Event {
     pub fn new(kind: i32, a: i32, b: i32) -> Self {
         Self { kind, a, b, x: 0.0, y: 0.0 }
     }
@@ -78,7 +78,7 @@ pub enum CallValue {
     #[default]
     Unit,
     Int(i32),
-    Event(InputEvent),
+    Event(Event),
 }
 
 /// W3C `KeyboardEvent.code` の名前 (winit の `KeyCode` の名前も同じ) から USB HID の Usage ID。
