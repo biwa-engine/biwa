@@ -2,8 +2,9 @@
 //!
 //! 生成するのは Biwa のソースの文字列である。パッケージの読み込み (`biwac_package_loader`) が、
 //! それをモジュールのソースの末尾に足してから構文解析し直す。以降の段 (名前解決・型推論・単相化) は
-//! 手で書いた impl と区別しない。生成したコードは std の `serialize` モジュールの補助 (`Serializer`・
-//! `Deserializer`・`Slot`・`write`) を絶対パスで呼ぶので、利用者の import に依らない。
+//! 手で書いた impl と区別しない。生成したコードは、形式 (`Serializer` / `Deserializer` の trait) を型引数
+//! (`BiwaW` / `BiwaR`) で受け取り、std の `serialize` モジュールの自由関数 (`struct_begin`・`read_next_field`・`Slot` など)
+//! を絶対パスで呼ぶ。trait のメソッドを直接呼ばないので、利用者の import に依らない。
 //!
 //! 生成したコードの誤り (フィールドの型が `Serialize` を満たさないなど) は、モジュールの末尾の生成したコードの位置で報告される。
 
@@ -162,58 +163,85 @@ impl Gen<'_> {
         format!("{p}::result::Result[{}, {p}::serialize::DeserializeError]", self.self_ty(name, params))
     }
 
+    /// `fn serialize[BiwaW: <Serializer>](self, biwa_w: BiwaW)` の頭。
+    fn serialize_fn(&self) -> String {
+        let p = self.p;
+        format!("  fn serialize[BiwaW: {p}::serialize::Serializer](self, biwa_w: BiwaW) {{\n")
+    }
+
+    /// `fn deserialize[BiwaR: <Deserializer>](biwa_r: BiwaR) -> Result[..]` の頭。
+    fn deserialize_fn(&self, name: &str, params: &[String]) -> String {
+        let p = self.p;
+        format!(
+            "  fn deserialize[BiwaR: {p}::serialize::Deserializer](biwa_r: BiwaR) -> {} {{\n",
+            self.result_ty(name, params)
+        )
+    }
+
     fn struct_impls(&self, name: &str, params: &[String], fields: &[Field]) -> String {
         let p = self.p;
         let mut s = String::new();
         // Serialize
         s.push_str(&format!(
-            "\n// ---- `[[serialize]]` が生成した impl (`{name}`) ----\n{} {{\n  fn serialize(self, biwa_w: {p}::serialize::Serializer) {{\n    biwa_w.begin_struct({});\n",
+            "\n// ---- `[[serialize]]` が生成した impl (`{name}`) ----\n{} {{\n{}    {p}::serialize::struct_begin(biwa_w, \"{name}\", {});\n",
             self.header(name, params, "Serialize"),
+            self.serialize_fn(),
             fields.len()
         ));
         for Field { name: f, .. } in fields {
-            s.push_str(&format!("    biwa_w.field(\"{f}\");\n    {p}::serialize::write(biwa_w, self.{f});\n"));
+            s.push_str(&format!(
+                "    {p}::serialize::struct_field(biwa_w, \"{f}\");\n    {p}::serialize::write(biwa_w, self.{f});\n"
+            ));
         }
-        s.push_str("  }\n}\n");
+        s.push_str(&format!("    {p}::serialize::struct_end(biwa_w);\n  }}\n}}\n"));
         // Deserialize
         s.push_str(&format!(
-            "{} {{\n  fn deserialize(biwa_r: {p}::serialize::Deserializer) -> {} {{\n    let biwa_n_ = biwa_r.begin_struct(\"{name}\");\n",
+            "{} {{\n{}    {p}::serialize::read_struct_begin(biwa_r, \"{name}\");\n",
             self.header(name, params, "Deserialize"),
-            self.result_ty(name, params)
+            self.deserialize_fn(name, params)
         ));
         s.push_str(&self.read_fields(name, fields, "    ", "_"));
+        s.push_str(&format!("    {p}::serialize::read_struct_end(biwa_r);\n"));
+        s.push_str(&self.require_fields(name, fields, "    ", "_"));
         let init: Vec<String> = fields.iter().map(|f| format!("{0} = biwa_s__{0}.take()", f.name)).collect();
         s.push_str(&format!(
-            "    if biwa_r.failed() {{ biwa_r.err() }} else {{ biwa_r.ok({name} {{ {} }}) }}\n  }}\n}}\n",
+            "    if {p}::serialize::read_failed(biwa_r) {{ {p}::serialize::read_err(biwa_r) }} else {{ {p}::serialize::read_ok(biwa_r, {name} {{ {} }}) }}\n  }}\n}}\n",
             init.join(", ")
         ));
         s
     }
 
-    /// フィールドを名前で読んで枠 (`biwa_s_<名前>`) に入れ、足りないものを誤りにする。個数は `biwa_n`。
+    /// フィールドを名前で読んで枠 (`biwa_s<tag>_<名前>`) に入れる。知らないフィールドは読み飛ばす。
     ///
     /// 変数の名前には `tag` を付ける (Biwa は関数の中で同じ名前の変数を 2 度宣言できないので、バリアントごとに分ける)。
-    fn read_fields(&self, owner: &str, fields: &[Field], indent: &str, tag: &str) -> String {
+    fn read_fields(&self, _owner: &str, fields: &[Field], indent: &str, tag: &str) -> String {
         let p = self.p;
         let mut s = String::new();
         for Field { name: f, ty } in fields {
             // 型を書く: `fill` の `T: Deserialize` は呼ぶ時点で型が決まっている必要がある。
-            s.push_str(&format!("{indent}let biwa_s{tag}_{f}: {p}::serialize::Slot[{ty}] = {p}::serialize::Slot::new();\n"));
+            s.push_str(&format!(
+                "{indent}let biwa_s{tag}_{f}: {p}::serialize::Slot[{ty}] = {p}::serialize::Slot::new();\n"
+            ));
         }
-        let fields: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+        // if read_field_is(r, "a") { .. } else { if .. { .. } else { read_skip(r); } }
+        let mut chain = format!("{p}::serialize::read_skip(biwa_r);");
+        for Field { name: f, .. } in fields.iter().rev() {
+            chain = format!(
+                "if {p}::serialize::read_field_is(biwa_r, \"{f}\") {{ biwa_s{tag}_{f}.fill(biwa_r); }} else {{ {chain} }}"
+            );
+        }
         s.push_str(&format!(
-            "{indent}let biwa_i{tag} = 0;\n{indent}while biwa_r.more(biwa_i{tag}, biwa_n{tag}) {{\n{indent}  biwa_r.next_field();\n"
+            "{indent}while {p}::serialize::read_next_field(biwa_r) {{\n{indent}  {chain}\n{indent}}}\n"
         ));
-        // if r.field_is("a") { .. } else { if .. { .. } else { r.skip(); } }
-        let mut chain = String::from("biwa_r.skip();");
-        for f in fields.iter().rev() {
-            chain = format!("if biwa_r.field_is(\"{f}\") {{ biwa_s{tag}_{f}.fill(biwa_r); }} else {{ {chain} }}");
-        }
-        s.push_str(&format!("{indent}  {chain}\n{indent}  biwa_i{tag} = biwa_i{tag} + 1;\n{indent}}}\n"));
-        for f in fields {
-            s.push_str(&format!("{indent}biwa_s{tag}_{f}.require(biwa_r, \"{owner}\", \"{f}\");\n"));
-        }
         s
+    }
+
+    /// 足りないフィールドを誤りにする。
+    fn require_fields(&self, owner: &str, fields: &[Field], indent: &str, tag: &str) -> String {
+        fields
+            .iter()
+            .map(|f| format!("{indent}biwa_s{tag}_{0}.require(biwa_r, \"{owner}\", \"{0}\");\n", f.name))
+            .collect()
     }
 
     fn enum_impls(&self, name: &str, params: &[String], variants: &[Variant]) -> String {
@@ -221,8 +249,9 @@ impl Gen<'_> {
         let mut s = String::new();
         // Serialize
         s.push_str(&format!(
-            "\n// ---- `[[serialize]]` が生成した impl (`{name}`) ----\n{} {{\n  fn serialize(self, biwa_w: {p}::serialize::Serializer) {{\n    match self {{\n",
-            self.header(name, params, "Serialize")
+            "\n// ---- `[[serialize]]` が生成した impl (`{name}`) ----\n{} {{\n{}    match self {{\n",
+            self.header(name, params, "Serialize"),
+            self.serialize_fn()
         ));
         for v in variants {
             let fields = v.shape.fields();
@@ -239,22 +268,28 @@ impl Gen<'_> {
                     named.iter().map(|f| format!("{0} = biwa_v{0}", f.name)).collect::<Vec<_>>().join(", ")
                 ),
             };
-            let mut body = format!("biwa_w.begin_variant(\"{}\", {});", v.name, fields.len());
+            let mut body =
+                format!("{p}::serialize::variant_begin(biwa_w, \"{name}\", \"{}\", {});", v.name, fields.len());
             for Field { name: f, .. } in &fields {
-                body.push_str(&format!(" biwa_w.field(\"{f}\"); {p}::serialize::write(biwa_w, biwa_v{f});"));
+                body.push_str(&format!(
+                    " {p}::serialize::struct_field(biwa_w, \"{f}\"); {p}::serialize::write(biwa_w, biwa_v{f});"
+                ));
             }
+            body.push_str(&format!(" {p}::serialize::variant_end(biwa_w);"));
             s.push_str(&format!("      {pattern} => {{ {body} }},\n"));
         }
         s.push_str("    }\n  }\n}\n");
         // Deserialize
         s.push_str(&format!(
-            "{} {{\n  fn deserialize(biwa_r: {p}::serialize::Deserializer) -> {} {{\n    biwa_r.begin_variant(\"{name}\");\n",
+            "{} {{\n{}    {p}::serialize::read_variant_begin(biwa_r, \"{name}\");\n",
             self.header(name, params, "Deserialize"),
-            self.result_ty(name, params)
+            self.deserialize_fn(name, params)
         ));
-        // バリアントごとに `if biwa_r.variant_is("A") { .. return .. }` を並べる。
+        // バリアントごとに `if read_variant_is(r, "A") { .. return .. }` を並べる。
         // 入れ子の if 式にすると、総称の enum で戻り値の型が呼び出しまで伝わらない。`return` は戻り値の型で検査される。
-        s.push_str("    if biwa_r.failed() { return biwa_r.err(); }\n");
+        s.push_str(&format!(
+            "    if {p}::serialize::read_failed(biwa_r) {{ return {p}::serialize::read_err(biwa_r); }}\n"
+        ));
         for (k, v) in variants.iter().enumerate() {
             let tag = format!("{k}");
             let fields = v.shape.fields();
@@ -271,12 +306,15 @@ impl Gen<'_> {
                 ),
             };
             s.push_str(&format!(
-                "    if biwa_r.variant_is(\"{}\") {{\n      let biwa_n{tag} = biwa_r.count();\n{}      if biwa_r.failed() {{ return biwa_r.err(); }}\n      return biwa_r.ok({value});\n    }}\n",
+                "    if {p}::serialize::read_variant_is(biwa_r, \"{}\") {{\n{}      {p}::serialize::read_variant_end(biwa_r);\n{}      if {p}::serialize::read_failed(biwa_r) {{ return {p}::serialize::read_err(biwa_r); }}\n      return {p}::serialize::read_ok(biwa_r, {value});\n    }}\n",
                 v.name,
-                self.read_fields(&owner, &fields, "      ", &tag)
+                self.read_fields(&owner, &fields, "      ", &tag),
+                self.require_fields(&owner, &fields, "      ", &tag),
             ));
         }
-        s.push_str(&format!("    biwa_r.unknown_variant(\"{name}\")\n  }}\n}}\n"));
+        s.push_str(&format!(
+            "    {p}::serialize::read_variant_end(biwa_r);\n    {p}::serialize::read_unknown_variant(biwa_r, \"{name}\")\n  }}\n}}\n"
+        ));
         s
     }
 }
@@ -313,9 +351,10 @@ struct NotMarked { n: Int }
         assert!(generated.contains("impl[T: std::serialize::Serialize] State[T]: std::serialize::Serialize"));
         assert!(generated.contains("Slot[Vec[T]]"));
         assert!(generated.contains("Slot[package::string::String]"));
-        assert!(generated.contains("biwa_w.field(\"items\")"));
+        assert!(generated.contains("std::serialize::struct_field(biwa_w, \"items\")"));
+        assert!(generated.contains("fn serialize[BiwaW: std::serialize::Serializer](self, biwa_w: BiwaW)"));
         assert!(generated.contains("Shape::Pair(biwa_v_0, biwa_v_1)"));
-        assert!(generated.contains("biwa_r.variant_is(\"Named\")"));
+        assert!(generated.contains("std::serialize::read_variant_is(biwa_r, \"Named\")"));
         assert!(!generated.contains("NotMarked"));
     }
 
