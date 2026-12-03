@@ -71,6 +71,9 @@ std が Box・Horizontal・Vertical とイベントで組む。値が変わる�
 | `Slider::new(min, max, value)` | `Float` | `steps` (既定 20) 個の目盛り。押したところ・押したまま動かしたところの値 |
 | `NumberInput::new(value, min, max)` | `Int` | `-` / `+` で `step` (既定 1) ずつ |
 
+チェックボックスとラジオボタンは、オンとオフの見た目 (`on_look` / `off_look`。Box・Image など任意の `UiElement`) を渡せる。
+入れ物の Box の子を差し替えて切り替えるので、見た目に Canvas・MessageArea は置けない。省くと vw / vh で大きさを決めた四角になる。
+
 スライダーは、押した目盛りとその中の座標 (押している間はその目盛りをつかみ、外の座標も来る) から全体の中の位置を求める。
 テキスト入力は別の段 (IME のイベントが要る)。
 
