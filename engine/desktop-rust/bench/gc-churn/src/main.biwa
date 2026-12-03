@@ -11,21 +11,22 @@ import std::game::ui::WindowHandle;
 import std::convert::Into;
 import std::game::ui::UiElement;
 import std::game::ui::Window;
-import std::game::ui::Page;
 import std::game::ui::Canvas;
 import std::game::ui::MessageArea;
 import std::game::ui::Layers;
 import std::game::ui::ScenePage;
-import std::game::ui::SceneStartButton;
+import std::game::save::SaveData;
+import std::option::Option;
 import std::game::ui::vw;
 import std::game::ui::vh;
 import std::game::ui::percent;
 import std::game::color::Color;
 
+[[serialize]]
 struct BenchState {}
 
 type BenchGame = Game[BenchState];
-type BenchUi = UiElement[BenchState];
+type BenchUi = UiElement;
 
 // すぐ捨てる struct。文字列を持たせて、struct と externref の両方を GC に回す。
 struct Node {
@@ -82,18 +83,13 @@ fn main() {
   let body: BenchUi = Layers::new(Vec::of(canvas.into())).push(message_area.into()).into();
   let scene_page = ScenePage::new(canvas.canvas_id(), message_area.message_area_id(), Vec::of(body));
 
-  let start: BenchUi = SceneStartButton::new(new_game).
-      width(vw(30.0)).
-      height(vh(8.0)).
-      background_color(Color::green()).
-      text("start").
-      into();
-  let main_page = Page::new("main", Vec::of(start));
-  Window::new(opening, scene_page, Vec::of(main_page)).show();
+  // Page を渡さないので、ScenePage がすぐに見え、`start_game` が `None` で呼ばれる。
+  Window::new(scene_page.on_load(start_game), Vec::new()).show();
 }
 
-fn new_game(window: WindowHandle) -> BenchGame {
-  Game::new(window, "gcchurn", BenchState {})
+fn start_game(window: WindowHandle, save: Option[SaveData]) {
+  let g: BenchGame = Game::new(window, "gcchurn", BenchState {});
+  g.exec(opening);
 }
 
 scene opening(g: BenchGame) -> BenchGame {{
