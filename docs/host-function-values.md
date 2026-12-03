@@ -107,12 +107,13 @@ scene (generator function) を預けた場合、呼ぶ側が kernel で回す必
 SceneStartButton が押されると:
 
 1. メインスレッド (`UIObjects`) が、ボタンの `on_click` の番号・Window の `main_scene` の番号・
-   Window に預けた `WindowHandle` の番号を揃え、Worker に `{ kind: "startScene", .. }` を送る。
+   Window に預けた `WindowHandle` と根の scene の番号を揃え、Worker に `{ kind: "startScene", .. }` を送る。
    Window の ScenePage の出力先 (Canvas / MessageArea) が ScenePage の子孫に置かれていることも確かめるが、
    その ui_id は `WindowHandle` の中にあるので、ホストからは渡さない。
 2. Worker が `game = on_click(window_handle)` で `Game[S]` を作らせる。
 3. ScenePage を見せる (Worker 自身が流す cast `__biwa_enter_scene_page`。`on_click` の中の syscall の後に並ぶ)。
-4. `main_scene(game)` を呼ぶ。scene が終わると (今は) ゲームの実行が終わる。
+4. `main_scene(game, root)` を呼ぶ。`main_scene` は std の scene のドライバ (`game::driver::exec`) で、
+   根の scene の木を辿って葉の scene を 1 つずつ実行する (`scene-chain.md`)。終わると (今は) ゲームの実行が終わる。
 
 2 回目以降の開始は未定義で、メインスレッドは最初の 1 回だけ送る (`ui-api-impl-status.md` §19 の R8)。
 
@@ -135,11 +136,11 @@ SceneStartButton が押されると:
 
 | kind | 名前                      | 付けられる Element            | 形                                    | 使う段階 |
 | ---- | ------------------------- | ----------------------------- | ------------------------------------- | -------- |
-| 0    | `WindowMainScene`         | `Window`                      | `Scene[S]` = `fn(Game[S]) -> Game[S]` | R4       |
+| 0    | `WindowMainScene`         | `Window`                      | `fn(Game[S], Scene[S]) -> Game[S]` (std のドライバ) | R4       |
 | 1    | `SceneStartButtonOnClick` | `SceneStartButton`            | `fn(WindowHandle) -> Game[S]`         | R6       |
 
-- `WindowMainScene` は**必須**である。std は `Window::new(main_scene, ..)` で必ず受け取り、`show()` で
-  Page より先に設定する。エンジンは、これ (と `scene_page`) が無いまま Window に Page を積まれたら
+- `WindowMainScene` は**必須**である。std の `Window::show()` が Page より先に設定する。中身はゲームの scene ではなく
+  std の scene のドライバで、ゲームの scene (`Window::new(main_scene, ..)`) は値 `WindowRootScene` として別に預ける (ABI 6)。エンジンは、これ (と `scene_page`) が無いまま Window に Page を積まれたら
   ゲームを止める (`UiContractError`)。
 
 種類を足すときは、`HandlerKind` と付けられる Element (`HANDLER_TARGETS`)、
@@ -188,8 +189,9 @@ Window への副作用の経路にする (struct は参照なので、書き換�
 | kind | 名前           | 付けられる Element | 型                     | 渡す先                                   |
 | ---- | -------------- | ------------------ | ---------------------- | ---------------------------------------- |
 | 0    | `WindowHandle` | `Window`           | std の `WindowHandle`  | `SceneStartButtonOnClick` の引数         |
+| 1    | `WindowRootScene` | `Window`        | std の `Scene[S]`      | `WindowMainScene` の 2 つめの引数        |
 
-- `WindowHandle` は**必須**である。std の `Window::show()` が Page より先に必ず預ける。
+- `WindowHandle` と `WindowRootScene` は**必須**である。std の `Window::show()` が Page より先に必ず預ける。
   エンジンは、これが無いまま Window に Page を積まれたらゲームを止める (`main_scene` と同じ)。
   ゲームの作者が書くものではないので、無ければ std とエンジンの食い違いである。
 

@@ -12,7 +12,7 @@ use biwa_player_core::engine::{CallStatus, Engine};
 use biwa_player_core::syscall::Syscall;
 use biwa_player_vm::{HostCommand, Vm, VmEvent, VmOptions, VmStats};
 
-use crate::options::Options;
+use crate::options::{Gesture, Options};
 
 /// vm から何も来ないまま待つ上限。無限ループのシーンで止まらないための保険。
 const IDLE_LIMIT: Duration = Duration::from_secs(120);
@@ -24,6 +24,7 @@ pub fn run(options: &Options, wasm: Vec<u8>) -> Result<(), String> {
         .map_err(|e| format!("failed to start the vm thread: {e}"))?;
     let mut engine = Engine::new();
     let mut waits = 0u32;
+    let mut inputs = options.inputs.clone().into_iter();
 
     loop {
         let event = vm
@@ -56,9 +57,9 @@ pub fn run(options: &Options, wasm: Vec<u8>) -> Result<(), String> {
             VmEvent::Call(call, reply) => {
                 trace(options, &call);
                 if engine.begin_call(&call) == CallStatus::Pending {
-                    drive(&mut engine, &call, &mut waits);
+                    drive(&mut engine, &call, &mut waits, &mut inputs);
                 }
-                reply.done();
+                reply.done_with(engine.take_call_result());
             }
             VmEvent::AwaitingScene => {
                 let start = engine.first_scene_start().map_err(|e| e.to_string())?;
@@ -74,23 +75,31 @@ pub fn run(options: &Options, wasm: Vec<u8>) -> Result<(), String> {
     }
 }
 
-/// 止まっている syscall を、人の代わりに終わらせる。
-fn drive(engine: &mut Engine, call: &Syscall, waits: &mut u32) {
-    match call {
-        Syscall::Wait => {
-            *waits += 1;
-            // 1 回目で文字送りを畳み、2 回目で進む。
-            engine.advance();
-            println!("[wait #{waits}] {}", engine.scene_text().replace('\n', "\n           "));
-            engine.advance();
-        }
-        Syscall::Sleep { ms } => engine.update(*ms as f32),
-        // sync 印の演出を飛ばして終わらせる (クリックと同じ)。
-        Syscall::AwaitTransitions => engine.advance(),
-        _ => {}
+/// 止まっているイベント待ちを、人の代わりに終わらせる。
+///
+/// - 時間切れのある待ち (std の `sleep` など) は、エンジン時計をその分だけ進める。
+/// - それ以外は、まず時計を大きく進めて文字送りと演出を終わらせる (終わりの Notify で返ることがある)。
+/// - それでも待っていれば人の入力を待っているので、Message Window の文字をログに出し、`--inputs` の次の操作を入れる
+///   (尽きたら Enter を押す)。
+fn drive(engine: &mut Engine, call: &Syscall, waits: &mut u32, inputs: &mut impl Iterator<Item = Gesture>) {
+    if let Syscall::WaitEvent { timeout, .. } = *call
+        && timeout > 0
+    {
+        engine.update(timeout as f32);
+    } else {
+        engine.update(10_000_000.0);
     }
     if !engine.take_finished_call() {
-        eprintln!("[biwa] {} did not finish in headless mode; continuing", call.name());
+        *waits += 1;
+        println!("[wait #{waits}] {}", engine.scene_text().replace('\n', "\n           "));
+        let gesture = inputs.next().unwrap_or(Gesture::Key(0x28));
+        if gesture != Gesture::Key(0x28) {
+            println!("[input] {gesture:?}");
+        }
+        gesture.apply(engine);
+        if !engine.take_finished_call() {
+            eprintln!("[biwa] {} did not finish in headless mode; continuing", call.name());
+        }
     }
 }
 

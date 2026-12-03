@@ -46,6 +46,7 @@ import std::game::content::bold;
 import std::game::content::big;
 import std::game::content::slow;
 
+[[serialize]]
 struct MyGameState {}
 
 type MyGame = Game[MyGameState];
@@ -68,8 +69,6 @@ impl CharacterBiwa: CharacterBiwaBehavior {
         self.change_visual(biwa_smile);
     }
 }
-
-fn add(x: Int, y: Int) -> Int { x + y }
 
 // 唯一の entrypoint
 // アプリ起動時に一番最初に呼び出される
@@ -186,8 +185,10 @@ fn main() {
         show();
 }
 
+scene scenario = prologue --> ending;
+
 // シナリオ
-scene scenario(g: MyGame) -> MyGame {{    
+scene prologue(g: MyGame) -> MyGame {{    
     // キャラクターを初期化する(琵琶というキャラクター)
     #let biwa_normal = Image::new("images/character/biwa/josei_20_a.png")
     #let biwa = CharacterBiwa::new(
@@ -208,8 +209,18 @@ scene scenario(g: MyGame) -> MyGame {{
         ch(100.0),
         Alpha::opaque())
     // BGM と環境音。BGM は 1 秒かけて大きくなり、環境音 (風) は 2 秒かけて入ってくる。
-    #g.bgm_change(Sound::new("sounds/bgm/Free_BGM_Tr13.mp3", Volume::db(-4.0), SoundPosition::center(), SoundLoopRange::whole()), ms(1000))
-    #g.ambient_play(Sound::new("sounds/ambient/wind.wav", Volume::db(-14.0), SoundPosition::center(), SoundLoopRange::whole()), ms(2000))
+    #g.bgm_change(
+        Sound::new("sounds/bgm/Free_BGM_Tr13.mp3",
+        Volume::db(-4.0),
+        SoundPosition::center(),
+        SoundLoopRange::whole()),
+        ms(1000))
+    #g.ambient_play(
+        Sound::new("sounds/ambient/wind.wav",
+        Volume::db(-14.0),
+        SoundPosition::center(),
+        SoundLoopRange::whole()),
+        ms(2000))
     // 本文開始
     Hello, Biwa World!
     こんにちは、Biwaの世界。
@@ -262,14 +273,59 @@ scene scenario(g: MyGame) -> MyGame {{
     >>
 
     // TODO: Select API 対応時に差し替え
-    // #if add(1, 2) > 2 {
-    //      この文章が見えていますか?
-    //     見えているならばif文の分岐が成功しています!
-    //     今のコード例はコンパイル時に決定可能な定数の比較ですが、
-    //     本質的に動的に分岐可能です。バイナリが動いているのですから。
-    //      いずれ選択肢を出すAPIなどが作られて真に動的な実行がされることでしょう。 >>
-    // }
+    Biwa Engine についてもっと知りたくなった? >>
+    #let choices = Vec::new()
+    #choices.push("はい、そうです")
+    #choices.push("多分そう、部分的にそう")
+    #choices.push("いいえ、違います")
+    #let chosen = g.choose(choices)
+    #if chosen == 0 {
+        「はい、そうです」を選んだね。 >>
+        いいね。じゃあ、ついて来てね。 >>
+        #--> explain_details
+    }
+    #if chosen == 1 {
+        「多分そう、部分的にそう」を選んだね。 >>
+        そこまで言うなら仕方ないなあ。
+        こっちに来てね。 >>
+        #--> explain_details
+    }
+    #if chosen == 2 {
+        「いいえ、違います」を選んだね。 >>
+        残念、終わるね。 >>
+    }
 
+    #endscene g
+}}
+
+scene explain_details(g: MyGame) -> MyGame {{
+    // TODO: 後で足す
+    詳細を説明するシーン。 >>
+    #endscene g
+}}
+
+scene ending(g: MyGame) -> MyGame {{
+    // キャラクターを初期化する(琵琶というキャラクター)
+    #let biwa_normal = Image::new("images/character/biwa/josei_20_a.png")
+    #let biwa = CharacterBiwa::new(
+        g,
+        "言葉 琵琶", // (や,や.などで終わるコード行の次の行はコード行が継続される
+        "琵琶",
+        BiwaCharacterProps {},
+        biwa_normal,
+        biwa_normal)
+    #biwa.appear(1, cx(-20.0), cy(0.0), Cw::Auto, ch(80.0), Alpha::opaque())
+    // 背景描画
+    // 今はstdの低レベルAPIを直で叩いているがいずれ抽象化される予定
+    #let bg = g.canvas().show(
+        Image::new("images/background/background-countryside.jpg"),
+        0,
+        cx(0.0),
+        cy(0.0),
+        Cw::Auto,
+        ch(100.0),
+        Alpha::opaque())
+    
     // コメントです
     #biwa.smile() // ここもコメント
     // チャイムが鳴り終わるまで待つ (クリックで飛ばせる)。BGM は 3 秒かけて夕方の曲へ替わる。

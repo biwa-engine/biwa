@@ -17,7 +17,10 @@ pub use symbols::{
         StructDef, StructMemberDecl, TraitDef, TraitItemArgs, TraitItemDecl, TypeAlias, TypeDef,
         VariantDecl, VariantFieldsDecl, VariantShape, Visibility,
     },
-    novel::{NovelBlockStmt, NovelContent, NovelEndSceneStmt, NovelFlush, NovelIfStmt, NovelStmt},
+    novel::{
+        NovelBlockStmt, NovelContent, NovelEndSceneStmt, NovelFlush, NovelIfStmt, NovelSceneGotoStmt,
+        NovelStmt,
+    },
     statements::{
         AssignStmt, BlockStmt, ExprStmt, IfStmt, MatchStmt, MatchStmtArm, ReturnStmt, Stmt,
         VarDecl, WhileStmt,

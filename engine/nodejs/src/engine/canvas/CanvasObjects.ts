@@ -167,6 +167,15 @@ export class CanvasObjects {
     object.deleteAt = this.now + Math.max(after, 0);
   }
 
+  /** 出力先 `canvasId` のオブジェクトをすべて今すぐ消す。消す予定のものも消す。 */
+  clear(canvasId: number): void {
+    const surface = this.surfaces.get(canvasId);
+    if (surface === null) return;
+    for (const object of [...this.objects.values()]) {
+      if (object.surface === surface) this.destroy(object);
+    }
+  }
+
   /** 次の `start` に備えて遷移を積む。積むだけで何も起きない。 */
   addTransition(
     id: number,
@@ -219,7 +228,8 @@ export class CanvasObjects {
     this.syncPeers.push(peer);
   }
 
-  private anySync(): boolean {
+  /** 完了していない sync 印の演出 (音を含む) があるか。 */
+  anySync(): boolean {
     return this.params.hasSync() || this.syncPeers.some((p) => p.hasSync());
   }
 

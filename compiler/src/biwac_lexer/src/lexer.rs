@@ -213,6 +213,25 @@ pub(crate) fn pre_lex<'src>(
                         }
 
                         token_begin_idx = idx + 1;
+                    } else if region_src_str[idx..].starts_with("-->") {
+                        // `-->` (scene の連結) は 3 文字。`->` より先に見る。
+                        if token_begin_idx < idx {
+                            pretokens.push(PreToken {
+                                kind: PreTkKind::Word,
+                                span: Span::new(
+                                    mod_id,
+                                    r.span.begin() + token_begin_idx,
+                                    r.span.begin() + idx,
+                                ),
+                            });
+                        }
+                        pretokens.push(PreToken {
+                            kind: PreTkKind::Mark(TkKind::MarkSceneArrow),
+                            span: Span::new(mod_id, r.span.begin() + idx, r.span.begin() + idx + 3),
+                        });
+                        region_src.next();
+                        region_src.next();
+                        token_begin_idx = idx + 3;
                     } else if let Some((_, c2)) = region_src.peek()
                         && let Some(kind) = match (c, c2) {
                             ('<', '=') => Some(TkKind::MarkLesEq),

@@ -622,6 +622,33 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
 
                     let id = self.consume_identifier()?;
 
+                    // "scene" <identifier> "=" <path> ("-->" <path>)* ";"
+                    if self.consume_next_if_match(vec![TkKindName::MarkAssign]).is_some() {
+                        let mut parts = Vec::new();
+                        loop {
+                            let path = self.consume_qualified_identifier()?;
+                            parts.push(biwac_ast::Exprs::Primary(biwac_ast::Primary::Variable(
+                                biwac_ast::Variable::Path(path),
+                            )));
+                            if self.consume_next_if_match(vec![TkKindName::MarkSceneArrow]).is_none() {
+                                break;
+                            }
+                        }
+                        let end = self.must_consume_semicolon()?.span.clone();
+                        let empty = Span::new(id.span.module(), id.span.end(), id.span.end());
+                        return Ok(Some(Globals::NovelScene(NovelScene {
+                            vis,
+                            id,
+                            def_id: OnceCell::new(),
+                            args: biwac_ast::ArgDeclList { args: Vec::new(), span: empty.clone() },
+                            rtype: RetTypRepr::Void(empty),
+                            stmts: Vec::new(),
+                            span: Span::merge(&begin, &end),
+                            attrs,
+                            chain: Some(parts),
+                        })));
+                    }
+
                     let args = self.consume_argsdec()?;
 
                     let rtype = if self
@@ -660,6 +687,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                             stmts: novel_stmts,
                             span: Span::merge(&begin, &end),
                             attrs,
+                            chain: None,
                         })))
                     } else {
                         Err(ParseError::InvalidEOF {

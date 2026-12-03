@@ -2,8 +2,12 @@
 //!
 //! ```text
 //! biwa-runtime [--game-dir <DIR> | --wasm <FILE>] [--assets <DIR>] [--title <TITLE>] [--dev] [--headless] [--trace]
-//!              [--collector <auto|drc|null>] [--game-id <ID>] [--save-dir <DIR>]
+//!              [--collector <auto|drc|null>] [--game-id <ID>] [--save-dir <DIR>] [--inputs <LIST>]
 //! ```
+//!
+//! `--inputs` は headless で、人の入力を待っているときに順に入れる操作の列 (`,` 区切り)。
+//! `key:<名前>` (W3C の `KeyboardEvent.code`。`key:Enter`・`key:KeyS`・`key:ArrowUp` など。押して離す)、
+//! `click:left|middle|right` (押して離す。当たるものは無い)、`wheel:<ノッチ数>` (下が正)。尽きたら `key:Enter`。
 //!
 //! ゲームの id (ファイルの置き場所の名前) は `--game-id`、無ければ `biwa-game.json` の `name`、
 //! それも無ければ wasm のファイル名。ファイルの置き場所は `--save-dir`、無ければ `saves.rs` の順に決める。
@@ -56,6 +60,8 @@ pub struct Options {
     pub game_id: String,
     /// ファイルの置き場所の指定 (`--save-dir`)。
     pub save_dir: Option<PathBuf>,
+    /// headless で入れる操作 (`--inputs`)。
+    pub inputs: Vec<Gesture>,
 }
 
 impl Options {
@@ -70,6 +76,7 @@ impl Options {
         let mut dev = false;
         let mut game_id = None;
         let mut save_dir = None;
+        let mut inputs = Vec::new();
 
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -81,6 +88,7 @@ impl Options {
                 "--title" => title = Some(value("--title")?),
                 "--game-id" => game_id = Some(value("--game-id")?),
                 "--save-dir" => save_dir = Some(PathBuf::from(value("--save-dir")?)),
+                "--inputs" => inputs = parse_inputs(&value("--inputs")?)?,
                 "--dev" => dev = true,
                 "--headless" => headless = true,
                 "--trace" => trace = true,
@@ -131,11 +139,62 @@ impl Options {
             .filter(|id| !id.is_empty())
             .or_else(|| wasm.file_stem().map(|s| s.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "biwa-game".into());
-        Ok(Self { wasm, assets, headless, trace, collector, title, dev, screen, game_id, save_dir })
+        Ok(Self { wasm, assets, headless, trace, collector, title, dev, screen, game_id, save_dir, inputs })
     }
 }
 
-const USAGE: &str = "usage: biwa-runtime [--game-dir <DIR> | --wasm <FILE>] [--assets <DIR>] [--title <TITLE>] [--dev] [--headless] [--trace] [--collector <auto|drc|null>] [--game-id <ID>] [--save-dir <DIR>]";
+const USAGE: &str = "usage: biwa-runtime [--game-dir <DIR> | --wasm <FILE>] [--assets <DIR>] [--title <TITLE>] [--dev] [--headless] [--trace] [--collector <auto|drc|null>] [--game-id <ID>] [--save-dir <DIR>] [--inputs <LIST>]";
+
+/// headless で入れる 1 つの操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gesture {
+    /// キーを押して離す (USB HID の Usage ID)。
+    Key(i32),
+    /// ボタンを押して離す。
+    Click(i32),
+    /// ホイール (ノッチ数。下が正)。
+    Wheel(i32),
+}
+
+impl Gesture {
+    pub fn apply(self, engine: &mut biwa_player_core::engine::Engine) {
+        match self {
+            Gesture::Key(key) => {
+                engine.key(key, true, false);
+                engine.key(key, false, false);
+            }
+            Gesture::Click(button) => {
+                let _ = engine.pointer(button, true, -1.0, -1.0);
+                let _ = engine.pointer(button, false, -1.0, -1.0);
+            }
+            Gesture::Wheel(n) => engine.wheel(n, 0),
+        }
+    }
+}
+
+/// `--inputs` の列を操作にする。
+fn parse_inputs(list: &str) -> Result<Vec<Gesture>, String> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let (kind, arg) = s.split_once(':').ok_or_else(|| format!("unknown input `{s}` in --inputs"))?;
+            match kind {
+                "key" => biwa_player_core::event::hid_of_code(arg)
+                    .map(Gesture::Key)
+                    .ok_or_else(|| format!("unknown key `{arg}` in --inputs")),
+                "click" => match arg {
+                    "left" => Ok(Gesture::Click(0)),
+                    "middle" => Ok(Gesture::Click(1)),
+                    "right" => Ok(Gesture::Click(2)),
+                    _ => Err(format!("unknown button `{arg}` in --inputs")),
+                },
+                "wheel" => arg.parse().map(Gesture::Wheel).map_err(|_| format!("bad wheel amount `{arg}` in --inputs")),
+                _ => Err(format!("unknown input `{s}` in --inputs")),
+            }
+        })
+        .collect()
+}
 
 /// `<project>/.biwa_build/wasm/<package>.wasm` なら `<project>/assets`。
 fn project_assets(wasm: &Path) -> Option<PathBuf> {

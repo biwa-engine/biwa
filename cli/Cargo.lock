@@ -691,6 +691,7 @@ dependencies = [
  "biwac_lexer",
  "biwac_metadata_loader",
  "biwac_parser",
+ "biwac_serialize",
  "biwac_span",
  "colored",
 ]
@@ -712,9 +713,19 @@ dependencies = [
 name = "biwac_scene"
 version = "0.1.0"
 dependencies = [
+ "biwac_ast",
  "biwac_base",
  "biwac_hir",
  "biwac_lang_item",
+ "biwac_span",
+]
+
+[[package]]
+name = "biwac_serialize"
+version = "0.1.0"
+dependencies = [
+ "biwac_ast",
+ "biwac_base",
  "biwac_span",
 ]
 

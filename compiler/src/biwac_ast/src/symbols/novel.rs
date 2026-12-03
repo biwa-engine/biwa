@@ -13,6 +13,8 @@ pub enum NovelStmt {
     /// `>>`。積んだ内容をまとめて出し、クリックを待つ。
     ContentFlushAndWait(NovelFlush),
     NovelEndScene(NovelEndSceneStmt),
+    /// `#--> <expression>`: 今の scene を終え、`<expression>` (`Scene[S]`) を始める。
+    SceneGoto(NovelSceneGotoStmt),
 }
 
 /// Message Window に積む 1 つの内容。
@@ -53,6 +55,12 @@ pub struct NovelBlockStmt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NovelEndSceneStmt {
+    pub expr: Exprs,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NovelSceneGotoStmt {
     pub expr: Exprs,
     pub span: Span,
 }

@@ -36,11 +36,30 @@ pub struct Game[S] {
   pub config: Config,
 }
 
-// scene の型。scene は `Game[S]` を受け取って (状態を進めた) `Game[S]` を返す関数である。
-//
-// `scene foo(g: MyGame) -> MyGame {{ .. }}` は `Scene[MyGameState]` の値として渡せる
-// (例えば UI の `Window` の `main_scene` に。`docs/ui-api.md` の改訂版)。
-pub type Scene[S] = fn(Game[S]) -> Game[S];
+// scene の値 (`docs/scene-chain.md`)。フィクスチャ版は葉だけを持ち、連結は左を返す
+// (本物の std (`library/std/src/game/driver.biwa`) は葉の列を持ち、ドライバが辿る)。
+// scene の名前を値として使うと、コンパイラが `scene_new(id, version, 本体)` に置き換える。
+[[lang="scene"]]
+pub struct Scene[S] {
+  id: String,
+  version: Uint,
+  body: fn(Game[S]) -> Game[S],
+}
+
+[[lang="scene_new"]]
+fn scene_new[S](id: String, version: Uint, body: fn(Game[S]) -> Game[S]) -> Scene[S] {
+  Scene { id = id, version = version, body = body }
+}
+
+// `a --> b`。
+[[lang="scene_chain"]]
+fn scene_chain[S](a: Scene[S], b: Scene[S]) -> Scene[S] {
+  a
+}
+
+// `#--> next`。本物は例外でドライバまで戻る。フィクスチャは何もしない。
+[[lang="scene_goto"]]
+fn scene_goto[S](game: Game[S], next: Scene[S]) {}
 
 impl[S] Game[S] {
   // `window` は本物の std ではランタイムが組み立てて `SceneStartButton` の `on_click(window)` に渡したもの。

@@ -86,8 +86,11 @@ fn run_game(wasm: &[u8], options: &VmOptions, channels: Channels) -> Result<VmSt
     let on_click = handler(&store, start.on_click, "on_click")?;
     let main_scene = handler(&store, start.main_scene, "main_scene")?;
     let window_handle = retained_value(&mut store, start.window_handle, "WindowHandle")?;
-    let game = invoke(&mut store, on_click, &[Val::AnyRef(Some(window_handle))])?;
+    let root_scene = retained_value(&mut store, start.root_scene, "root scene")?;
+    let mut game = invoke(&mut store, on_click, &[Val::AnyRef(Some(window_handle))])?;
     store.data_mut().cast(Syscall::EnterScenePage { window: start.window });
+    // `main_scene` は std の scene のドライバで、根の scene を `Game[S]` と一緒に受け取る。
+    game.push(Val::AnyRef(Some(root_scene)));
     invoke(&mut store, main_scene, &game)?;
     store.data_mut().flush();
 

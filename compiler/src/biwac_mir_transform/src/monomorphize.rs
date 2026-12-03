@@ -524,6 +524,16 @@ impl<'a> Collector<'a> {
                 MirItem::Native(n) => n.genargs.clone(),
             };
 
+            // 外部の impl の対象型の型引数は、`.biwameta` の序数 (impl ブロックの中の位置) から
+            // `ext_loc_gen_id(0, 序数)` として作られている。項目の関数の combined genargs は impl ブロックのぶんが
+            // 先頭に同じ順で並ぶので、序数で項目の関数の型引数へ移す。
+            if !val_def_id.pkg().is_self() {
+                impl_subst = impl_subst
+                    .into_iter()
+                    .filter_map(|(g, ty)| params.get((g.local_idx() & 0x3ff) as usize).map(|p| (*p, ty)))
+                    .collect();
+            }
+
             let mut out: GenArgs = impl_subst.into_iter().collect();
 
             // 項目自身のジェネリック引数は、宣言順の位置で対応させる。

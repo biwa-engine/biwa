@@ -795,6 +795,7 @@ mod binary_operator_associativity {
                     BinOperator::Le => "<=",
                     BinOperator::Eq => "==",
                     BinOperator::Ne => "!=",
+                    BinOperator::SceneChain => "-->",
                 };
                 format!("({} {op} {})", render(&b.left), render(&b.right))
             }
@@ -823,6 +824,14 @@ mod binary_operator_associativity {
     }
 
     #[test]
+    fn scene_chain_associates_to_the_left_with_the_lowest_precedence() {
+        assert_eq!("((1 --> 2) --> 3)", parse_expr("1 --> 2 --> 3"));
+        assert_eq!("((1 == 2) --> (3 - 4))", parse_expr("1 == 2 --> 3 - 4"));
+        // `-->` は空白を挟まなくても 1 つの記号である。
+        assert_eq!("(1 --> 2)", parse_expr("1-->2"));
+    }
+
+    #[test]
     fn precedence_is_kept() {
         assert_eq!(
             "((10 - (2 * 3)) + (8 / 4))",
@@ -835,5 +844,55 @@ mod binary_operator_associativity {
     #[test]
     fn parentheses_still_group_to_the_right() {
         assert_eq!("(10 - (3 - 2))", parse_expr("10 - (3 - 2)"));
+    }
+}
+
+/// 文のブロック (`while` / `if` の本体) の中の `match` は、アームがブロック文なら `match` 文として読む。
+mod match_in_statement_blocks {
+    use biwac_base::{IdentInterner, ModId, ModPath};
+
+    fn parses(src: &str) -> bool {
+        let mod_id = ModId::new_in_self(0);
+        let mut interner = IdentInterner::new();
+        let tokens = biwac_lexer::lex(&mut interner, mod_id, src).unwrap();
+        crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner).try_parse().is_ok()
+    }
+
+    #[test]
+    fn statement_arms_with_assignments_and_empty_arms() {
+        assert!(parses(
+            "fn f(x: Option[Int]) { let w = TRUE; while w { match x { Some(v) => { w = FALSE; }, None => {} } } }"
+        ));
+        assert!(parses("fn f(x: Option[Int]) { if TRUE { match x { Some(v) => { g(v); } _ => {} } } }"));
+        // 値を返す `match` も文として書ける (`;` は省ける)。
+        assert!(parses("fn f(x: Option[Int]) { while TRUE { match x { Some(v) => g(v), None => g(0), } } }"));
+    }
+}
+
+/// `scene a = b --> c;` (連結で定義した scene)。
+mod scene_chain_definition {
+    use biwac_ast::Globals;
+    use biwac_base::{IdentInterner, ModId, ModPath};
+
+    #[test]
+    fn parses_paths_joined_by_scene_arrows() {
+        let mod_id = ModId::new_in_self(0);
+        let mut interner = IdentInterner::new();
+        let src = "scene story = prologue --> chapters::one --> ending;";
+        let tokens = biwac_lexer::lex(&mut interner, mod_id, src).unwrap();
+        let ast = crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner).try_parse().unwrap();
+        let Globals::NovelScene(scene) = &ast.globals[0] else { panic!("not a scene") };
+        assert_eq!(scene.chain.as_ref().map(Vec::len), Some(3));
+        assert!(scene.stmts.is_empty());
+    }
+
+    #[test]
+    fn rejects_other_expressions() {
+        let mod_id = ModId::new_in_self(0);
+        let mut interner = IdentInterner::new();
+        for src in ["scene s = a --> f(1);", "scene s = a --> b", "scene s = ;"] {
+            let tokens = biwac_lexer::lex(&mut interner, mod_id, src).unwrap();
+            assert!(crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner).try_parse().is_err(), "{src}");
+        }
     }
 }

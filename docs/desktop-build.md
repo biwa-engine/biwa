@@ -231,7 +231,9 @@ WebView 版:
 - Windows: WebView2 Runtime (Windows 10 1803 以降 / 11 には入っている)。
 - macOS: WasmGC が要るので、Safari 18.2 以上 (WKWebView は Safari と同じ WebKit を使う)。
   Ventura 13.7 なら Safari 18.6 まで更新できる (OS とは別の更新)。古い Safari のままだと動かない (§4)。
-- Linux: WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`)。WasmGC が動く版であること。
+- Linux: WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`)。WasmGC と wasm の例外処理 (`try_table` / exnref) が動く版であること。
+  2.52 で動くことを確かめた。Ubuntu 24.04 の初期の 2.44 は WasmGC が無く動かない (scene の連結 `-->` に例外処理を使う。
+  `scene-chain.md`)。Tauri 版は優先度が低いので、要件の版が高いのは許容している。
 
 ### runtime をビルドする (Biwa の開発者)
 

@@ -1054,5 +1054,8 @@ fn bin_op(op: BinOperator) -> BinOp {
         BinOperator::Le => BinOp::Le,
         BinOperator::Eq => BinOp::Eq,
         BinOperator::Ne => BinOp::Ne,
+        BinOperator::SceneChain => {
+            unreachable!("compiler bug: `-->` must be rewritten to `scene_chain` by biwac_scene")
+        }
     }
 }

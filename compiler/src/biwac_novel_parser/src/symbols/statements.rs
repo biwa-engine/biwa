@@ -46,6 +46,11 @@ impl<'src> NovelSourceStream<'src> {
                                     self.consume_end_scene_statment()?,
                                 )],
                             }),
+                            NCodeTkKind::MarkSceneArrow => Ok(ParsedNovelStmt::Stmts {
+                                stmts: vec![NovelStmt::SceneGoto(
+                                    self.consume_scene_goto_statement()?,
+                                )],
+                            }),
                             // WARN: 意味のある式の実行(副作用のある関数の呼び出しなど)に限定するため、
                             // パーサの段階で
                             // - <identifier> 以外禁止とする

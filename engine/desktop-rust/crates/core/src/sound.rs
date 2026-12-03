@@ -268,6 +268,8 @@ pub struct Mixer {
     sent_effect: HashMap<(u32, u8), f32>,
     commands: Vec<AudioCommand>,
     last_now: f64,
+    /// 早送りモード。論理状態だけを進め、鳴らさない (`Play` を送らない)。
+    skip: bool,
 }
 
 impl Mixer {
@@ -657,6 +659,24 @@ impl Mixer {
     /// - 未開始の有限の音は捨て、鳴っている有限の音は止める。
     /// - 未開始の無限の音はすぐ始める。
     /// - 遷移は終値で固定する。束の中の停止は実行する。
+    /// 早送りモードを切り替える。終えるときは、鳴り続けている (無限の) 音を頭から鳴らし始める。
+    /// 有限の音は早送りの中で終わっている (時計を大きく進めるため)。
+    pub fn set_skip(&mut self, on: bool, now: f64) {
+        let was = self.skip;
+        self.skip = on;
+        if was && !on {
+            let silent: Vec<u32> = self
+                .objects
+                .iter()
+                .filter(|(_, o)| !o.sounding && matches!(o.state, ObjectState::Playing { end } if end.is_infinite()))
+                .map(|(id, _)| *id)
+                .collect();
+            for id in silent {
+                self.begin(id, now, 0.0, 0);
+            }
+        }
+    }
+
     pub fn skip_sync(&mut self, now: f64) -> bool {
         let mut skipped = self.params.skip_sync(now);
         let batches = std::mem::take(&mut self.sync_batches);
@@ -865,7 +885,7 @@ impl Mixer {
         let o = self.objects.get_mut(&id).unwrap();
         o.state = ObjectState::Playing { end };
         // 長さが 0 (読めなかった) なら鳴らさない。出力に繋がっていないバスでも鳴らさない (時間は進む)。
-        if materialized && end > at && length > 0.0 {
+        if materialized && end > at && length > 0.0 && !self.skip {
             o.sounding = true;
             o.sent = (volume_db, x);
             self.commands.push(AudioCommand::Play {

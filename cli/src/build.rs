@@ -106,7 +106,11 @@ pub fn run(args: BuildArgs) -> Result<()> {
     };
 
     files::ensure_std(&project)?;
+    // scene の id と版の表 (`scenes.json`)。前回のビルドと比べて、変わった scene を一覧にする (`docs/scene-chain.md`)。
+    let scenes_path = project.generated_dir(TARGET).join("scenes.json");
+    let previous_scenes = read_scene_versions(&scenes_path);
     dev::compile(&project, args.rebuild)?;
+    print_scene_changes(&previous_scenes, &read_scene_versions(&scenes_path));
     let wasm =
         project
             .generated_dir(TARGET)
@@ -277,4 +281,49 @@ fn copy_file(from: &Path, to: &Path) -> Result<()> {
     std::fs::copy(from, to)
         .map(|_| ())
         .with_context(|| format!("failed to copy {} to {}", from.display(), to.display()))
+}
+
+/// `scenes.json` の 1 行 (`biwac_driver::write_scene_versions` が書く)。
+#[derive(serde::Deserialize)]
+struct SceneVersion {
+    id: String,
+    version: u64,
+}
+
+/// scene の id → 版。無い・読めなければ空。
+fn read_scene_versions(path: &Path) -> std::collections::BTreeMap<String, u64> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<SceneVersion>>(&text).ok())
+        .map(|list| list.into_iter().map(|s| (s.id, s.version)).collect())
+        .unwrap_or_default()
+}
+
+/// 前回のビルドと比べた scene の一覧を出す。`new` (緑)・`updated` (黄)・`not changed` (目立たない色) の順。
+/// セーブのある scene が変わると、その scene のロードは先頭からになる (`docs/save-data.md`)。
+fn print_scene_changes(
+    previous: &std::collections::BTreeMap<String, u64>,
+    current: &std::collections::BTreeMap<String, u64>,
+) {
+    if current.is_empty() {
+        return;
+    }
+    let (mut new, mut updated, mut same) = (Vec::new(), Vec::new(), Vec::new());
+    for (id, version) in current {
+        match previous.get(id) {
+            None => new.push(id),
+            Some(v) if v != version => updated.push(id),
+            Some(_) => same.push(id),
+        }
+    }
+    println!("Scenes:");
+    for id in new {
+        println!("  \x1b[32mnew\x1b[0m          {id}");
+    }
+    for id in updated {
+        println!("  \x1b[33mupdated\x1b[0m      {id}");
+    }
+    for id in same {
+        println!("  \x1b[2mnot changed  {id}\x1b[0m");
+    }
 }

@@ -122,6 +122,11 @@ export class TextBox {
    * そのクリックは送りの完了に使われてテキストは進まない
    * (canvas の `CanvasObjects.skipSync()` と同じ形)。
    */
+  /** 文字送りの途中か。 */
+  isRevealing(): boolean {
+    return this.remaining() > 0;
+  }
+
   skip(): boolean {
     if (this.remaining() === 0) {
       this.cursor = this.revealing.length;

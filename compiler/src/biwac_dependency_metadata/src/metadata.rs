@@ -15,7 +15,7 @@ pub use format::BIWAC_DEPENDENCY_METADATA_FORMAT_VERSION;
 use format::{
     BIWAC_DEPENDENCY_METADATA_MAGIC, DiskBodyOffset, DiskDepSvh, DiskExternalSymbol, DiskFileIndex,
     DiskSourceInfo, DiskSpan, DiskSymbolHeader, DiskSymbolIndex, DiskSymbolKind, DiskTy,
-    DiskTyHeader, DiskTyKind, DiskVisibility, SYMBOL_FLAG_HOST_EXPORT,
+    DiskTyHeader, DiskTyKind, DiskVisibility, SYMBOL_FLAG_HOST_EXPORT, SYMBOL_FLAG_SCENE,
 };
 use lang_item::DiskLangItem;
 use table::{LazyDiskVec, SourceFileTable, StringTable};
@@ -305,6 +305,7 @@ impl DepMetadata {
             // 属性の付与対象はトップレベルの `fn` だけなので、assoc fn には無い。
             host_export: Option<&'h str>,
             vis: biwac_hir::DeclaredVisibility,
+            is_scene: bool,
         }
         let mut top_fn_items: Vec<TopFnItem> = hir
             .vals
@@ -316,6 +317,7 @@ impl DepMetadata {
                     ValDefKind::Native(f) => (&f.name, &f.signature, f.vis),
                     ValDefKind::NovelScene(ns) => (&ns.name, &ns.signature, ns.vis),
                 };
+                let is_scene = matches!(val_kind, ValDefKind::NovelScene(_));
                 let ig = sig.impl_genargs.as_slice();
                 Some(TopFnItem {
                     val_def_id: *def_id,
@@ -324,6 +326,7 @@ impl DepMetadata {
                     impl_genargs: ig,
                     host_export: host_exports.get(*def_id),
                     vis: vis.declared,
+                    is_scene,
                 })
             })
             .collect();
@@ -565,7 +568,11 @@ impl DepMetadata {
             let offset = builder.push(&body);
             // フラグはボディから導く。別々に渡すと食い違いうるため。
             let flags = match &body {
-                SymbolBody::Fn(d) if !d.host_export.0.is_empty() => SYMBOL_FLAG_HOST_EXPORT,
+                SymbolBody::Fn(d) => {
+                    let export = if d.host_export.0.is_empty() { 0 } else { SYMBOL_FLAG_HOST_EXPORT };
+                    let scene = if d.is_scene != 0 { SYMBOL_FLAG_SCENE } else { 0 };
+                    export | scene
+                }
                 _ => 0,
             };
             hdrs.push(DiskSymbolHeader {
@@ -938,6 +945,8 @@ impl DepMetadata {
                 fn_sym,
                 &mut symbol_index,
             );
+            let mut fn_data = fn_data;
+            fn_data.is_scene = u32::from(item.is_scene);
             let body = SymbolBody::Fn(fn_data);
             push_body(
                 &mut body_builder,
@@ -1186,12 +1195,22 @@ impl DepMetadata {
         for item in &trait_impl_items {
             let empty_gen_ord: HashMap<GenDefId, u32> = HashMap::new();
             let empty_loc_gen: HashMap<LocalGenDefId, u32> = HashMap::new();
+            // impl ブロックのジェネリック引数の序数。項目の関数の combined genargs (impl ブロックのぶんが先頭) の
+            // 序数と同じにする。消費側の単相化は、この序数で対象型の突き合わせの結果を項目の関数の引数へ移す。
+            let impl_loc_gen: HashMap<LocalGenDefId, u32> = if item.imp.impl_genargs.is_empty() {
+                let mut ids: Vec<LocalGenDefId> =
+                    item.imp.impl_block_genargs.values().map(|(id, _)| *id).collect();
+                ids.sort_by_key(|id| id.value());
+                ids.into_iter().enumerate().map(|(i, id)| (id, i as u32)).collect()
+            } else {
+                item.imp.impl_genargs.iter().enumerate().map(|(i, g)| (g.def_id, i as u32)).collect()
+            };
 
             let self_ty = impl_encode_ty(
                 &impl_self_ty_of(item.ty_def_id, &item.imp.ty_genargs, &item.imp.span),
                 &ty_to_sym,
                 &empty_gen_ord,
-                &empty_loc_gen,
+                &impl_loc_gen,
                 &mod_to_file_idx,
                 &mut ext_syms,
             );
@@ -1750,6 +1769,8 @@ impl DepMetadata {
                     for n in &d.host_export.0 {
                         h.write_str(self.get_str(*n).unwrap_or(""));
                     }
+                    // scene かどうかも、依存側の値の作り方 (`scene_new`) を変えるのでインタフェースである。
+                    h.write_u32(d.is_scene);
                 }
                 SymbolBody::Trait(d) => {
                     h.write_str("trait");
@@ -1957,6 +1978,38 @@ impl DepMetadata {
             out.push((def_id, name));
         }
         Ok(out)
+    }
+
+    /// このパッケージの scene を `(ValDefId, 名前, モジュール, ソース)` として列挙する。
+    /// `pkg_id` は依存側が割り当てたパッケージ ID。
+    pub fn scenes(
+        &self,
+        pkg_id: biwac_base::PackageId,
+    ) -> Vec<(biwac_span::ValDefId, &str, biwac_base::ModPath, &str)> {
+        (0..self.sym_hdrs.len() as u32)
+            .filter_map(|sym_idx| {
+                let (name, modu, raw) = self.scene_info(sym_idx)?;
+                let def_id = biwac_span::ValDefId::new(biwac_span::DefId::new(
+                    pkg_id,
+                    biwac_span::PackageLocalDefId::new(sym_idx),
+                ));
+                Some((def_id, name, modu, raw))
+            })
+            .collect()
+    }
+
+    /// 外部パッケージの scene の名前・モジュール・ソース (版を作る元)。scene でなければ `None`。
+    pub fn scene_info(&self, sym_idx: u32) -> Option<(&str, biwac_base::ModPath, &str)> {
+        let hdr = self.sym_hdrs.get(sym_idx as usize)?;
+        if !hdr.is_scene() {
+            return None;
+        }
+        let SymbolBody::Fn(d) = self.get_symbol_body(sym_idx as usize).ok()? else {
+            return None;
+        };
+        let (name, modu) = self.symbol_mangling_info(sym_idx)?;
+        let raw = self.get_str(d.def_raw_code).ok()?;
+        Some((name, modu, raw))
     }
 
     /// 外部パッケージの fn シンボル1つを ValDefKind に変換する。
@@ -3473,5 +3526,6 @@ fn impl_encode_fn_data(
         rty,
         impl_self_ty: disk_impl_self_ty,
         host_export: DiskVec(host_export.map(|n| strings.push(n)).into_iter().collect()),
+        is_scene: 0,
     }
 }

@@ -15,6 +15,7 @@ members = [
   "src/biwac_host_export",
   "src/biwac_entrypoint",
   "src/biwac_scene",
+  "src/biwac_serialize",
   "src/biwac_dependency_fetcher",
   "src/biwac_dependency_metadata",
   "src/biwac_fingerprint",

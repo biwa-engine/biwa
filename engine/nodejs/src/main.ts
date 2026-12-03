@@ -5,6 +5,7 @@ import { Renderer } from "./engine/Renderer";
 import { SoundEngine } from "./engine/sound/SoundEngine";
 import { UIObjects } from "./engine/ui/UIObjects";
 import { runWasm } from "./engine/vm/wasm/host";
+import { checkFinished, installInputListeners } from "./engine/api/event";
 import game from "./game/entry";
 import "./style.css";
 
@@ -47,9 +48,14 @@ renderer.ticker.add((ticker) => {
   // 文字送りも同じ時計で進める (すべての MessageArea)。倍率を `objects` から借りるのは、
   // ポーズ・オート・スキップが 1 箇所の時間操作で効くようにするためである。
   ui.update(ticker.deltaMS * objects.timeScale);
+  // 文字送りと sync の演出が終わったら、入力イベント (Notify) にする。
+  checkFinished();
   // 射影し終えたものを、Canvas Element ごとの描画先に描く。
   surfaces.render();
 });
+
+// 入力 (キー・クリック・ホイール) は意味を付けずに溜め、std が `sys_timeline_wait_event` で受け取る。
+installInputListeners(host);
 
 // 以降、syscall の実装はこのコンテキストを通してエンジンを触る。
 setEngineContext({

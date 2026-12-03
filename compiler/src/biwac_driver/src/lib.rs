@@ -385,6 +385,29 @@ fn is_playable_package(pkg_root: &Path) -> bool {
 /// `arch` の切り落としでシンボルの集合がターゲットごとに変わるので、
 /// `.biwameta` も `.biwamir` もターゲット依存である。
 /// ここで分けておけば、ターゲットを切り替えても互いのキャッシュを壊さない。
+/// scene の id と版の表 (`<target>/scenes.json`)。リリースビルドが前回と比べて一覧を出すのに使う
+/// (`docs/scene-chain.md`)。scene の無いパッケージでは書かない。
+fn write_scene_versions(
+    build_dir_path: &Path,
+    target: Target,
+    scenes: &[biwac_scene::SceneVersion],
+) -> Result<(), ()> {
+    if scenes.is_empty() {
+        return Ok(());
+    }
+    let path = target_dir(build_dir_path, target).join(SCENE_VERSIONS_FILE);
+    let body: Vec<String> = scenes
+        .iter()
+        .map(|s| format!("  {{\"id\": {:?}, \"version\": {}}}", s.id, s.version))
+        .collect();
+    std::fs::write(&path, format!("[\n{}\n]\n", body.join(",\n"))).map_err(|e| {
+        eprintln!("Error: failed to write {:?}: {}", path, e);
+    })
+}
+
+/// scene の id と版の表のファイル名。CLI (`biwa build`) も読む。
+pub const SCENE_VERSIONS_FILE: &str = "scenes.json";
+
 fn target_dir(build_dir_path: &Path, target: Target) -> PathBuf {
     build_dir_path.join(target.build_subdir())
 }
@@ -551,8 +574,24 @@ fn load_analyze_and_codegen_single_package(
     let pkg_kind = pkg.pkg_kind;
     let root_mod_id = pkg.root_module.mod_id;
 
+    // 依存パッケージの scene の id と版 (依存の scene も値にできる)。
+    let ext_scenes: Vec<(biwac_span::ValDefId, biwac_scene::SceneVersion)> = external_packages
+        .iter()
+        .flat_map(|p| {
+            let pkg_name = interner.get_str(&p.ident).unwrap_or("?").to_string();
+            p.meta
+                .scenes(p.pkg_id)
+                .into_iter()
+                .map(move |(def_id, name, modu, raw)| {
+                    let id = biwac_scene::scene_id(&pkg_name, &biwac_scene::module_path(&modu), name);
+                    (def_id, biwac_scene::SceneVersion { id, version: biwac_scene::version_of(raw) })
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
     let biwac_name_resolver::ResolveOutput {
-        hir,
+        mut hir,
         lang_items,
         host_exports,
     } = biwac_name_resolver::NameResolver::new(
@@ -582,6 +621,22 @@ fn load_analyze_and_codegen_single_package(
         return Err(());
     }
     let entrypoints = entrypoints.unwrap_or_default();
+
+    // scene の名前の値と `-->` を、lang item の呼び出し (`scene_new` / `scene_chain`) に置き換える。
+    // 型推論より前に行う (scene の値の型は `Scene[S]` になる)。
+    let (scene_versions, chain_errors) = biwac_scene::lower_scene_values(
+        &mut hir,
+        &lang_items,
+        &srcs,
+        metadata.metadata.name.value(),
+        interner,
+        ext_scenes,
+    );
+    if !chain_errors.is_empty() {
+        print_errors(&chain_errors, interner, &srcs, metadata);
+        return Err(());
+    }
+    write_scene_versions(&build_dir_path, options.target, &scene_versions)?;
 
     let hir =
         biwac_type_inferrer::TyCtx::new(hir, lang_items.clone(), ext_pkgs_for_ty.clone(), interner)
@@ -1026,7 +1081,7 @@ mod tests {
         let deps: &[&str] = match pkg {
             "test1" => &["std", "color", "greeter"],
             "greeter" => &["std", "color"],
-            "scene_main" => &["std"],
+            "scene_main" | "scene_chain_def" | "scene_chain_cycle" => &["std"],
             "main_returning_window" => &["std"],
             "missing_main" => &["std"],
             "uninferable" => &["std"],
@@ -1556,6 +1611,32 @@ mod tests {
     /// エントリポイントは `fn main()` だけで、scene は `Window` の `main_scene` として渡す。
     /// `main` という名前の scene は「`main` が関数でない」として拒否する。
     /// フィクスチャの本体は型としては正しく、失敗の理由は契約違反だけである。
+    /// 連結で定義した scene (`scene a = b --> c;`) を値として使える。
+    #[test]
+    fn scene_chain_definitions_expand_where_used() {
+        ensure_fixture_deps("scene_chain_def");
+        let result = with_build_lock(|_| {
+            compile(
+                Path::new("../../assets/tests/scene_chain_def").to_path_buf(),
+                BuildOptions { force_rebuild: true, emit_mir: true, target: biwac_base::Target::Wasm },
+            )
+        });
+        assert!(result.is_ok(), "a chained scene definition must be usable as a scene value");
+    }
+
+    /// 連結で定義した scene の循環はエラー。
+    #[test]
+    fn scene_chain_cycles_are_rejected() {
+        ensure_fixture_deps("scene_chain_cycle");
+        let result = with_build_lock(|_| {
+            compile(
+                Path::new("../../assets/tests/scene_chain_cycle").to_path_buf(),
+                BuildOptions { force_rebuild: true, emit_mir: true, target: biwac_base::Target::Wasm },
+            )
+        });
+        assert!(result.is_err(), "a cyclic scene chain must be rejected");
+    }
+
     #[test]
     fn rejects_scene_main() {
         ensure_fixture_deps("scene_main");

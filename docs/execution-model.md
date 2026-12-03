@@ -1,5 +1,7 @@
 # scene の実行モデル: syscall による VM exit と再開
 
+> **ABI 6 での変更:** `sys_timeline_wait_click` (と `sleep`・`await_synced`) は無くなり、意味を付けない入力イベントの `sys_timeline_wait_event` に置き換わった。「クリックでまず文字送りを畳む」などの意味付けは std が行う (`events.md`)。以下の `wait_click` の記述は当時の設計として残している。
+
 > **注 (2026-11-19)**: TypeScript のターゲットは廃止した (issue #23)。コンパイラ・std・Web runtime から TypeScript の経路は取り除いてある。
 > 本文の TypeScript のターゲットに関する記述は、書いた当時の記録として残している。
 

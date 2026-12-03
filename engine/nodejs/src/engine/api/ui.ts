@@ -208,11 +208,17 @@ export const ValueKind = {
    * Window 以外には付けられない。
    */
   WindowHandle: 0,
+  /**
+   * Window の根の scene (std の `Scene[S]`)。scene を始めるときに `main_scene` に `Game[S]` と一緒に渡す。
+   * Window 以外には付けられない。
+   */
+  WindowRootScene: 1,
 } as const;
 
 /** 値の種類 → それを付けられる Element の kind。 */
 const VALUE_TARGETS = new Map<number, number>([
   [ValueKind.WindowHandle, ElementKind.Window],
+  [ValueKind.WindowRootScene, ElementKind.Window],
 ]);
 
 /** その種類の値を付けられる Element の kind。知らない種類なら `null`。 */

@@ -232,21 +232,20 @@ fn step7() -> Int {
   a + b + c + d + e + f + g + h + i + j + k + l  // 66
 }
 
-// scene を関数型の値にする (`docs/ui-api-impl-status.md` §19 の R2)。
-// scene は `Scene[S]` (`fn(Game[S]) -> Game[S]`) の値として渡せ、関数の値として呼べる。
+// scene を値にする (`docs/scene-chain.md`)。
+// scene の名前は `Scene[S]` の値として渡せ、`-->` で連結できる。関数として直接は呼べない。
 scene pass_through(g: MyGame) -> MyGame {{
   #endscene g
 }}
 
-fn run_scene(s: Scene[MyGameState], g: MyGame) -> MyGame {
-  s(g)
+fn chain_scene(s: Scene[MyGameState]) -> Scene[MyGameState] {
+  s --> pass_through
 }
 
 fn scene_value() -> Int {
-  let g = Game::new(game_window_new_for_host(1, 2), "fn_value", MyGameState {}, Config::default());
   let s: Scene[MyGameState] = pass_through;
-  let g2 = run_scene(s, g);
-  let g3 = run_scene(pass_through, g2);
+  let s2 = chain_scene(s);
+  let s3 = chain_scene(pass_through --> s2);
   1
 }
 
@@ -297,7 +296,7 @@ scene opening(g: MyGame) -> MyGame {{
   #let p = pick(TRUE)(n)
   #let lf = fn(x) { x * 2 }
   #let lv = lf(p)
-  #let g2 = run_scene(pass_through, g)
+  #let s2 = chain_scene(pass_through)
   Hello.
 
   #endscene g

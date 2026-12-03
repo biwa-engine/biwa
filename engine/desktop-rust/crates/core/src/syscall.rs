@@ -34,8 +34,19 @@ pub enum Syscall {
     ContentFlush { ui: UiId },
     /// 枠を空にする。
     ContentClear { ui: UiId },
-    /// クリックが来るまで止まる。
-    Wait,
+    /// イベント ([`crate::event`]) が来るまで止まり、それを返す。`mask` (`1 << kind` の和) に入るものだけを返す
+    /// (入らないものは溜めたまま)。`timeout` [ms] が過ぎたら Timeout。負なら時間切れ無し、0 ならすぐ返る。
+    WaitEvent { timeout: i32, mask: i32 },
+    /// MessageArea の文字送りを完了させる。進行中だったかを返す。
+    RevealAll { ui: UiId },
+    /// MessageArea が文字送りの途中か。
+    IsRevealing { ui: UiId },
+    /// sync 印の演出 (canvas と音) を終端にする。進行中だったかを返す。
+    CompleteSynced,
+    /// sync 印の演出が進行中か。
+    HasSynced,
+    /// 早送りモードを切り替える (`docs/save-data.md`)。早送りの間は待たず、時間で動くものは終端まで進め、音は鳴らさない。
+    SetSkip { on: bool },
 
     /// canvas にオブジェクトを置く。`id` は vm が採番済み。
     CreateObject {
@@ -51,6 +62,8 @@ pub enum Syscall {
         theta: f32,
     },
     DeleteObject { id: UiId, after: i32 },
+    /// 出力先の Canvas のオブジェクトをすべて今すぐ消す。
+    ClearCanvas { canvas: UiId },
     AddTransition {
         id: UiId,
         param: i32,
@@ -61,10 +74,6 @@ pub enum Syscall {
         duration: i32,
     },
     StartTransitions { sync: i32 },
-    /// sync 印の演出が終わるまで止まる。
-    AwaitTransitions,
-    /// エンジン時計の上で指定時間止まる。
-    Sleep { ms: i32 },
 
     /// UI Element を作る。`id` は vm が採番済み。
     UiCreate { id: UiId, kind: i32 },
@@ -135,9 +144,12 @@ pub enum Syscall {
 }
 
 impl Syscall {
-    /// 結果を待つ (ゲームを止める) syscall か。
+    /// 結果を待つ (ゲームを止めて返事を受け取る) syscall か。
     pub fn blocks(&self) -> bool {
-        matches!(self, Self::Wait | Self::AwaitTransitions | Self::Sleep { .. })
+        matches!(
+            self,
+            Self::WaitEvent { .. } | Self::RevealAll { .. } | Self::IsRevealing { .. } | Self::CompleteSynced | Self::HasSynced
+        )
     }
 
     /// 発行した直後にまとめを送り出すべきか。
@@ -155,13 +167,17 @@ impl Syscall {
             Self::ContentPushText { .. } => "sys_content_push_text",
             Self::ContentFlush { .. } => "sys_content_flush",
             Self::ContentClear { .. } => "sys_content_clear",
-            Self::Wait => "sys_timeline_wait_click",
+            Self::WaitEvent { .. } => "sys_timeline_wait_event",
+            Self::RevealAll { .. } => "sys_content_reveal_all",
+            Self::IsRevealing { .. } => "sys_content_is_revealing",
+            Self::CompleteSynced => "sys_timeline_complete_synced",
+            Self::HasSynced => "sys_timeline_has_synced",
+            Self::SetSkip { .. } => "sys_timeline_set_skip",
             Self::CreateObject { .. } => "sys_canvas_object_create",
             Self::DeleteObject { .. } => "sys_canvas_object_delete",
+            Self::ClearCanvas { .. } => "sys_canvas_clear",
             Self::AddTransition { .. } => "sys_canvas_object_add_transition",
             Self::StartTransitions { .. } => "sys_timeline_fire",
-            Self::AwaitTransitions => "sys_timeline_await_synced",
-            Self::Sleep { .. } => "sys_timeline_sleep",
             Self::UiCreate { .. } => "sys_ui_create",
             Self::UiSetProperty { .. } => "sys_ui_set_property",
             Self::UiSetPropertyWithString { .. } => "sys_ui_set_property_with_string",
@@ -199,9 +215,12 @@ pub struct SceneStart {
     pub window: UiId,
     /// SceneStartButton の `on_click` (`fn(WindowHandle) -> Game[S]`) の番号。
     pub on_click: u32,
-    /// Window の `main_scene` (`fn(Game[S]) -> Game[S]`) の番号。
+    /// Window の `main_scene` の番号。std の scene のドライバ (`fn(Game[S], Scene[S]) -> Game[S]`) である。
     pub main_scene: u32,
     /// Window に預けた std の `WindowHandle` の番号。そのまま `on_click` に渡す。
     /// 出力先 (Canvas / MessageArea) もこの中にあり、エンジンからは返さない。
     pub window_handle: u32,
+    /// Window に預けた根の scene (std の `Scene[S]`) の番号。`main_scene(game, root)` で渡す。
+    pub root_scene: u32,
 }
+

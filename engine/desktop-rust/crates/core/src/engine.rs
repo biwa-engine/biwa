@@ -8,13 +8,14 @@
 //! 画面は UI の木 (`ui.rs`) をレイアウトして (`Layouter`)、木の順に描く。
 //! 背景・画像・文字のほか、Canvas の中に canvas オブジェクトを、MessageArea の中に Message Window を描く。
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use crate::canvas::Canvas;
 use crate::content::{Fragment, MessageContent, SizeUnit};
 use crate::draw::{DrawItem, DrawList};
 use crate::geometry::{Color, Rect, Viewport};
 use crate::image::{ImageHandle, ImageRequest, normalize_asset_path};
+use crate::event::{self, CallValue, Event};
 use crate::layout::{LayoutBox, LayoutTree, Layouter};
 use crate::sound::{AudioCommand, Mixer, SoundHandle, SoundRequest};
 use crate::syscall::{SceneStart, Syscall, UiId};
@@ -44,12 +45,8 @@ pub enum Click {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum PendingCall {
-    /// クリック待ち。
-    Wait,
-    /// 残り時間 (ミリ秒) が 0 になるまで。
-    Sleep { remaining_ms: f64 },
-    /// sync 印の演出がすべて終わるまで。
-    AwaitTransitions,
+    /// イベント待ち。`remaining` [ms] が尽きたら Timeout (None なら時間切れ無し)。
+    WaitEvent { remaining: Option<f64>, mask: i32 },
 }
 
 /// 整形の結果の使い回し。中身と大きさが同じなら整形し直さない。
@@ -80,6 +77,23 @@ pub struct Engine {
     now: f64,
     call: Option<PendingCall>,
     call_finished: bool,
+    /// 終わった止まる syscall の返す値。
+    call_result: CallValue,
+    /// 溜めているイベント (scene の間だけ。上限 [`crate::event::QUEUE_LIMIT`])。
+    queue: VecDeque<Event>,
+    /// 文字送りの途中の MessageArea (終わったら Notify を出す)。
+    revealing: BTreeSet<UiId>,
+    /// sync 印の演出が進行中だったか (終わったら Notify を出す)。
+    had_sync: bool,
+    /// 押されたままのキーとボタン (フォーカスを失ったら Up を出す)。
+    held_keys: BTreeSet<i32>,
+    held_buttons: BTreeSet<i32>,
+    /// 最後に描いたフレームの、すべての Element とその範囲 (論理ピクセル、描いた順。後ろほど手前で深い)。
+    hits: Vec<(UiId, Rect)>,
+    /// 最後に描いたフレームの、ScenePage の Canvas の範囲 (論理ピクセル)。クリックの座標の基準。
+    scene_canvas: Option<Rect>,
+    /// 早送りモード (`Syscall::SetSkip`)。
+    skip: bool,
     /// 今見えている ScenePage とその出力先。scene が始まると決まる。
     scene: Option<SceneOutputs>,
     /// Message Window の整形の使い回し (MessageArea ごと)。
@@ -102,6 +116,9 @@ pub struct Engine {
     /// まだ渡していない音の読み込みの依頼。
     sound_requests: Vec<SoundRequest>,
 }
+
+/// 早送りで 1 度に進める時間 [ms] (約 2.8 時間)。有限の遷移・音・文字送りはこれで終わる。
+const FAST_FORWARD_MS: f32 = 10_000_000.0;
 
 impl Engine {
     pub fn new() -> Self {
@@ -143,7 +160,30 @@ impl Engine {
                     color: Color::from_channels(r, g, b, a),
                 });
             }
-            Syscall::ContentFlush { ui } => self.content_mut(ui)?.flush(),
+            Syscall::ContentFlush { ui } => {
+                let skip = self.skip;
+                let content = self.content_mut(ui)?;
+                content.flush();
+                if skip {
+                    // 早送りの間は文字送りをしない。
+                    content.skip();
+                }
+                // 文字送りが終わったら (何も無くてすぐ終わっても) Notify を出す。
+                self.revealing.insert(ui);
+                self.notify_finished();
+            }
+            Syscall::SetSkip { on } => {
+                // 終えるときは、早送りの間に始まった有限のもの (遷移・音・消す予定) を終端まで進めてから戻る。
+                // 残すと、早送りを終えた後に、それまでの演出が普通の速さで流れてしまう。
+                if self.skip && !on {
+                    self.fast_forward();
+                }
+                self.skip = on;
+                self.sound.set_skip(on, self.now);
+                if on {
+                    self.fast_forward();
+                }
+            }
             Syscall::ContentClear { ui } => self.content_mut(ui)?.clear(),
 
             Syscall::CreateObject { id, canvas, path, layer, x, y, width, height, alpha, theta } => {
@@ -163,6 +203,7 @@ impl Engine {
                 self.canvas.create(id, canvas, image, layer, values, natural).map_err(UiError)?;
             }
             Syscall::DeleteObject { id, after } => self.canvas.remove(id, after, self.now).map_err(UiError)?,
+            Syscall::ClearCanvas { canvas } => self.canvas.clear(canvas),
             Syscall::AddTransition { id, param, kind, val_i, val_f, after, duration } => self
                 .canvas
                 .add_transition(id, param, kind, val_i, val_f, after, duration)
@@ -170,6 +211,12 @@ impl Engine {
             Syscall::StartTransitions { sync } => {
                 self.canvas.start(sync != 0, self.now);
                 self.sound.start(sync != 0, self.now);
+                // 始まったことを覚えておく (同じ時計の 1 歩の中で終わっても、終わりの Notify を出すため)。
+                self.had_sync |= self.has_sync();
+                // 早送りの間は、発火したものをすぐ終端にする (Web の `startTransitions` と同じ)。
+                if self.skip {
+                    self.fast_forward();
+                }
             }
 
             Syscall::SoundBusCreate { bus } => self.sound.bus_create(bus).map_err(UiError)?,
@@ -230,7 +277,11 @@ impl Engine {
             Syscall::UiSetValue { id, kind, handle } => self.ui.set_value(id, kind, handle)?,
             Syscall::EnterScenePage { window } => self.scene = Some(self.ui.enter_scene_page(window)?),
 
-            Syscall::Wait | Syscall::AwaitTransitions | Syscall::Sleep { .. } => {
+            Syscall::WaitEvent { .. }
+            | Syscall::RevealAll { .. }
+            | Syscall::IsRevealing { .. }
+            | Syscall::CompleteSynced
+            | Syscall::HasSynced => {
                 return Err(UiError(format!(
                     "{} blocks and must go through begin_call",
                     syscall.name()
@@ -240,22 +291,186 @@ impl Engine {
         Ok(())
     }
 
-    /// 止まる syscall を始める。
+    /// 値を返す syscall (止まるものを含む) を始める。すぐ終われば `Done` で、値は [`Self::take_call_result`]。
     pub fn begin_call(&mut self, syscall: &Syscall) -> CallStatus {
-        let call = match *syscall {
-            Syscall::Wait => PendingCall::Wait,
-            Syscall::Sleep { ms } if ms > 0 => PendingCall::Sleep { remaining_ms: f64::from(ms) },
-            Syscall::AwaitTransitions if self.has_sync() => PendingCall::AwaitTransitions,
-            _ => return CallStatus::Done,
-        };
-        self.call = Some(call);
-        self.call_finished = false;
-        CallStatus::Pending
+        self.call_result = CallValue::Unit;
+        match *syscall {
+            Syscall::WaitEvent { timeout, mask } => {
+                if self.skip {
+                    // 早送りの間は待たない。時間で動くものを終端まで進め、溜まっているもの (Notify など) か Timeout を返す。
+                    self.fast_forward();
+                    let event = self.take_event(mask).unwrap_or(Event::TIMEOUT);
+                    self.call_result = CallValue::Event(event);
+                    return CallStatus::Done;
+                }
+                if let Some(event) = self.take_event(mask) {
+                    self.call_result = CallValue::Event(event);
+                    return CallStatus::Done;
+                }
+                if timeout == 0 {
+                    self.call_result = CallValue::Event(Event::TIMEOUT);
+                    return CallStatus::Done;
+                }
+                let remaining = (timeout > 0).then(|| f64::from(timeout));
+                self.call = Some(PendingCall::WaitEvent { remaining, mask });
+                self.call_finished = false;
+                CallStatus::Pending
+            }
+            Syscall::RevealAll { ui } => {
+                let was = self.contents.get_mut(&ui).is_some_and(MessageContent::skip);
+                self.update(0.0);
+                self.call_result = CallValue::Int(i32::from(was));
+                CallStatus::Done
+            }
+            Syscall::IsRevealing { ui } => {
+                let r = self.contents.get(&ui).is_some_and(MessageContent::is_revealing);
+                self.call_result = CallValue::Int(i32::from(r));
+                CallStatus::Done
+            }
+            Syscall::CompleteSynced => {
+                // 短絡させない。canvas も音も畳む。
+                let canvas = self.canvas.skip_sync(self.now);
+                let sound = self.sound.skip_sync(self.now);
+                if canvas || sound {
+                    self.update(0.0);
+                }
+                self.call_result = CallValue::Int(i32::from(canvas || sound));
+                CallStatus::Done
+            }
+            Syscall::HasSynced => {
+                self.call_result = CallValue::Int(i32::from(self.has_sync()));
+                CallStatus::Done
+            }
+            _ => CallStatus::Done,
+        }
     }
 
     /// 保留中の止まる syscall が終わったか。終わっていれば 1 度だけ true を返す。
     pub fn take_finished_call(&mut self) -> bool {
         std::mem::take(&mut self.call_finished)
+    }
+
+    /// 終わった syscall の返す値。
+    pub fn take_call_result(&mut self) -> CallValue {
+        std::mem::take(&mut self.call_result)
+    }
+
+    /// 早送り: エンジン時計を大きく進めて、時間で動くもの (文字送り・遷移・有限の音・消す予定) を終端にする。
+    /// 周期の遷移と無限の音は続く。
+    fn fast_forward(&mut self) {
+        for content in self.contents.values_mut() {
+            content.skip();
+        }
+        self.canvas.skip_sync(self.now);
+        self.sound.skip_sync(self.now);
+        self.update(FAST_FORWARD_MS);
+    }
+
+    // ---- イベント ----
+
+    /// `mask` に入る、いちばん古い溜まっているイベントを取り出す。
+    fn take_event(&mut self, mask: i32) -> Option<Event> {
+        let index = self.queue.iter().position(|e| e.matches(mask))?;
+        self.queue.remove(index)
+    }
+
+    /// イベントを溜める。scene の外 (タイトル画面) では溜めない。イベント待ちがそれを待っていれば終わらせる。
+    fn push_event(&mut self, event: Event) {
+        if self.scene.is_none() {
+            return;
+        }
+        if self.queue.len() >= crate::event::QUEUE_LIMIT {
+            self.queue.pop_front();
+        }
+        self.queue.push_back(event);
+        if let Some(PendingCall::WaitEvent { mask, .. }) = self.call
+            && let Some(event) = self.take_event(mask)
+        {
+            self.call_result = CallValue::Event(event);
+            self.finish_call();
+        }
+    }
+
+    /// キーが押された・離された (`key` は USB HID の Usage ID)。
+    pub fn key(&mut self, key: i32, down: bool, repeat: bool) {
+        if down {
+            self.held_keys.insert(key);
+            self.push_event(Event::new(event::kind::KEY_DOWN, key, i32::from(repeat)));
+        } else {
+            self.held_keys.remove(&key);
+            self.push_event(Event::new(event::kind::KEY_UP, key, 0));
+        }
+    }
+
+    /// ホイール (ノッチ数。下・右が正)。
+    pub fn wheel(&mut self, dy: i32, dx: i32) {
+        if dy != 0 || dx != 0 {
+            self.push_event(Event::new(event::kind::WHEEL, dy, dx));
+        }
+    }
+
+    /// ウィンドウがフォーカスを失った。押されたままのキーとボタンを離したことにする。
+    pub fn focus_lost(&mut self) {
+        for key in std::mem::take(&mut self.held_keys) {
+            self.push_event(Event::new(event::kind::KEY_UP, key, 0));
+        }
+        for button in std::mem::take(&mut self.held_buttons) {
+            self.push_event(Event::new(event::kind::CLICK_UP, button | (event::target::NONE << 8), 0));
+        }
+    }
+
+    /// マウスのボタンが押された・離された。(`x`, `y`) は画面の論理ピクセル。
+    ///
+    /// scene の間は、当たった UI Element (一番手前で一番深いもの) と ScenePage の Canvas の座標を添えてイベントにする。
+    /// エンジンは何もしない。scene の外 (タイトル画面) では、左ボタンを押すと Link・SceneStartButton を押す。
+    pub fn pointer(&mut self, button: i32, down: bool, x: f32, y: f32) -> Result<Click, UiError> {
+        if self.scene.is_none() {
+            return if down && button == event::button::LEFT { self.click_at(x, y) } else { Ok(Click::Handled) };
+        }
+        if down {
+            self.held_buttons.insert(button);
+        } else {
+            self.held_buttons.remove(&button);
+        }
+        let hit = self
+            .hits
+            .iter()
+            .rev()
+            .find(|(_, r)| x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height)
+            .map(|(id, _)| *id);
+        let (target, id) = match hit {
+            Some(id) => (event::target::UI, id as i32),
+            None => (event::target::NONE, 0),
+        };
+        let (cx, cy) = match self.scene_canvas {
+            Some(r) if r.width > 0.0 && r.height > 0.0 => (
+                (x - (r.x + r.width / 2.0)) / r.width * 100.0,
+                -(y - (r.y + r.height / 2.0)) / r.height * 100.0,
+            ),
+            _ => (0.0, 0.0),
+        };
+        let kind = if down { event::kind::CLICK_DOWN } else { event::kind::CLICK_UP };
+        self.push_event(Event { kind, a: button | (target << 8), b: id, x: cx, y: cy });
+        Ok(Click::Handled)
+    }
+
+    /// 文字送りと sync の演出が終わったら Notify を出す。
+    fn notify_finished(&mut self) {
+        let finished: Vec<UiId> = self
+            .revealing
+            .iter()
+            .copied()
+            .filter(|id| !self.contents.get(id).is_some_and(MessageContent::is_revealing))
+            .collect();
+        for id in finished {
+            self.revealing.remove(&id);
+            self.push_event(Event::new(event::kind::NOTIFY, event::notify::REVEAL_FINISHED, id as i32));
+        }
+        let has_sync = self.has_sync();
+        if self.had_sync && !has_sync {
+            self.push_event(Event::new(event::kind::NOTIFY, event::notify::SYNC_FINISHED, 0));
+        }
+        self.had_sync = has_sync;
     }
 
     /// エンジン時計を進める。
@@ -267,23 +482,19 @@ impl Engine {
         }
         self.canvas.update(self.now);
         self.sound.update(self.now);
-        let has_sync = self.has_sync();
-        match &mut self.call {
-            Some(PendingCall::Sleep { remaining_ms }) => {
-                *remaining_ms -= delta;
-                if *remaining_ms <= 0.0 {
-                    self.finish_call();
-                }
+        self.notify_finished();
+        if let Some(PendingCall::WaitEvent { remaining: Some(remaining), .. }) = &mut self.call {
+            *remaining -= delta;
+            if *remaining <= 0.0 {
+                self.call_result = CallValue::Event(Event::TIMEOUT);
+                self.finish_call();
             }
-            Some(PendingCall::AwaitTransitions) if !has_sync => self.finish_call(),
-            _ => {}
         }
     }
 
-    /// 画面の (`x`, `y`) (論理ピクセル) が押された。
+    /// 画面の (`x`, `y`) (論理ピクセル) が押された (scene の外)。
     ///
-    /// 押せる Element (Link・SceneStartButton) に当たればそれを押す。当たらなければ「進む」([`Engine::advance`])。
-    /// Link・SceneStartButton のクリックは進むには使われない (TypeScript 版でクリックを host に伝えないのと同じ)。
+    /// 押せる Element (Link・SceneStartButton) に当たればそれを押す。
     pub fn click_at(&mut self, x: f32, y: f32) -> Result<Click, UiError> {
         let hit = self
             .targets
@@ -292,7 +503,6 @@ impl Engine {
             .find(|(_, r)| x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height)
             .map(|(id, _)| *id);
         let Some(id) = hit else {
-            self.advance();
             return Ok(Click::Handled);
         };
         match self.ui.click(id)? {
@@ -301,31 +511,9 @@ impl Engine {
         }
     }
 
-    /// 「進む」(画面のクリック・Enter など)。
-    ///
-    /// 進行中のもの (文字送り・sync 印の演出) があれば、まずそれを畳む。テキストを進めるにはもう一度要る
-    /// (`engine/nodejs/src/engine/api/message.ts` の `waitForClick`)。
-    pub fn advance(&mut self) {
-        let mut skipped = false;
-        // 短絡させない。どの MessageArea の送りも、sync の演出も畳む。
-        for content in self.contents.values_mut() {
-            skipped |= content.skip();
-        }
-        skipped |= self.canvas.skip_sync(self.now);
-        skipped |= self.sound.skip_sync(self.now);
-        if skipped {
-            // 飛ばした演出を終端の値にしておく (次のフレームを待たずに)。
-            self.update(0.0);
-            return;
-        }
-        if self.call == Some(PendingCall::Wait) {
-            self.finish_call();
-        }
-    }
-
     /// 時間で動くものがあるか (無ければ描き直さずに眠ってよい)。
     pub fn is_animating(&self) -> bool {
-        matches!(self.call, Some(PendingCall::Sleep { .. } | PendingCall::AwaitTransitions))
+        matches!(self.call, Some(PendingCall::WaitEvent { remaining: Some(_), .. }))
             || self.contents.values().any(MessageContent::is_revealing)
             || self.canvas.is_animating(self.now)
             || self.sound.is_animating(self.now)
@@ -398,6 +586,8 @@ impl Engine {
         self.ensure_layout(viewport, shaper, layouter);
         let mut list = DrawList { clear: Color::BLACK, items: Vec::new() };
         self.targets.clear();
+        self.hits.clear();
+        self.scene_canvas = None;
         let Some(layout) = self.layout.take() else {
             return list;
         };
@@ -448,6 +638,9 @@ impl Engine {
                         }
                     }
                     ElementKind::Canvas => {
+                        if self.scene.is_some_and(|sc| sc.canvas == Some(id)) {
+                            self.scene_canvas = Some(b.frame);
+                        }
                         // canvas の外にはみ出した分は描かない。
                         out.push(DrawItem::Clip(Some(frame)));
                         self.canvas.draw(id, frame, out);
@@ -459,6 +652,7 @@ impl Engine {
                 if view.clickable {
                     self.targets.push((id, b.frame));
                 }
+                self.hits.push((id, b.frame));
             }
             LayoutSlot::Text(id) => {
                 if let Some(text) = &node.text {
@@ -737,30 +931,125 @@ mod tests {
         assert!(matches!(list.items[3], DrawItem::Glyph { .. }));
     }
 
-    #[test]
-    fn click_skips_then_finishes_wait() {
-        let mut e = engine_with_scene();
-        push(&mut e, "abcd", 1.0);
-        e.apply(Syscall::ContentFlush { ui: 4 }).unwrap();
-        assert_eq!(e.begin_call(&Syscall::Wait), CallStatus::Pending);
+    const ALL: i32 = 0x7f;
 
-        e.advance(); // 1 回目は送りを畳むだけ
-        assert!(!e.take_finished_call());
-        assert_eq!(glyph_count(&mut e), 4);
+    fn event(e: &mut Engine) -> Event {
+        match e.take_call_result() {
+            CallValue::Event(ev) => ev,
+            other => panic!("expected an event, got {other:?}"),
+        }
+    }
 
-        e.advance(); // 2 回目で進む
-        assert!(e.take_finished_call());
-        assert!(!e.take_finished_call());
+    fn int(e: &mut Engine) -> i32 {
+        match e.take_call_result() {
+            CallValue::Int(v) => v,
+            other => panic!("expected an int, got {other:?}"),
+        }
     }
 
     #[test]
-    fn sleep_finishes_on_engine_clock() {
-        let mut e = Engine::new();
-        assert_eq!(e.begin_call(&Syscall::Sleep { ms: 100 }), CallStatus::Pending);
+    fn wait_event_returns_queued_events_by_mask_and_times_out() {
+        let mut e = engine_with_scene();
+        // 溜まっているものはすぐ返る。mask に入らないものは溜めたまま。
+        e.key(0x28, true, false);
+        e.wheel(1, 0);
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: -1, mask: 1 << event::kind::WHEEL }), CallStatus::Done);
+        assert_eq!(event(&mut e), Event::new(event::kind::WHEEL, 1, 0));
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: -1, mask: ALL }), CallStatus::Done);
+        assert_eq!(event(&mut e), Event::new(event::kind::KEY_DOWN, 0x28, 0));
+        // 何も無ければ待つ。来たら返る。
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: -1, mask: ALL }), CallStatus::Pending);
+        e.key(0x28, false, false);
+        assert!(e.take_finished_call());
+        assert_eq!(event(&mut e), Event::new(event::kind::KEY_UP, 0x28, 0));
+        // 時間切れ (エンジン時計)。timeout 0 はすぐ返る。
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 100, mask: ALL }), CallStatus::Pending);
         e.update(60.0);
         assert!(!e.take_finished_call());
         e.update(60.0);
         assert!(e.take_finished_call());
+        assert_eq!(event(&mut e), Event::TIMEOUT);
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 0, mask: ALL }), CallStatus::Done);
+        assert_eq!(event(&mut e), Event::TIMEOUT);
+    }
+
+    #[test]
+    fn focus_loss_releases_held_keys_and_events_are_not_queued_outside_a_scene() {
+        let mut e = Engine::new();
+        e.key(0x04, true, false);
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 0, mask: ALL }), CallStatus::Done);
+        assert_eq!(event(&mut e), Event::TIMEOUT, "no scene yet");
+
+        let mut e = engine_with_scene();
+        e.key(0x04, true, false);
+        e.key(0x16, true, true);
+        e.focus_lost();
+        let mut kinds = Vec::new();
+        while e.begin_call(&Syscall::WaitEvent { timeout: 0, mask: ALL }) == CallStatus::Done {
+            let ev = event(&mut e);
+            if ev == Event::TIMEOUT {
+                break;
+            }
+            kinds.push((ev.kind, ev.a, ev.b));
+        }
+        assert_eq!(
+            kinds,
+            vec![
+                (event::kind::KEY_DOWN, 0x04, 0),
+                (event::kind::KEY_DOWN, 0x16, 1),
+                (event::kind::KEY_UP, 0x04, 0),
+                (event::kind::KEY_UP, 0x16, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn skip_mode_does_not_wait() {
+        let mut e = engine_with_scene();
+        e.apply(Syscall::SetSkip { on: true }).unwrap();
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 1000, mask: 1 }), CallStatus::Done);
+        assert_eq!(event(&mut e), Event::TIMEOUT);
+        e.apply(Syscall::SetSkip { on: false }).unwrap();
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 1000, mask: 1 }), CallStatus::Pending);
+    }
+
+    #[test]
+    fn transitions_fired_while_skipping_are_finished_and_nothing_runs_after_skip_ends() {
+        let mut e = engine_with_scene();
+        create_object(&mut e, 10, "a.png");
+        e.apply(Syscall::SetSkip { on: true }).unwrap();
+        // 早送りの間の発火 (sync 印でもそうでなくても) は、その場で終端まで進む。
+        e.apply(Syscall::AddTransition { id: 10, param: 0, kind: 1, val_i: 0, val_f: 20.0, after: 0, duration: 1000 })
+            .unwrap();
+        e.apply(Syscall::StartTransitions { sync: 0 }).unwrap();
+        assert!(!e.is_animating(), "a free transition fired while skipping must be finished at once");
+        e.apply(Syscall::AddTransition { id: 10, param: 1, kind: 1, val_i: 0, val_f: 20.0, after: 500, duration: 1000 })
+            .unwrap();
+        e.apply(Syscall::StartTransitions { sync: 1 }).unwrap();
+        assert_eq!(e.begin_call(&Syscall::HasSynced), CallStatus::Done);
+        assert_eq!(int(&mut e), 0, "a sync transition fired while skipping must be finished at once");
+        // 早送りを終えても、何も動き出さない。
+        e.apply(Syscall::SetSkip { on: false }).unwrap();
+        assert!(!e.is_animating());
+        e.update(16.0);
+        assert!(!e.is_animating());
+    }
+
+    #[test]
+    fn reveal_is_completed_on_request_and_its_end_is_notified() {
+        let mut e = engine_with_scene();
+        push(&mut e, "abcd", 1.0);
+        e.apply(Syscall::ContentFlush { ui: 4 }).unwrap();
+        assert_eq!(e.begin_call(&Syscall::IsRevealing { ui: 4 }), CallStatus::Done);
+        assert_eq!(int(&mut e), 1);
+        assert_eq!(e.begin_call(&Syscall::RevealAll { ui: 4 }), CallStatus::Done);
+        assert_eq!(int(&mut e), 1);
+        assert_eq!(glyph_count(&mut e), 4);
+        assert_eq!(e.begin_call(&Syscall::RevealAll { ui: 4 }), CallStatus::Done);
+        assert_eq!(int(&mut e), 0, "nothing left to reveal");
+        let mask = 1 << event::kind::NOTIFY;
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 0, mask }), CallStatus::Done);
+        assert_eq!(event(&mut e), Event::new(event::kind::NOTIFY, event::notify::REVEAL_FINISHED, 4));
     }
 
     fn create_object(e: &mut Engine, id: u32, path: &str) {
@@ -822,34 +1111,30 @@ mod tests {
     }
 
     #[test]
-    fn await_transitions_waits_for_sync_and_click_skips_it() {
+    fn sync_is_queried_completed_and_its_end_is_notified() {
         let mut e = engine_with_scene();
         create_object(&mut e, 10, "a.png");
         e.apply(Syscall::AddTransition { id: 10, param: 0, kind: 1, val_i: 0, val_f: 20.0, after: 0, duration: 1000 })
             .unwrap();
         e.apply(Syscall::StartTransitions { sync: 1 }).unwrap();
-        assert_eq!(e.begin_call(&Syscall::AwaitTransitions), CallStatus::Pending);
+        assert_eq!(e.begin_call(&Syscall::HasSynced), CallStatus::Done);
+        assert_eq!(int(&mut e), 1);
+        let mask = 1 << event::kind::NOTIFY;
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: -1, mask }), CallStatus::Pending);
         e.update(500.0);
         assert!(!e.take_finished_call());
         e.update(600.0);
         assert!(e.take_finished_call());
+        assert_eq!(event(&mut e), Event::new(event::kind::NOTIFY, event::notify::SYNC_FINISHED, 0));
 
-        // 演出の途中のクリック待ち: 1 回目は演出を畳むだけ、2 回目で進む。
         e.apply(Syscall::AddTransition { id: 10, param: 0, kind: 1, val_i: 0, val_f: 0.0, after: 0, duration: 1000 })
             .unwrap();
         e.apply(Syscall::StartTransitions { sync: 1 }).unwrap();
-        assert_eq!(e.begin_call(&Syscall::Wait), CallStatus::Pending);
-        e.advance();
-        assert!(!e.take_finished_call());
+        assert_eq!(e.begin_call(&Syscall::CompleteSynced), CallStatus::Done);
+        assert_eq!(int(&mut e), 1);
         assert!(!e.is_animating());
-        e.advance();
-        assert!(e.take_finished_call());
-    }
-
-    #[test]
-    fn await_without_sync_returns_at_once() {
-        let mut e = engine_with_scene();
-        assert_eq!(e.begin_call(&Syscall::AwaitTransitions), CallStatus::Done);
+        assert_eq!(e.begin_call(&Syscall::HasSynced), CallStatus::Done);
+        assert_eq!(int(&mut e), 0);
     }
 
     /// 画面の右半分を SceneStartButton、ほかを画面全体に置くレイアウト。
@@ -878,6 +1163,7 @@ mod tests {
             Syscall::UiSetHandler { id: 1, kind: 0, handle: 10 },
             Syscall::UiSetHandler { id: 6, kind: 1, handle: 11 },
             Syscall::UiSetValue { id: 1, kind: 0, handle: 12 },
+            Syscall::UiSetValue { id: 1, kind: 1, handle: 13 },
             Syscall::UiPushChild { parent: 5, child: 6 },
             Syscall::UiPushChild { parent: 1, child: 5 },
         ];
@@ -886,12 +1172,24 @@ mod tests {
         }
         e.frame(Viewport::new(100.0, 100.0, 1.0), &mut Mono, &mut ButtonOnRight);
         let Click::StartScene(start) = e.click_at(75.0, 50.0).unwrap() else { panic!("the button was not hit") };
-        assert_eq!((start.on_click, start.main_scene, start.window_handle), (11, 10, 12));
+        assert_eq!((start.on_click, start.main_scene, start.window_handle, start.root_scene), (11, 10, 12, 13));
 
-        // ボタンの外のクリックは「進む」(クリック待ちを終わらせる)。
-        assert_eq!(e.begin_call(&Syscall::Wait), CallStatus::Pending);
+        // ボタンの外のクリックは何もしない。
         assert_eq!(e.click_at(25.0, 50.0).unwrap(), Click::Handled);
-        assert!(e.take_finished_call());
+    }
+
+    #[test]
+    fn clicks_in_a_scene_become_events_with_the_deepest_element_and_canvas_coordinates() {
+        let mut e = engine_with_scene();
+        e.frame(Viewport::new(100.0, 100.0, 1.0), &mut Mono, &mut ButtonOnRight);
+        e.pointer(event::button::RIGHT, true, 75.0, 25.0).unwrap();
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 0, mask: ALL }), CallStatus::Done);
+        let ev = event(&mut e);
+        assert_eq!(ev.kind, event::kind::CLICK_DOWN);
+        assert_eq!(ev.a & 0xff, event::button::RIGHT);
+        assert_eq!(ev.a >> 8, event::target::UI);
+        assert!(ev.b > 0);
+        assert!((ev.x - 25.0).abs() < 1e-3 && (ev.y - 25.0).abs() < 1e-3, "{ev:?}");
     }
 
     #[test]
@@ -927,13 +1225,11 @@ mod tests {
         let requests = e.take_sound_requests();
         assert_eq!(requests.len(), 1, "the same path is loaded once");
         e.sound_loaded(requests[0].sound, Some(1000.0));
-        assert_eq!(e.begin_call(&Syscall::AwaitTransitions), CallStatus::Pending);
         e.update(10.0);
         assert!(e.take_audio_commands().iter().any(|c| matches!(c, AudioCommand::Play { object: 1, .. })));
-        assert!(!e.take_finished_call());
-        // クリックは鳴っている有限の音を止めて、待ちを終わらせる。
-        e.advance();
-        assert!(e.take_finished_call());
+        // 畳むと鳴っている有限の音を止める。
+        assert_eq!(e.begin_call(&Syscall::CompleteSynced), CallStatus::Done);
+        assert_eq!(int(&mut e), 1);
         assert!(e.take_audio_commands().contains(&AudioCommand::Stop { object: 1 }));
     }
 }

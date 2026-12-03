@@ -1,0 +1,13 @@
+[package]
+name = "biwac_serialize"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+biwac_base = { path = "../biwac_base"}
+biwac_ast = { path = "../biwac_ast"}
+biwac_span = { path = "../biwac_span"}
+
+[dev-dependencies]
+biwac_lexer = { path = "../biwac_lexer"}
+biwac_parser = { path = "../biwac_parser"}

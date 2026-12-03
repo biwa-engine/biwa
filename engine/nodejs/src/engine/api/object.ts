@@ -1,4 +1,6 @@
 import { engine } from "./context";
+import { markSyncStarted } from "./event";
+import { fastForward, isSkipping } from "./skip";
 import { isIntegerParam } from "./transition";
 
 /**
@@ -44,6 +46,11 @@ export function deleteObject(id: number, after: number): void {
   engine().objects.remove(id, after);
 }
 
+/** 出力先の Canvas のオブジェクトをすべて今すぐ消す (std が scene の切れ目で呼ぶ)。 */
+export function clearCanvas(canvasId: number): void {
+  engine().objects.clear(canvasId);
+}
+
 /** 次の `startTransitions` に備えて遷移を積む。積むだけで何も起きない。 */
 export function addTransition(
   id: number,
@@ -71,14 +78,10 @@ export function startTransitions(sync: number): void {
   // 音の開始・停止・遷移も同じ発火で始まる (`docs/sound.md`)。
   sound.mixer.start(sync !== 0, objects.clock);
   sound.flush();
+  // 始まったことを覚えておく (次のフレームを待たずに終わっても、終わりの Notify を出すため)。
+  markSyncStarted();
+  // 早送りの間は、発火したものをすぐ終端にする。
+  if (isSkipping()) fastForward();
 }
 
-/** sync 印の演出 (と sync 印で始めた有限の音) がすべて終わるまでシーンを止める。 */
-export function awaitTransitions(): Promise<void> {
-  return engine().objects.awaitSync();
-}
 
-/** エンジン時計の上で `ms` ミリ秒シーンを止める (ポーズ中は進まない)。 */
-export function sleep(ms: number): Promise<void> {
-  return engine().objects.sleep(ms);
-}

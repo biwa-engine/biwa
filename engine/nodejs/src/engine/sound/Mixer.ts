@@ -131,6 +131,8 @@ export class Mixer {
   private readonly sentBus = new Map<number, number>();
   private readonly sentEffect = new Map<string, number>();
   private commands: AudioCommand[] = [];
+  /** 早送りモード。論理状態だけを進め、鳴らさない (`play` を送らない)。 */
+  private skipping = false;
   private lastNow = 0;
 
   // --- バス ---------------------------------------------------------------
@@ -429,6 +431,21 @@ export class Mixer {
     });
   }
 
+  /**
+   * 早送りモードを切り替える。終えるときは、鳴り続けている (無限の) 音を頭から鳴らし始める。
+   * 有限の音は早送りの中で終わっている (時計を大きく進めるため)。ネイティブの `sound.rs` の `set_skip` と同じ。
+   */
+  setSkip(on: boolean, now: number): void {
+    const was = this.skipping;
+    this.skipping = on;
+    if (!was || on) return;
+    for (const [id, o] of [...this.objects]) {
+      if (!o.sounding && o.state.kind === "playing" && !Number.isFinite(o.state.end)) {
+        this.begin(id, now, 0, 0);
+      }
+    }
+  }
+
   /** クリックで sync 印のものを畳む。畳むものがあったかを返す。 */
   skipSync(now: number): boolean {
     let skipped = this.params.skipSync(now);
@@ -600,7 +617,7 @@ export class Mixer {
     const volumeDb = this.value(obj(id), ObjectParam.Volume);
     const x = this.value(obj(id), ObjectParam.X);
     o.state = { kind: "playing", end };
-    if (materialized && end > at && length > 0) {
+    if (materialized && end > at && length > 0 && !this.skipping) {
       o.sounding = true;
       o.sent = [volumeDb, x];
       this.commands.push({

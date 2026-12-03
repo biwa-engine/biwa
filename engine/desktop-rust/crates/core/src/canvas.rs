@@ -74,6 +74,15 @@ impl Canvas {
         Ok(())
     }
 
+    /// 出力先 `canvas` のオブジェクトをすべて今すぐ消す (std が scene の切れ目で呼ぶ)。消す予定のものも消す。
+    pub fn clear(&mut self, canvas: UiId) {
+        let ids: Vec<UiId> = self.objects.iter().filter(|(_, o)| o.canvas == canvas).map(|(id, _)| *id).collect();
+        for id in ids {
+            self.objects.remove(&id);
+            self.params.remove(id);
+        }
+    }
+
     /// 次の `start` に備えて遷移を積む。
     #[allow(clippy::too_many_arguments)]
     pub fn add_transition(
@@ -225,6 +234,20 @@ mod tests {
 
     fn x_of(c: &Canvas) -> f64 {
         c.at(1, Param::X)
+    }
+
+    #[test]
+    fn clear_removes_only_the_objects_of_that_canvas() {
+        let mut c = canvas_with_object();
+        c.create(2, 100, IMG, 0, [0.0; 6], None).unwrap();
+        c.create(3, 200, IMG, 0, [0.0; 6], None).unwrap();
+        c.remove(2, 1000, 0.0).unwrap();
+        c.clear(100);
+        assert!(c.add_transition(1, Param::X as i32, Curve::Linear as i32, 0, 1.0, 0, 0).is_err());
+        assert!(c.add_transition(2, Param::X as i32, Curve::Linear as i32, 0, 1.0, 0, 0).is_err());
+        assert!(c.add_transition(3, Param::X as i32, Curve::Linear as i32, 0, 1.0, 0, 0).is_ok());
+        // 消したものの id は使い直せる。
+        c.create(1, 100, IMG, 0, [0.0; 6], None).unwrap();
     }
 
     #[test]

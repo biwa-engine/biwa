@@ -348,4 +348,14 @@ lang_item_table!(
     // コンパイラは "..." を、線形メモリの静的プール上の位置 (UTF-8 の先頭とバイト長) と
     // コードポイント数を渡すこの関数の呼び出しに落とす。
     StringStatic, "string_static", LangItemKind::Fn, LangItemGenericRequirement::Exact(0);
+
+    // scene の値 `Scene[S]` (`docs/scene-chain.md`)。scene の名前を値として使うと、この型になる。
+    Scene,      "scene",       LangItemKind::Ty, LangItemGenericRequirement::Exact(1);
+    // `fn[S](id: String, version: Uint, body: fn(Game[S]) -> Game[S]) -> Scene[S]`。
+    // コンパイラは scene の名前を値として使う位置を、この呼び出しに置き換える (`biwac_scene`)。
+    SceneNew,   "scene_new",   LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
+    // `a --> b` の展開先 `fn[S](a: Scene[S], b: Scene[S]) -> Scene[S]`。
+    SceneChain, "scene_chain", LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
+    // scene の中の `#--> x` の展開先 `fn[S](game: Game[S], next: Scene[S])`。戻らない。
+    SceneGoto,  "scene_goto",  LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
 );

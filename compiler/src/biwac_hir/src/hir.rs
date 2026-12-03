@@ -41,6 +41,10 @@ pub struct Hir {
     // 外部パッケージの値は予め登録される
     pub vals: HashMap<ValDefId, ValDefKind>,
 
+    /// 連結で定義した scene (`scene a = b --> c;`)。`vals` には入らない。
+    /// 右辺は scene (か別の連結の scene) を指す変数の式で、使う位置で `scene_chain` に展開される (`biwac_scene`)。
+    pub scene_chains: HashMap<ValDefId, SceneChainDef>,
+
     // 型の定義とその実装
     // e.g.) struct, enum
     // ほとんど、型名前空間 type namespace 内の一意なシンボルの集合と言える
@@ -273,6 +277,7 @@ impl Hir {
             pkg_name,
             packages: pkg_names,
             vals,
+            scene_chains: HashMap::new(),
             tys,
             ty_aliases,
             variant_owners,
@@ -351,4 +356,13 @@ impl DepsRecorder {
     pub fn depended_vals(&self) -> &HashSet<ValDefId> {
         &self.depended_vals
     }
+}
+
+/// 連結で定義した scene (`scene a = b --> c;`)。
+#[derive(Debug, Clone)]
+pub struct SceneChainDef {
+    pub name: crate::Ident,
+    /// 右辺の scene を指す変数の式 (`Primary::Variable`)。
+    pub parts: Vec<crate::Expr>,
+    pub span: Span,
 }

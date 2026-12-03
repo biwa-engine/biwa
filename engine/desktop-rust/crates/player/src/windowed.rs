@@ -234,7 +234,7 @@ impl Player {
                         println!("  {call:?}");
                     }
                     match self.engine.begin_call(&call) {
-                        CallStatus::Done => reply.done(),
+                        CallStatus::Done => reply.done_with(self.engine.take_call_result()),
                         CallStatus::Pending => self.pending = Some(reply),
                     }
                 }
@@ -335,7 +335,7 @@ impl Player {
         if self.engine.take_finished_call()
             && let Some(reply) = self.pending.take()
         {
-            reply.done();
+            reply.done_with(self.engine.take_call_result());
         }
     }
 
@@ -423,19 +423,15 @@ impl App for Player {
                 }
                 self.request_redraw();
             }
-            Event::Click { x, y } => {
-                // ウィンドウの論理ピクセルから、ゲームの画面の論理ピクセルへ。
-                let position = match self.size {
-                    Some(size) => Letterbox::new(self.screen, size).to_screen(x, y, size.scale as f32),
-                    None => Some((x, y)),
+            Event::Pointer { button, down, x, y } => {
+                // ウィンドウの論理ピクセルから、ゲームの画面の論理ピクセルへ。帯の上は画面の外 (何にも当たらない)。
+                let (x, y) = match self.size {
+                    Some(size) => {
+                        Letterbox::new(self.screen, size).to_screen(x, y, size.scale as f32).unwrap_or((-1.0, -1.0))
+                    }
+                    None => (x, y),
                 };
-                let Some((x, y)) = position else {
-                    // 帯の上。どの要素にも当たらないクリックと同じく「進む」。
-                    self.engine.advance();
-                    self.after_input();
-                    return Flow::Continue;
-                };
-                match self.engine.click_at(x, y) {
+                match self.engine.pointer(button, down, x, y) {
                     Ok(Click::StartScene(start)) => {
                         if let Some(vm) = &self.vm {
                             vm.send(HostCommand::StartScene(start));
@@ -446,8 +442,19 @@ impl App for Player {
                 }
                 self.after_input();
             }
-            Event::Advance => {
-                self.engine.advance();
+            Event::Key { code, down, repeat } => {
+                // HID に番号の無いキーはゲームに渡さない。
+                if let Some(key) = biwa_player_core::event::hid_of_code(&code) {
+                    self.engine.key(key, down, repeat);
+                    self.after_input();
+                }
+            }
+            Event::Wheel { dy, dx } => {
+                self.engine.wheel(dy, dx);
+                self.after_input();
+            }
+            Event::FocusLost => {
+                self.engine.focus_lost();
                 self.after_input();
             }
             Event::Woken => {

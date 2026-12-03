@@ -1,4 +1,6 @@
 import { engine } from "./context";
+import { revealStarted } from "./event";
+import { isSkipping } from "./skip";
 
 /**
  * Message Window へ content を積む。
@@ -35,6 +37,10 @@ export function pushContentText(
  */
 export function flushContent(uiId: number): void {
   engine().ui.messageArea(uiId)?.flush();
+  // 早送りの間は文字送りをしない。
+  if (isSkipping()) engine().ui.skipMessageAreas();
+  // 文字送りが終わったら (何も無くてすぐ終わっても) Notify を出す。
+  revealStarted(uiId);
 }
 
 /**
@@ -49,40 +55,4 @@ export function flushContent(uiId: number): void {
  */
 export function clearContent(uiId: number): void {
   engine().ui.messageArea(uiId)?.clear();
-}
-
-/**
- * クリックが来るまで待つ。
- *
- * syscall `sys_timeline_wait_click` の実装。Promise を返すので `vm/wasm/host.ts` はこれを await し、
- * 解決するまで Worker を起こさない (= scene は止まったまま)。
- *
- * **進行中のものがあれば、クリックはまずそれを完了させる。**
- * 文字送りの途中なら残りを全部出し、sync 印の演出が走っていれば終端へ飛ばす。
- * テキストを進めるにはもう一度クリックが要る。
- * 独立に走らせている演出 (背景のパン、常時のゆらぎ) はこれに巻き込まれない。
- *
- * 2 つを 1 回のクリックで畳むのは、両方が走っているときに
- * 3 回クリックさせないためである。利用者から見た規則は
- * 「進行中のものがあれば 1 回目で畳み、次で進む」で一貫する。
- */
-export function waitForClick(): Promise<void> {
-  const { host, ui, objects, sound } = engine();
-
-  return new Promise((resolve) => {
-    const onClick = (): void => {
-      // 短絡させない。どちらも必ず試す。
-      // クリックはどの出力先にも属さないので、文字送りはすべての MessageArea で畳む。
-      const skippedText = ui.skipMessageAreas();
-      const skippedSync = objects.skipSync();
-      // sync 印で始めた音も畳む (未開始の有限の音は捨て、鳴っている有限の音は止め、無限の音はすぐ始める)。
-      const skippedSound = sound.mixer.skipSync(objects.clock);
-      sound.flush();
-      if (skippedText || skippedSync || skippedSound) return;
-
-      host.removeEventListener("click", onClick);
-      resolve();
-    };
-    host.addEventListener("click", onClick);
-  });
 }

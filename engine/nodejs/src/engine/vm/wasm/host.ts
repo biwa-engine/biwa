@@ -4,18 +4,18 @@
  * scene の中断は Worker のブロック (`Atomics.wait`) で起きる。
  */
 
+import { setSkip } from "../../api/skip";
+import { completeSynced, hasSynced, isRevealing, revealAll, waitEvent } from "../../api/event";
 import {
   clearContent,
   flushContent,
   pushContentText,
-  waitForClick,
 } from "../../api/message";
 import {
   addTransition,
-  awaitTransitions,
   createObject,
   deleteObject,
-  sleep,
+  clearCanvas,
   startTransitions,
 } from "../../api/object";
 import {
@@ -105,7 +105,12 @@ function createHandlers(): Record<string, SyscallHandler> {
 
     sys_content_clear: (uiId: number) => clearContent(uiId),
 
-    sys_timeline_wait_click: () => waitForClick(),
+    sys_timeline_wait_event: (timeoutMs: number, mask: number) => waitEvent(timeoutMs, mask),
+    sys_timeline_complete_synced: () => completeSynced(),
+    sys_timeline_has_synced: () => hasSynced(),
+    sys_content_reveal_all: (uiId: number) => revealAll(uiId),
+    sys_content_is_revealing: (uiId: number) => isRevealing(uiId),
+    sys_timeline_set_skip: (on: number) => setSkip(on !== 0),
 
     sys_canvas_object_create: (
       id: number,
@@ -121,6 +126,7 @@ function createHandlers(): Record<string, SyscallHandler> {
     ) => createObject(id, canvasId, path, layer, x, y, w, h, alpha, theta),
 
     sys_canvas_object_delete: (id: number, after: number) => deleteObject(id, after),
+    sys_canvas_clear: (canvasId: number) => clearCanvas(canvasId),
 
     sys_canvas_object_add_transition: (
       id: number,
@@ -134,9 +140,7 @@ function createHandlers(): Record<string, SyscallHandler> {
 
     sys_timeline_fire: (sync: number) => startTransitions(sync),
 
-    sys_timeline_await_synced: () => awaitTransitions(),
 
-    sys_timeline_sleep: (ms: number) => sleep(ms),
 
     // ファイル (`api/fs.ts`)。Worker が wasm の memory との受け渡しをする (`worker.ts` の `fsSyscall`)。
     // 読みは全体の長さだけを返し、中身は `__biwa_fs_take` で分けて渡す。

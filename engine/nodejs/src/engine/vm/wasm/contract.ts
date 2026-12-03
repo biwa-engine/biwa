@@ -69,20 +69,24 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   /** 枠を空にする。時機を決めるのは std であってエンジンではない。 */
   sys_content_clear: "cast",
   /** クリックが来るまで止まる。 */
-  sys_timeline_wait_click: "call",
+  sys_timeline_wait_event: "call",
+  sys_timeline_complete_synced: "call",
+  sys_timeline_has_synced: "call",
+  sys_content_reveal_all: "call",
+  sys_content_is_revealing: "call",
+  sys_timeline_set_skip: "cast",
 
   /** canvas にオブジェクトを置く。id を返すが、止まらない。 */
   sys_canvas_object_create: "alloc",
   /** オブジェクトを消す。 */
   sys_canvas_object_delete: "cast",
+  sys_canvas_clear: "cast",
   /** 次の発火に備えて遷移を積む。 */
   sys_canvas_object_add_transition: "cast",
   /** 積まれた遷移を発火する。 */
   sys_timeline_fire: "cast",
   /** sync 印の演出が終わるまで止まる。 */
-  sys_timeline_await_synced: "call",
   /** エンジン時計の上で指定時間止まる。 */
-  sys_timeline_sleep: "call",
 
   // UI Element (`docs/ui-api.md`)。kind の番号は `api/ui.ts` が正で、
   // wasm 側の std はそれを `.wat` に直書きしている。
@@ -216,6 +220,6 @@ export const FLUSH_AFTER_CAST: ReadonlySet<string> = new Set([
   "sys_timeline_fire",
 ]);
 
-// NOTE: `sys_content_flush` はここに要らない。直後に `sys_timeline_wait_click` が来て、
+// NOTE: `sys_content_flush` はここに要らない。直後に `sys_timeline_wait_event` が来て、
 // `call` は必ず溜めてある cast を先に流すためである (`bridge.ts`)。
 // 「flush はするが待たない」API を std が持ったら、ここに足すこと。
