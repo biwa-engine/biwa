@@ -32,6 +32,10 @@ import std::option::Option;
 import std::option::Option::Some;
 import std::option::Option::None;
 import std::game::ui::percent;
+import std::game::ui::Checkbox;
+import std::game::ui::RadioGroup;
+import std::game::ui::Slider;
+import std::game::ui::NumberInput;
 import std::game::ui::vw;
 import std::game::ui::vh;
 import std::game::canvas::Cw;
@@ -91,6 +95,23 @@ fn button(text: String, color: Color, on_click: fn(WindowHandle, UiEvent[NoValue
         text_weight(700).
         text_color(Color::white()).
         on_click(on_click)
+}
+
+fn speeds() -> Vec[String] {
+    let v: Vec[String] = Vec::of("遅い");
+    v.push("普通");
+    v.push("速い");
+    v
+}
+
+// 説明の文字。
+fn label(text: String) -> MyUi {
+    Box::new().text(text).text_size(vh(3.0)).text_color(Color::white()).margin_top(vh(2.0)).into()
+}
+
+// 後から `set_text` で書き換える文字。
+fn label_with_id(text: String, id: String) -> MyUi {
+    Box::new().id(id).text(text).text_size(vh(3.0)).text_color(Color::white()).margin_left(vw(2.0)).into()
 }
 
 // Page の見出し。
@@ -201,6 +222,7 @@ fn main() {
         id("load").
         into();
     let link_to_config: MyUi = Link::new("config").
+        id("config").
         width(vw(30.0)).
         height(vh(8.0)).
         margin_top(vh(1.0)).
@@ -232,8 +254,46 @@ fn main() {
         text_weight(700).
         text_color(Color::white()).
         into();
+    // 入力 UI。BGM の音量は -40〜0 dB。他は値を横の文字に出すだけ。
+    let bgm_volume: MyUi = Slider::new(-40.0, 0.0, 0.0).
+        id("bgm volume").
+        on_change(fn (window: WindowHandle, ev: UiEvent[Float]) {
+            let sound = window.sound();
+            sound.set_volumes(sound.volumes().with_bgm(Volume::db(ev.element().value())));
+        }).
+        into();
+    let check: MyUi = Checkbox::new(FALSE).
+        id("check").
+        on_change(fn (window: WindowHandle, ev: UiEvent[Bool]) {
+            if ev.element().value() {
+                window.set_text("check label", "ON");
+            } else {
+                window.set_text("check label", "OFF");
+            }
+        }).
+        into();
+    let speed: MyUi = RadioGroup::new(speeds(), 1).
+        id("speed").
+        on_change(fn (window: WindowHandle, ev: UiEvent[Uint]) {
+            if ev.element().value() == 0 {
+                window.set_text("speed label", "遅いを選んだ");
+            } else {
+                if ev.element().value() == 1 {
+                    window.set_text("speed label", "普通を選んだ");
+                } else {
+                    window.set_text("speed label", "速いを選んだ");
+                }
+            }
+        }).
+        into();
+    let count: MyUi = NumberInput::new(3, 0, 10).id("count").into();
     let config_menu: MyUi = Vertical::new(Vec::new()).
         push(heading("CONFIG")).
+        push(label("BGM の音量")).
+        push(bgm_volume).
+        push(Horizontal::new(Vec::of(check)).push(label_with_id("OFF", "check label")).margin_top(vh(2.0)).into()).
+        push(Horizontal::new(Vec::of(speed)).push(label_with_id("", "speed label")).margin_top(vh(2.0)).into()).
+        push(count).
         push(link_to_main).
         width(vw(40.0)).
         margin_left(vw(5.0)).
