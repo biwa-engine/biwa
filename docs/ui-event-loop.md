@@ -1,0 +1,80 @@
+# UI とイベントループ (ABI 7)
+
+UI の意味はすべて std が持つ。ランタイムが知るのは要素の木・property (`visibility` を含む)・押された要素とその中の座標だけで、
+Page も、ボタンを押したら何が起こるかも知らない。設計の経緯は開発メモ (`biwa-event-handling.md`) にある。
+
+## 流れ
+
+ゲームは `fn main()` の中で動き続ける。`main` が返るとゲームが終わる (ウィンドウが閉じる)。
+
+```biwa
+fn main() {
+    let scene_page = ScenePage::new(canvas.canvas_id(), message_area.message_area_id(), Vec::of(body)).
+        on_load(start_game);
+    Window::new(scene_page, Vec::new()).
+        push(Page::new("title", Vec::of(title_menu))).
+        push(Page::new("menu", Vec::of(menu)).on_load(refresh_slots)).
+        show();   // イベントを待ち続ける。閉じる要求で返る
+}
+
+// ゲームの画面を見せたときに呼ばれる。
+fn start_game(window: WindowHandle, save: Option[SaveData]) {
+    match save {
+        Some(s) => { match Game::load(window, s) { Some(g) => { g.exec(story); }, None => {} } },
+        None => { let g: MyGame = Game::new(window, "my game", MyState {}); g.exec(story); },
+    }
+    window.load_page("title");   // ゲームが終わったら (やめたら) タイトルへ
+}
+```
+
+- `Window::show()` は木を作り (Window → Layers → [ScenePage, Page...]。ScenePage がいちばん奥)、`wait_event` のループを回す。
+  最初は先頭の Page を見せる。Page が 1 つも無ければ、ScenePage を見せてその `on_load` を `None` で呼ぶ (ヘッドレス向け)。
+- ハンドラ (`on_click`・`on_change`・`on_load`) はこのループ (かゲームの中の待ち) から wasm の中で呼ばれる。
+  ランタイムに関数を預けることは無い。
+- 閉じる要求 (`Close`) でループを抜ける。ゲームの実行中なら、ゲームを抜けて (`exec` から返り)、`on_load` の続きの遷移は行わずにループを抜ける。
+
+## ハンドラと要素
+
+- `Box::on_click(fn(WindowHandle, UiEvent[NoValue]))`。左ボタンを要素の上で押し、同じ要素の上で離したときに呼ぶ。
+- 押された要素から親へ辿り、押したときの動きを持ついちばん近い要素が受け取る (ボタンの中の文字や画像を押しても、ボタンが受け取る)。
+- `UiEvent[U]`: `ev.element().id() -> Option[String]` (要素に付けた id)、`ev.element().value() -> U` (要素の値。値の無い要素は `NoValue`)。
+  クロージャが無いので、1 つの関数を複数の要素で使うときは id で見分ける。
+- `Link::new(page)`: 押すとその Page を見せる std の部品 (ランタイムから見れば Box)。
+- `window.set_text(id, text)` / `window.set_visible(id, Bool)`: id で要素を引いて書き換える (スロットの見出しなど)。
+  id は Window の中で一意にすること。
+- `window.sound()`: 音量の設定 (設定画面から `set_volumes`)。
+
+## 遷移
+
+`window.load_page(name)` / `window.load_scene_page(Option[SaveData])` は予約で、ハンドラが返ってから行う (スタックは積み増さない)。
+
+| | ゲームの外 | ゲームの実行中 |
+|---|---|---|
+| `load_page(name)` | その Page だけを見せ、`on_load` を呼ぶ | その Page を ScenePage の手前に重ねる (ゲームは待ちのまま) |
+| `load_scene_page(None)` | ScenePage を見せ、`on_load(window, None)` を呼ぶ | 重ねていた Page を隠す (ゲームに戻る) |
+| `load_scene_page(Some(save))` | ScenePage を見せ、`on_load(window, Some(save))` を呼ぶ | そのセーブをロードする |
+| `quit_game()` | 何もしない | ゲームを抜ける (`exec` から返る) |
+
+- ゲームの中の待ち (`>>`・選択・演出の終わり) も UI のイベントを配る。Page を重ねている間は、ゲームの入力 (進む・バックログなど) と
+  オートの時間切れを使わない。押したときの動きを持つ要素へのクリックは「進む」に使わない。
+- セーブは `window.save_slots()` (`save-data.md`)。
+
+## 入力 UI
+
+std が Box・Horizontal・Vertical とイベントで組む。値が変わると `on_change(window, UiEvent[V])` を呼ぶ。
+
+| 部品 | `V` | |
+|---|---|---|
+| `Checkbox::new(checked)` | `Bool` | 押すと切り替わる |
+| `RadioGroup::new(options, selected)` | `Uint` | 項目を縦に並べる。選んだ番号 (0 から) |
+| `Slider::new(min, max, value)` | `Float` | `steps` (既定 20) 個の目盛り。押したところ・押したまま動かしたところの値 |
+| `NumberInput::new(value, min, max)` | `Int` | `-` / `+` で `step` (既定 1) ずつ |
+
+スライダーは、押した目盛りとその中の座標 (押している間はその目盛りをつかみ、外の座標も来る) から全体の中の位置を求める。
+テキスト入力は別の段 (IME のイベントが要る)。
+
+## ランタイム
+
+- 要素の種類: Window・Page・Box・Horizontal・Vertical・HorizontalGrid・Image・Canvas・MessageArea・Layers。
+- property `visibility` (18): `u1` が 0 なら visible、1 なら hidden。hidden の部分木は描かず、当たらない (場所は占める)。
+- イベントは `events.md`。

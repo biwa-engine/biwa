@@ -25,15 +25,11 @@ biwa dev --platform web --web-runtime <this>/dist-runtime   # 別の端末で、
 (TypeScript のターゲットは issue #23 で廃止した)。
 ゲームは `src/game/entry.ts` が読み込み、`src/main.ts` が Worker で走らせる。起動の流れはこうである:
 
-1. `__biwa_entrypoint` (= `fn main()`) を呼ぶ。ランタイムが名前で呼ぶゲーム側の関数はこれだけである。ゲーム側がその中で `Window[S]` を組み立てて
+1. `__biwa_entrypoint` (= `fn main()`) を呼ぶ。ランタイムが名前で呼ぶゲーム側の関数はこれだけである。ゲーム側がその中で `Window` を組み立てて
    `show()` し、UI の syscall が出る。**エンジンは UI を何も置かない**。
-   Window は scene を映すページ (`ScenePage`) と scene 本体 (`main_scene` のハンドラ) を
-   Page より先に持っていなければならず、欠けていればゲームを止める (`UiContractError`)
-2. SceneStartButton が押されるのを待つ (`UIObjects.setSceneStarter`)
-3. Window に預けてあった std の `WindowHandle` (Window の寿命のものの束。出力先もこの中にある) を
-   中身を見ずにボタンの `on_click(window)` に渡して `Game[S]` を作らせ、ScenePage を見せてから
-   Window の `main_scene(game)` を始める。関数と値は預けた番号で指す (`docs/host-function-values.md`)
-   (2 回目以降の開始は未定義。いまは最初の 1 回だけ)
+2. std の `Window::show()` がイベントを待ち続け (`sys_timeline_wait_event`)、UI のハンドラも scene も wasm の中で走る
+   (`docs/ui-event-loop.md`)。エンジンは押された要素とその中の座標を返すだけである。
+3. `main` が返ったら終わり。デスクトップ版 (Tauri) ではウィンドウを閉じる
 
 エンジンが知っているのは以下だけで、パッケージ名や生成されたシンボル名は知らない。
 
@@ -86,18 +82,11 @@ src/engine/api/
 | `biwa:engine` `sys_timeline_await_synced`           | **中断する** | Main                              |
 | `biwa:engine` `sys_timeline_sleep`                       | **中断する** | Main                              |
 | `biwa:engine` `sys_fs_*` (`docs/filesystem.md`)           | **中断する** | Main (IndexedDB。memory との受け渡しは Worker の `fsBridge.ts`) |
-| `biwa:engine` `sys_ui_set_handler`              | 積んで返る   | Main (関数は Worker に預ける)     |
 
 `sys_canvas_object_create` は戻り値 (オブジェクト id) を持つが**中断しない**。
 採番だけを Worker 内で行い、本体はメインスレッドへ投げるからである
 (`contract.ts` の `alloc`)。素直に中断させると、
 オブジェクトを 1 つ作るたびにスレッドが往復してしまう。
-
-`sys_ui_set_handler` は Biwa の関数の値 (`funcref`) を受け取る。関数は
-`postMessage` できないので Worker のハンドラの表に預け、メインスレッドには
-番号だけを送る (`contract.ts` の `retain`)。持ち主の Element が消えると
-メインスレッドが番号を Worker に返し、Worker は表から外す。
-規定は `docs/host-function-values.md` にある。
 
 積んで返る syscall はまとめて 1 通の `postMessage` で流している。
 Worker はゲームの実行中にイベントループへ帰らない (生成物を同期に呼び切る) ので、
