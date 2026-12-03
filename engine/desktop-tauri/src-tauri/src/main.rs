@@ -29,7 +29,7 @@ mod serve;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// ゲームのデータを配る独自スキーム。
 const SCHEME: &str = "biwa";
@@ -83,6 +83,10 @@ fn main() {
 
     let protocol_root = game_dir.clone().unwrap_or_default();
 
+    // ゲームが答えていない閉じる要求 (×) の時刻。
+    let close_state: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>> = Default::default();
+    let window_close_state = close_state.clone();
+
     tauri::Builder::default()
         .register_uri_scheme_protocol(SCHEME, move |_ctx, request| {
             let range = request.headers().get("range").and_then(|v| v.to_str().ok());
@@ -98,18 +102,59 @@ fn main() {
         })
         .setup(move |app| {
             let title = info.title.clone().unwrap_or_else(|| "Biwa".to_string());
+            let close = close_state.clone();
+            let handle = app.handle().clone();
 
             WebviewWindowBuilder::new(app, "main", url.clone())
                 .title(title)
                 .inner_size(info.width.unwrap_or(1280.0), info.height.unwrap_or(720.0))
                 .min_inner_size(640.0, 360.0)
+                // ゲームのページに、デスクトップ版で動いていることを伝える (`api/event.ts` の `notifyDesktop`)。
+                .initialization_script("window.__BIWA_DESKTOP__ = true;")
+                // ページからの知らせは、特別な URL への遷移で受け取る (遷移は取り消す)。
+                .on_navigation(move |target| {
+                    if target.scheme() != "biwa-desktop" {
+                        return true;
+                    }
+                    match target.host_str() {
+                        // `main` が返った: 閉じる。
+                        Some("exit") => handle.exit(0),
+                        // ゲームが閉じる要求を受け取った: 強制的に閉じるまでの時間を数え直す。
+                        Some("close-ack") => *close.lock().unwrap() = None,
+                        _ => {}
+                    }
+                    false
+                })
                 .build()?;
 
             Ok(())
         })
+        // × はゲームに `Close` イベントとして渡し、閉じるかはゲームが決める (`main` が返ったら閉じる)。
+        // ゲームが受け取らないまま 5 秒以上経っていれば、次の × で強制的に閉じる。
+        .on_window_event(move |window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let mut pending = window_close_state.lock().unwrap();
+                let now = std::time::Instant::now();
+                match *pending {
+                    Some(at) if now.duration_since(at) >= FORCE_CLOSE_AFTER => {
+                        eprintln!("[biwa] the game did not respond to the close request; closing anyway");
+                        return;
+                    }
+                    Some(_) => {}
+                    None => *pending = Some(now),
+                }
+                api.prevent_close();
+                if let Some(webview) = window.get_webview_window(window.label()) {
+                    let _ = webview.eval("window.__biwaRequestClose && window.__biwaRequestClose();");
+                }
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running the Biwa runtime");
 }
+
+/// × を押してからこの時間、ゲームが閉じる要求を受け取らなければ、次の × で強制的に閉じる。
+const FORCE_CLOSE_AFTER: std::time::Duration = std::time::Duration::from_millis(5000);
 
 /// 既定で localhost で配るか。macOS の WKWebView は独自スキームで `SharedArrayBuffer` を出さない。
 const LOCALHOST_BY_DEFAULT: bool = cfg!(target_os = "macos");

@@ -16,7 +16,7 @@ export const ElementKind = {
   Window: 0,
   Page: 1,
   Box: 2,
-  Link: 3,
+  // 3 (Link)・11 (ScenePage)・12 (SceneStartButton) は ABI 7 で無くなった (std の部品になった)。
   Horizontal: 4,
   Vertical: 5,
   HorizontalGrid: 6,
@@ -37,18 +37,6 @@ export const ElementKind = {
    * (x / y 方向には互いに干渉しない)、push された順に上に積み上がる。
    */
   Layers: 10,
-  /**
-   * scene を映すページ。Window が 1 つだけ持つ (`WindowScenePage` property で結びつける)。
-   * Link では遷移できず、scene が始まるときに表示される。
-   * 子は Page と同じく自由に持てる。scene の出力先は `ScenePageCanvas` / `ScenePageMessageArea`
-   * で指し、その実体は子孫に置かれていなければならない (Window に結びつけるときに確かめる)。
-   */
-  ScenePage: 11,
-  /**
-   * 押すと scene を始めるボタン。見た目の property は Link と同じ。子は持てない。
-   * `SceneStartButtonOnClick` のハンドラを持つ。
-   */
-  SceneStartButton: 12,
   // Button はまだ実装しない (`docs/ui-api.md`)。
 } as const;
 
@@ -91,24 +79,13 @@ export const PropertyKind = {
   TextWeight: 13,
   /** r, g, b, a (0〜255) を val_u1..val_u4 に積む。BackgroundColor と同じ理由。 */
   TextColor: 14,
-  /**
-   * Window の ScenePage。val_u1 に ScenePage の ui_id を積む。Window 以外には付けられない。
-   * 設定すると ScenePage はその Window の (隠れた) 子になる。
-   */
-  WindowScenePage: 15,
-  /**
-   * ScenePage の scene の出力先。val_u1 に Canvas / MessageArea の ui_id を積む。ScenePage 以外には付けられない。
-   * 指す Element は ScenePage の子孫でなければならない。
-   */
-  ScenePageCanvas: 16,
-  ScenePageMessageArea: 17,
+  // 15〜17 (Window の ScenePage・ScenePage の出力先) は ABI 7 で無くなった。
+  /** 見えるか。val_u1 が 0 なら visible、1 なら hidden (描かず、当たらない。場所は占める)。子は受け継ぐ。 */
+  Visibility: 18,
 
   // --- sys_ui_set_property_with_string (文字列: val_s) ---
-  /** Page が持つ識別子。Link の遷移先として参照される。 */
-  PageId: 100,
-  /** Link のクリック時の遷移先 page_id。 */
-  OnClickLink: 101,
-  /** Link / Box に表示する文字列。 */
+  // 100 (Page の id)・101 (Link の行き先) は ABI 7 で無くなった。
+  /** Box に表示する文字列。 */
   Text: 102,
   /** CSS の font-family としてそのまま使うフォント名。 */
   TextFont: 103,
@@ -143,14 +120,10 @@ const NUMERIC_PROPERTY_KINDS = new Set<number>([
   PropertyKind.TextSize,
   PropertyKind.TextWeight,
   PropertyKind.TextColor,
-  PropertyKind.WindowScenePage,
-  PropertyKind.ScenePageCanvas,
-  PropertyKind.ScenePageMessageArea,
+  PropertyKind.Visibility,
 ]);
 
 const STRING_PROPERTY_KINDS = new Set<number>([
-  PropertyKind.PageId,
-  PropertyKind.OnClickLink,
   PropertyKind.Text,
   PropertyKind.TextFont,
   PropertyKind.BackgroundImage,
@@ -164,71 +137,6 @@ export function isKnownNumericProperty(kind: number): boolean {
 
 export function isKnownStringProperty(kind: number): boolean {
   return STRING_PROPERTY_KINDS.has(kind);
-}
-
-/**
- * ハンドラ (Biwa から預かってホストが後で呼ぶ関数) の種類。
- *
- * `sys_ui_set_handler` で Element に設定する。ホストは種類ごとに決まった形
- * (引数と戻り値) で呼ぶ。形が合っていることは std の型付きの API が保証し、
- * ホストは引数・戻り値の中身を見ない (`docs/host-function-values.md`)。
- *
- * 呼ぶのは SceneStartButton が押されたとき (`UIObjects` の `SceneStartRequest` → Worker)。`on_click` で `Game[S]` を作り、ScenePage を表示してから `main_scene` を呼ぶ。
- */
-export const HandlerKind = {
-  /**
-   * Window の `main_scene` (R4)。`Scene[S]` = `fn(Game[S]) -> Game[S]`。
-   * Window 以外には付けられない。
-   */
-  WindowMainScene: 0,
-  /** SceneStartButton の `on_click` (R6)。`fn(WindowHandle) -> Game[S]`。 */
-  SceneStartButtonOnClick: 1,
-} as const;
-
-/** ハンドラの種類 → それを付けられる Element の kind。 */
-const HANDLER_TARGETS = new Map<number, number>([
-  [HandlerKind.WindowMainScene, ElementKind.Window],
-  [HandlerKind.SceneStartButtonOnClick, ElementKind.SceneStartButton],
-]);
-
-export function isKnownHandlerKind(kind: number): boolean {
-  return HANDLER_TARGETS.has(kind);
-}
-
-/**
- * 値 (Biwa から預かり、ホストが中身を見ずに後で返す struct) の種類。
- *
- * `sys_ui_set_value` で Element に設定する。ハンドラ (`HandlerKind`) とは別の番号の空間である
- * (ホストが呼ぶ関数と、ホストが返すだけの値は役目が違う)。預かる表と番号の空間は共有する。
- */
-export const ValueKind = {
-  /**
-   * Window の寿命のものの束 (std の `WindowHandle`)。
-   * scene を始めるときに、そのまま `SceneStartButton` の `on_click` に渡す。
-   * Window 以外には付けられない。
-   */
-  WindowHandle: 0,
-  /**
-   * Window の根の scene (std の `Scene[S]`)。scene を始めるときに `main_scene` に `Game[S]` と一緒に渡す。
-   * Window 以外には付けられない。
-   */
-  WindowRootScene: 1,
-} as const;
-
-/** 値の種類 → それを付けられる Element の kind。 */
-const VALUE_TARGETS = new Map<number, number>([
-  [ValueKind.WindowHandle, ElementKind.Window],
-  [ValueKind.WindowRootScene, ElementKind.Window],
-]);
-
-/** その種類の値を付けられる Element の kind。知らない種類なら `null`。 */
-export function valueTarget(kind: number): number | null {
-  return VALUE_TARGETS.get(kind) ?? null;
-}
-
-/** その種類のハンドラを付けられる Element の kind。知らない種類なら `null`。 */
-export function handlerTarget(kind: number): number | null {
-  return HANDLER_TARGETS.get(kind) ?? null;
 }
 
 /**
@@ -299,22 +207,4 @@ export function setUiPropertyString(
  */
 export function pushUiChild(parent: number, child: number): void {
   engine().ui.pushChild(parent, child);
-}
-
-/**
- * Element にハンドラを設定する。`handle` は預けた関数の番号である (Worker の表)。
- *
- * 同じ Element・同じ種類に設定し直すと置き換わり、古い関数は手放される。
- */
-export function setUiHandler(id: number, kind: number, handle: number): void {
-  engine().ui.setHandler(id, kind, handle);
-}
-
-/**
- * Element に値を設定する。`handle` は預けた値の番号である (Worker の表)。
- *
- * 同じ Element・同じ種類に設定し直すと置き換わり、古い値は手放される。
- */
-export function setUiValue(id: number, kind: number, handle: number): void {
-  engine().ui.setValue(id, kind, handle);
 }

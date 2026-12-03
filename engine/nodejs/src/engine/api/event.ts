@@ -18,6 +18,10 @@ export const Kind = {
   ClickDown: 4,
   ClickUp: 5,
   Notify: 6,
+  /** ウィンドウを閉じる要求 (デスクトップ版の ×)。閉じるかは std が決める。 */
+  Close: 7,
+  /** ボタンを押したままポインタを動かした。要素は押したときの要素 (つかんだ要素)。 */
+  PointerMove: 8,
 } as const;
 
 export const Notify = { RevealFinished: 1, SyncFinished: 2 } as const;
@@ -34,6 +38,8 @@ const queue: WaitedEvent[] = [];
 let waiter: { mask: number; resolve: (e: WaitedEvent) => void } | null = null;
 const heldKeys = new Set<number>();
 const heldButtons = new Set<number>();
+/** ボタンを押したときに当たった要素 (つかんだ要素)。動きと離したイベントはこれに対して出す。 */
+let captured: number | null = null;
 let wheelX = 0;
 let wheelY = 0;
 const revealing = new Set<number>();
@@ -45,11 +51,30 @@ function matches(event: WaitedEvent, mask: number): boolean {
 
 function take(mask: number): WaitedEvent | null {
   const index = queue.findIndex((e) => matches(e, mask));
-  return index < 0 ? null : queue.splice(index, 1)[0];
+  if (index < 0) return null;
+  const event = queue.splice(index, 1)[0];
+  // ゲームが閉じる要求を受け取った (答えた)。デスクトップ版に伝える (強制的に閉じるまでの時間を数え直す)。
+  if (event[0] === Kind.Close) notifyDesktop("close-ack");
+  return event;
+}
+
+/**
+ * デスクトップ版 (Tauri) のプレイヤーへの知らせ。プレイヤーは特別な URL への遷移を見て受け取り、遷移は取り消す
+ * (`engine/desktop-tauri/src-tauri/src/main.rs`)。ブラウザでは何もしない。
+ *
+ * - `exit`: `main` が返った (ウィンドウを閉じてよい)
+ * - `close-ack`: ゲームが閉じる要求 (`Close`) を受け取った
+ */
+export function notifyDesktop(what: "exit" | "close-ack"): void {
+  const scope = window as unknown as { __BIWA_DESKTOP__?: boolean };
+  if (scope.__BIWA_DESKTOP__ === true) {
+    window.location.href = `biwa-desktop://${what}`;
+  }
 }
 
 function push(event: WaitedEvent): void {
-  if (!engine().ui.isInScene()) return;
+  // Window を出す前は溜めない (待つ者がいない)。閉じる要求だけは溜める。
+  if (!engine().ui.hasWindow() && event[0] !== Kind.Close) return;
   if (queue.length >= QUEUE_LIMIT) queue.shift();
   queue.push(event);
   if (waiter !== null) {
@@ -148,7 +173,7 @@ function onKey(event: KeyboardEvent, down: boolean): void {
   const key = hidOfCode(event.code);
   if (key === null) return;
   // ゲームの間は、ブラウザの既定の動き (スクロール・検索など) を止める。
-  if (engine().ui.isInScene()) event.preventDefault();
+  if (engine().ui.hasWindow()) event.preventDefault();
   if (down) {
     heldKeys.add(key);
     push([Kind.KeyDown, key, event.repeat ? 1 : 0, 0, 0]);
@@ -158,24 +183,50 @@ function onKey(event: KeyboardEvent, down: boolean): void {
   }
 }
 
-function onPointer(event: PointerEvent, down: boolean): void {
-  const { ui } = engine();
-  if (!ui.isInScene()) return;
-  if (down) heldButtons.add(event.button);
-  else heldButtons.delete(event.button);
-  const hit = ui.hitTest(event.clientX, event.clientY);
+/** 要素の中の座標 (中央が原点、-50〜50、y は上が正) を添えたポインタのイベント。 */
+function pointerEvent(kind: number, button: number, target: number | null, clientX: number, clientY: number): WaitedEvent {
   let x = 0;
   let y = 0;
-  const canvas = ui.sceneCanvasElement();
-  if (canvas !== null) {
-    const r = canvas.getBoundingClientRect();
+  const dom = target === null ? null : engine().ui.elementDom(target);
+  if (dom !== null) {
+    const r = dom.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) {
-      x = ((event.clientX - (r.left + r.width / 2)) / r.width) * 100;
-      y = (-(event.clientY - (r.top + r.height / 2)) / r.height) * 100;
+      x = ((clientX - (r.left + r.width / 2)) / r.width) * 100;
+      y = (-(clientY - (r.top + r.height / 2)) / r.height) * 100;
     }
   }
-  const target = hit === null ? Target.None : Target.Ui;
-  push([down ? Kind.ClickDown : Kind.ClickUp, event.button | (target << 8), hit ?? 0, x, y]);
+  const targetKind = target === null ? Target.None : Target.Ui;
+  return [kind, button | (targetKind << 8), target ?? 0, x, y];
+}
+
+function onPointer(event: PointerEvent, down: boolean): void {
+  const { ui } = engine();
+  if (!ui.hasWindow()) return;
+  let target: number | null;
+  if (down) {
+    heldButtons.add(event.button);
+    target = ui.hitTest(event.clientX, event.clientY);
+    captured = target;
+  } else {
+    heldButtons.delete(event.button);
+    target = captured ?? ui.hitTest(event.clientX, event.clientY);
+    if (heldButtons.size === 0) captured = null;
+  }
+  push(pointerEvent(down ? Kind.ClickDown : Kind.ClickUp, event.button, target, event.clientX, event.clientY));
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (heldButtons.size === 0) return;
+  const button = heldButtons.values().next().value as number;
+  push(pointerEvent(Kind.PointerMove, button, captured, event.clientX, event.clientY));
+}
+
+/**
+ * ウィンドウを閉じる要求 (デスクトップ版の ×)。`Close` イベントにするだけで、閉じるのは std が `main` から返ったとき。
+ * ブラウザのタブには無い (閉じるのを止められないため)。
+ */
+export function requestClose(): void {
+  push([Kind.Close, 0, 0, 0, 0]);
 }
 
 function onWheel(event: WheelEvent): void {
@@ -199,14 +250,17 @@ function onBlur(): void {
 
 /** ブラウザのイベントを受け始める (起動時に 1 度)。 */
 export function installInputListeners(host: HTMLElement): void {
+  // デスクトップ版の ×。プレイヤーが呼ぶ。
+  (window as unknown as { __biwaRequestClose?: () => void }).__biwaRequestClose = requestClose;
   window.addEventListener("keydown", (e) => onKey(e, true));
   window.addEventListener("keyup", (e) => onKey(e, false));
   window.addEventListener("blur", onBlur);
   host.addEventListener("pointerdown", (e) => onPointer(e, true));
   host.addEventListener("pointerup", (e) => onPointer(e, false));
+  host.addEventListener("pointermove", onPointerMove);
   host.addEventListener("wheel", onWheel, { passive: true });
   host.addEventListener("contextmenu", (e) => {
-    if (engine().ui.isInScene()) e.preventDefault();
+    if (engine().ui.hasWindow()) e.preventDefault();
   });
 }
 

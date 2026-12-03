@@ -18,11 +18,11 @@ mod host;
 mod run;
 
 use biwa_player_core::event::CallValue;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use biwa_player_core::syscall::{SceneStart, Syscall};
+use biwa_player_core::syscall::Syscall;
 
 /// vm からエンジンへの知らせ。
 #[derive(Debug)]
@@ -31,9 +31,7 @@ pub enum VmEvent {
     Batch(Vec<Syscall>),
     /// 止まる syscall。終わったら返事をすること。返事をするまで wasm は止まっている。
     Call(Syscall, CallReply),
-    /// エントリポイント (`fn main()`) が終わり、scene の開始 ([`HostCommand::StartScene`]) を待っている。
-    AwaitingScene,
-    /// scene が最後まで進んだ。
+    /// `fn main()` が返った (ゲームが終わった)。
     Exited(VmStats),
     /// wasm が trap したか、契約違反があった。
     Failed(String),
@@ -59,15 +57,6 @@ impl CallReply {
     pub fn fail(self, message: impl Into<String>) {
         let _ = self.0.send(Err(message.into()));
     }
-}
-
-/// エンジンから vm への指示。
-#[derive(Debug, Clone)]
-pub enum HostCommand {
-    /// scene を始める。
-    StartScene(SceneStart),
-    /// 預かった関数を手放してよい (持ち主の Element が消えた)。
-    Release(Vec<u32>),
 }
 
 /// 実行の統計。wasmtime の GC の性能を見る (段 2) のに使う。
@@ -121,7 +110,6 @@ pub struct VmOptions {
 /// 動いている vm への窓口。
 pub struct Vm {
     events: Receiver<VmEvent>,
-    commands: Sender<HostCommand>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -136,11 +124,10 @@ impl Vm {
         notify: impl Fn() + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
         let (event_tx, events) = mpsc::channel();
-        let (commands, command_rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("biwa-vm".into())
-            .spawn(move || run::run(wasm, options, run::Channels::new(event_tx, command_rx, notify)))?;
-        Ok(Self { events, commands, thread: Some(thread) })
+            .spawn(move || run::run(wasm, options, run::Channels::new(event_tx, notify)))?;
+        Ok(Self { events, thread: Some(thread) })
     }
 
     /// 届いている知らせを 1 つ取る。無ければ `None`。
@@ -154,11 +141,6 @@ impl Vm {
             Ok(event) => Some(event),
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
         }
-    }
-
-    pub fn send(&self, command: HostCommand) {
-        // 送れないのは vm が終わったあとで、そのときは知らせが先に届いている。
-        let _ = self.commands.send(command);
     }
 }
 

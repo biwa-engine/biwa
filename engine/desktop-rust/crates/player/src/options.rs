@@ -164,8 +164,8 @@ impl Gesture {
                 engine.key(key, false, false);
             }
             Gesture::Click(button) => {
-                let _ = engine.pointer(button, true, -1.0, -1.0);
-                let _ = engine.pointer(button, false, -1.0, -1.0);
+                engine.pointer(button, true, -1.0, -1.0);
+                engine.pointer(button, false, -1.0, -1.0);
             }
             Gesture::Wheel(n) => engine.wheel(n, 0),
         }

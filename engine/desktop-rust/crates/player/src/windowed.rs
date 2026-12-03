@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use biwa_player_core::engine::{CallStatus, Click, Engine};
+use biwa_player_core::engine::{CallStatus, Engine};
 use biwa_player_core::geometry::{Rect, Viewport};
 use biwa_player_core::image::{DecodedImage, ImageHandle};
 use biwa_player_audio_decode::SoundLoader;
@@ -27,7 +27,7 @@ use biwa_player_layout::TaffyLayouter;
 use biwa_player_platform::{App, Event, Flow, Waker, Window, WindowOptions, WindowSize};
 use biwa_player_render::{FrameStatus, Renderer};
 use biwa_player_text::TextSystem;
-use biwa_player_vm::{CallReply, Collector, HostCommand, Vm, VmEvent, VmOptions};
+use biwa_player_vm::{CallReply, Collector, Vm, VmEvent, VmOptions};
 
 use crate::dev::{self, DevCommand};
 use crate::options::Options;
@@ -108,7 +108,14 @@ struct Player {
     /// 最後にエンジン時計を進めた時刻。動いているものが無い間は `None`。
     last_tick: Option<Instant>,
     trace: bool,
+    /// ゲーム (std) が答えていない閉じる要求 (×) の時刻。
+    close_requested_at: Option<Instant>,
+    /// 最後に vm から知らせ (syscall) が届いた時刻。
+    last_vm_activity: Instant,
 }
+
+/// × を押してからこの時間、ゲームから syscall も `main` の終了も無ければ、次の × で強制的に閉じる。
+const FORCE_CLOSE_AFTER: std::time::Duration = std::time::Duration::from_millis(5000);
 
 impl Player {
     fn new(
@@ -138,6 +145,8 @@ impl Player {
             pending: None,
             last_tick: None,
             trace,
+            close_requested_at: None,
+            last_vm_activity: Instant::now(),
         }
     }
 
@@ -208,12 +217,33 @@ impl Player {
         Flow::Continue
     }
 
+    /// ×。閉じるかはゲーム (std) が決めるので、`Close` イベントとして渡すだけにする (`main` が返ったら閉じる)。
+    /// ゲームが動いていなければ閉じる。前の × から 5 秒以上ゲームから何も来ていなければ、強制的に閉じる。
+    fn close_requested(&mut self) -> Flow {
+        if self.vm.is_none() {
+            return Flow::Exit;
+        }
+        let now = Instant::now();
+        match self.close_requested_at {
+            Some(at) if self.last_vm_activity <= at && now.duration_since(at) >= FORCE_CLOSE_AFTER => {
+                eprintln!("[biwa] the game did not respond to the close request; closing anyway");
+                return Flow::Exit;
+            }
+            Some(at) if self.last_vm_activity <= at => {}
+            _ => self.close_requested_at = Some(now),
+        }
+        self.engine.close_requested();
+        self.after_input();
+        Flow::Continue
+    }
+
     /// vm から届いている知らせを全部処理する。
     fn drain_vm(&mut self) -> Flow {
         loop {
             let Some(event) = self.vm.as_ref().and_then(Vm::try_recv) else {
                 return Flow::Continue;
             };
+            self.last_vm_activity = Instant::now();
             match event {
                 VmEvent::Batch(calls) => {
                     for call in calls {
@@ -227,7 +257,6 @@ impl Player {
                     self.request_images();
                     self.request_sounds();
                     self.flush_audio();
-                    self.release_handlers();
                 }
                 VmEvent::Call(call, reply) => {
                     if self.trace {
@@ -238,9 +267,11 @@ impl Player {
                         CallStatus::Pending => self.pending = Some(reply),
                     }
                 }
-                // UI が出揃った。scene は SceneStartButton が押されたら始める。
-                VmEvent::AwaitingScene => {}
-                VmEvent::Exited(_) => println!("[biwa] the scene finished"),
+                // `main` が返った: ゲームが終わったので閉じる。
+                VmEvent::Exited(_) => {
+                    println!("[biwa] the game finished");
+                    return Flow::Exit;
+                }
                 VmEvent::Failed(message) => {
                     eprintln!("error: {message}");
                     self.vm = None;
@@ -250,15 +281,6 @@ impl Player {
         }
     }
 
-    /// 手放してよくなった関数の番号を vm に伝える (Element が消えたとき)。
-    fn release_handlers(&mut self) {
-        let released = self.engine.take_released();
-        if !released.is_empty()
-            && let Some(vm) = &self.vm
-        {
-            vm.send(HostCommand::Release(released));
-        }
-    }
 
     /// エンジンの画像の読み込みの依頼を、読む者に渡す。
     fn request_images(&mut self) {
@@ -431,15 +453,17 @@ impl App for Player {
                     }
                     None => (x, y),
                 };
-                match self.engine.pointer(button, down, x, y) {
-                    Ok(Click::StartScene(start)) => {
-                        if let Some(vm) = &self.vm {
-                            vm.send(HostCommand::StartScene(start));
-                        }
+                self.engine.pointer(button, down, x, y);
+                self.after_input();
+            }
+            Event::PointerMove { x, y } => {
+                let (x, y) = match self.size {
+                    Some(size) => {
+                        Letterbox::new(self.screen, size).to_screen(x, y, size.scale as f32).unwrap_or((-1.0, -1.0))
                     }
-                    Ok(Click::Handled) => {}
-                    Err(e) => eprintln!("[biwa] {e}"),
-                }
+                    None => (x, y),
+                };
+                self.engine.pointer_move(x, y);
                 self.after_input();
             }
             Event::Key { code, down, repeat } => {
@@ -478,7 +502,7 @@ impl App for Player {
                     self.request_redraw();
                 }
             }
-            Event::CloseRequested => return Flow::Exit,
+            Event::CloseRequested => return self.close_requested(),
         }
         Flow::Continue
     }
