@@ -29,6 +29,7 @@ fn start_game(window: WindowHandle, save: Option[SaveData]) {
 
 - `Window::show()` は木を作り (Window → Layers → [ScenePage, Page...]。ScenePage がいちばん奥)、`wait_event` のループを回す。
   最初は先頭の Page を見せる。Page が 1 つも無ければ、ScenePage を見せてその `on_load` を `None` で呼ぶ (ヘッドレス向け)。
+  その `on_load` が返ると `show()` も返る (行けるところが無いため)。
 - ハンドラ (`on_click`・`on_change`・`on_load`) はこのループ (かゲームの中の待ち) から wasm の中で呼ばれる。
   ランタイムに関数を預けることは無い。
 - 閉じる要求 (`Close`) でループを抜ける。ゲームの実行中なら、ゲームを抜けて (`exec` から返り)、`on_load` の続きの遷移は行わずにループを抜ける。
