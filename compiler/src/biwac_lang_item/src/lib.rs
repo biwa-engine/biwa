@@ -319,7 +319,7 @@ lang_item_table!(
     // 今はコンパイラが使っていない (`fn main()` は `Window` を返さず、中で `show()` する) が、
     // UI 記述の構文 (Phase2) が root の型として使う見込みで残している。
     // std の `WindowHandle` (Window の寿命のものの束) とは別物である。
-    UiWindow, "ui_window", LangItemKind::Ty, LangItemGenericRequirement::Exact(1);
+    UiWindow, "ui_window", LangItemKind::Ty, LangItemGenericRequirement::Exact(0);
 
     // 文字列リテラルの型。
     // コンパイラは "..." を書かれた位置でこの型を割り当てる。

@@ -2,7 +2,6 @@
 // 描画の単位はピクセル
 
 import package::string::String;
-import package::game::Scene;
 import package::option::Option;
 import package::game::font::Font;
 import package::game::image::Image;
@@ -13,7 +12,7 @@ import package::game::base_engine::sys_content_flush;
 import package::game::base_engine::sys_content_clear;
 import package::game::base_engine::wait;
 
-// ゲームの出力先の束。本物の std ではランタイムが組み立てて `SceneStartButton` の `on_click(window)` に渡す。
+// ゲームの出力先の束。本物の std では `Window::show()` が組み立てて UI のハンドラに渡す。
 //
 // フィクスチャ版は出力先の ui_id を持たない
 // (本物の std (`library/std`) は canvas / message area の ui_id を持つ)。
@@ -34,20 +33,18 @@ pub fn game_window_new_for_host(canvas_id: Uint, message_area_id: Uint) -> GameW
 
 // UI の root Element。ゲーム側の `fn main()` が組み立てて `show()` する。
 //
-// フィクスチャ版は Page を持たない (本物の std (`library/std`) は Page を持ち、
-// `show()` で UI syscall を発行する)。コンパイラの検査 (`main` のシグニチャ、
-// 関数の値) に要る形だけを揃えている。本物と同じく、scene 本体は `new` で必ず受け取る。
+// フィクスチャ版は Page を持たない (本物の std (`library/std`) は Page と ScenePage を持ち、
+// `show()` で UI syscall を発行してイベントを待ち続ける)。コンパイラの検査 (`main` のシグニチャ、
+// 関数の値) に要る形だけを揃えている。scene は Window ではなく `Game::exec` に渡す。
 [[lang="ui_window"]]
-pub struct Window[S] {
-  pub main_scene: Scene[S],
-}
+pub struct Window {}
 
-impl[S] Window[S] {
-  pub fn new(main_scene: Scene[S]) -> Self {
-    Window { main_scene = main_scene }
+impl Window {
+  pub fn new() -> Self {
+    Window {}
   }
 
-  // 本物の std では UI syscall を発行し、`main_scene` をホストに預ける。
+  // 本物の std では UI syscall を発行し、イベントを待ち続ける。
   pub fn show(self) {}
 }
 

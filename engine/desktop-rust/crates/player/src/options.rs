@@ -7,7 +7,8 @@
 //!
 //! `--inputs` は headless で、人の入力を待っているときに順に入れる操作の列 (`,` 区切り)。
 //! `key:<名前>` (W3C の `KeyboardEvent.code`。`key:Enter`・`key:KeyS`・`key:ArrowUp` など。押して離す)、
-//! `click:left|middle|right` (押して離す。当たるものは無い)、`wheel:<ノッチ数>` (下が正)。尽きたら `key:Enter`。
+//! `click:left|middle|right` (押して離す。当たるものは無い)、`click:#<id>` (`id` property がその名前の要素を左ボタンで押して離す)、
+//! `close` (ウィンドウを閉じる要求)、`wheel:<ノッチ数>` (下が正)。尽きたら `key:Enter`。
 //!
 //! ゲームの id (ファイルの置き場所の名前) は `--game-id`、無ければ `biwa-game.json` の `name`、
 //! それも無ければ wasm のファイル名。ファイルの置き場所は `--save-dir`、無ければ `saves.rs` の順に決める。
@@ -146,7 +147,7 @@ impl Options {
 const USAGE: &str = "usage: biwa-runtime [--game-dir <DIR> | --wasm <FILE>] [--assets <DIR>] [--title <TITLE>] [--dev] [--headless] [--trace] [--collector <auto|drc|null>] [--game-id <ID>] [--save-dir <DIR>] [--inputs <LIST>]";
 
 /// headless で入れる 1 つの操作。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gesture {
     /// キーを押して離す (USB HID の Usage ID)。
     Key(i32),
@@ -154,6 +155,10 @@ pub enum Gesture {
     Click(i32),
     /// ホイール (ノッチ数。下が正)。
     Wheel(i32),
+    /// `id` property がその名前の要素を、左ボタンで押して離す。
+    ClickElement(String),
+    /// ウィンドウを閉じる要求 (×)。
+    Close,
 }
 
 impl Gesture {
@@ -168,6 +173,12 @@ impl Gesture {
                 engine.pointer(button, false, -1.0, -1.0);
             }
             Gesture::Wheel(n) => engine.wheel(n, 0),
+            Gesture::ClickElement(name) => {
+                if !engine.click_element(0, &name) {
+                    eprintln!("[biwa] --inputs: no ui element has the id `{name}`");
+                }
+            }
+            Gesture::Close => engine.close_requested(),
         }
     }
 }
@@ -178,12 +189,16 @@ fn parse_inputs(list: &str) -> Result<Vec<Gesture>, String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| {
+            if s == "close" {
+                return Ok(Gesture::Close);
+            }
             let (kind, arg) = s.split_once(':').ok_or_else(|| format!("unknown input `{s}` in --inputs"))?;
             match kind {
                 "key" => biwa_player_core::event::hid_of_code(arg)
                     .map(Gesture::Key)
                     .ok_or_else(|| format!("unknown key `{arg}` in --inputs")),
                 "click" => match arg {
+                    _ if arg.starts_with('#') => Ok(Gesture::ClickElement(arg[1..].to_string())),
                     "left" => Ok(Gesture::Click(0)),
                     "middle" => Ok(Gesture::Click(1)),
                     "right" => Ok(Gesture::Click(2)),

@@ -5,14 +5,16 @@
 // ビルドが失敗する理由が `main` の欠落だけになるようにするためである。
 
 import std::game::Game;
+import std::game::config::Config;
 import std::game::window::Window;
+import std::game::window::GameWindow;
 
 struct MyGameState {}
 
 type MyGame = Game[MyGameState];
 
 fn app() {
-  Window::new(opening).show();
+  Window::new().show();
 }
 
 scene opening(g: MyGame) -> MyGame {{
@@ -20,3 +22,8 @@ scene opening(g: MyGame) -> MyGame {{
 
   #endscene g
 }}
+
+// ゲームの画面の `on_load` にあたる。scene は `Game::exec` に渡す。
+fn start_game(window: GameWindow) {
+  Game::new(window, "fixture", MyGameState {}, Config::default()).exec(opening);
+}

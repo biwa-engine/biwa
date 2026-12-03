@@ -1,6 +1,6 @@
 // `Window` を返す `fn main()` の playable package。
 //
-// `Window[S]` は状態の型 `S` を持つので、ランタイムには受け取れない。
+// ランタイムは `main` の戻り値を受け取らない。
 // `main` は戻り値を持たず、中で `show()` する契約である (biwac_entrypoint が検査する)。
 //
 // 本体は型としては正しい。ビルドが失敗する理由が契約違反だけになるようにするためである。
@@ -12,8 +12,12 @@ struct MyGameState {}
 
 type MyGame = Game[MyGameState];
 
-fn main() -> Window[MyGameState] {
-  Window::new(opening)
+fn main() -> Window {
+  Window::new()
+}
+
+fn start_game(g: MyGame) {
+  g.exec(opening);
 }
 
 scene opening(g: MyGame) -> MyGame {{

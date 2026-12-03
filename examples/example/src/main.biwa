@@ -17,13 +17,21 @@ import std::game::ui::UiElement;
 import std::game::ui::Window;
 import std::game::ui::Page;
 import std::game::ui::ScenePage;
-import std::game::ui::SceneStartButton;
 import std::game::ui::Box;
 import std::game::ui::Link;
 import std::game::ui::Vertical;
 import std::game::ui::Canvas;
 import std::game::ui::MessageArea;
 import std::game::ui::Layers;
+import std::game::ui::Horizontal;
+import std::game::ui::WindowHandle;
+import std::game::ui::UiEvent;
+import std::game::ui::NoValue;
+import std::game::save::SaveData;
+import std::option::Option;
+import std::option::Option::Some;
+import std::option::Option::None;
+import std::game::ui::percent;
 import std::game::ui::vw;
 import std::game::ui::vh;
 import std::game::canvas::Cw;
@@ -50,7 +58,7 @@ import std::game::content::slow;
 struct MyGameState {}
 
 type MyGame = Game[MyGameState];
-type MyUi = UiElement[MyGameState];
+type MyUi = UiElement;
 
 // デモに登場する 琵琶 という少女のキャラクター
 struct BiwaCharacterProps {}
@@ -68,6 +76,99 @@ impl CharacterBiwa: CharacterBiwaBehavior {
         let biwa_smile = Image::new("images/character/biwa/josei_20_b.png");
         self.change_visual(biwa_smile);
     }
+}
+
+// ボタン (押すと `on_click` を呼ぶ Box)。
+fn button(text: String, color: Color, on_click: fn(WindowHandle, UiEvent[NoValue])) -> Box {
+    Box::new().
+        width(vw(30.0)).
+        height(vh(8.0)).
+        margin_top(vh(1.0)).
+        margin_bottom(vh(1.0)).
+        background_color(color).
+        text(text).
+        text_size(vh(3.0)).
+        text_weight(700).
+        text_color(Color::white()).
+        on_click(on_click)
+}
+
+// Page の見出し。
+fn heading(text: String) -> MyUi {
+    Box::new().
+        width(vw(80.0)).
+        height(vw(5.0)).
+        margin_bottom(vh(5.0)).
+        text(text).
+        text_size(vw(4.0)).
+        text_color(Color::white()).
+        into()
+}
+
+// セーブのスロットのボタン。`id` はボタンの id (Window の中で重ならないように)、
+// `label` は見出しを書く Box の id (Page を見せたときに `on_load` が書き直す)。
+fn slot_button(id: String, label: String, on_click: fn(WindowHandle, UiEvent[NoValue])) -> MyUi {
+    Box::new().
+        id(id).
+        width(vw(60.0)).
+        height(vh(10.0)).
+        margin_bottom(vh(2.0)).
+        background_color(Color::new(40, 40, 80, 230)).
+        child(Box::new().
+            id(label).
+            text("(空き)").
+            text_size(vh(2.5)).
+            text_color(Color::white()).
+            into()).
+        on_click(on_click).
+        into()
+}
+
+// スロットの見出し。
+fn slot_headline(window: WindowHandle, slot: String) -> String {
+    match window.save_slots().get_by_id(slot) {
+        Some(save) => save.headline(),
+        None => "(空き)",
+    }
+}
+
+fn refresh_slots(window: WindowHandle, prefix: String) {
+    window.set_text(prefix.concat("1"), slot_headline(window, "slot1"));
+    window.set_text(prefix.concat("2"), slot_headline(window, "slot2"));
+    window.set_text(prefix.concat("3"), slot_headline(window, "slot3"));
+}
+
+fn slot_pages_column(children: Vec[MyUi]) -> MyUi {
+    Vertical::new(children).
+        width(vw(70.0)).
+        margin_left(vw(5.0)).
+        margin_top(vh(5.0)).
+        into()
+}
+
+// そのスロットのセーブがあれば、ロードする (ゲームの外ならそのセーブでゲームを始め、中ならロードする)。
+fn load_slot(window: WindowHandle, slot: String) {
+    match window.save_slots().get_by_id(slot) {
+        Some(save) => { window.load_scene_page(Some(save)); },
+        None => {},
+    }
+}
+
+// ゲームの画面を見せたときに呼ばれる。ここでゲームを始め、終わったらタイトルに戻る。
+fn start_game(window: WindowHandle, save: Option[SaveData]) {
+    match save {
+        Some(s) => {
+            match Game::load(window, s) {
+                Some(g) => { g.exec(scenario); },
+                None => {},
+            }
+        },
+        None => {
+            let g: MyGame = Game::new(window, "test1", MyGameState {});
+            g.exec(scenario);
+        },
+    }
+    window.load_page("main");
 }
 
 // 唯一の entrypoint
@@ -89,22 +190,20 @@ fn main() {
         text_color(Color::white()).
         margin_bottom(vh(10.0)).
         into();
-    let link_to_scene: MyUi = SceneStartButton::new(fn (window) {
-            Game::new(window, "test1", MyGameState {})
+    let new_game: MyUi = button("NEW GAME! なのです", Color::blue(), fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+            window.load_scene_page(None);
         }).
-        width(vw(30.0)).
-        height(vh(8.0)).
-        margin_top(vh(2.0)).
-        margin_bottom(vh(2.0)).
-        background_color(Color::blue()).
-        text("NEW GAME! なのです").
-        text_size(vh(3.0)).
-        text_weight(700).
-        text_color(Color::white()).
+        id("new game").
         into();
-        let link_to_config: MyUi = Link::new("config").
+    let load_game: MyUi = button("LOAD", Color::new(0, 120, 60, 255), fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+            window.load_page("load");
+        }).
+        id("load").
+        into();
+    let link_to_config: MyUi = Link::new("config").
         width(vw(30.0)).
         height(vh(8.0)).
+        margin_top(vh(1.0)).
         background_image("sample.png").
         text("CONFIG").
         text_size(vh(3.0)).
@@ -114,7 +213,8 @@ fn main() {
     let main_menu: MyUi = Vertical::new(Vec::new()).
         push(title_box).
         push(title_box2).
-        push(link_to_scene).
+        push(new_game).
+        push(load_game).
         push(link_to_config).
         width(vw(40.0)).
         margin_left(vw(5.0)).
@@ -123,25 +223,17 @@ fn main() {
     let main_page = Page::new("main", Vec::of(main_menu));
   
     // config ページ
-    let config_title_box: MyUi = Box::new().
-        width(vw(80.0)).
-        height(vw(5.0)).
-        margin_bottom(vh(10.0)).
-        text("CONFIG").
-        text_size(vw(4.0)).
-        text_color(Color::white()).
-        into();
     let link_to_main: MyUi = Link::new("main").
         width(vw(30.0)).
         height(vh(8.0)).
         background_color(Color::red()).
-        text("もどる(CONFIGには今は何もないのです...)").
+        text("もどる").
         text_size(vh(2.0)).
         text_weight(700).
         text_color(Color::white()).
         into();
     let config_menu: MyUi = Vertical::new(Vec::new()).
-        push(config_title_box).
+        push(heading("CONFIG")).
         push(link_to_main).
         width(vw(40.0)).
         margin_left(vw(5.0)).
@@ -149,7 +241,56 @@ fn main() {
         into();
     let config_page = Page::new("config", Vec::of(config_menu)).
         background_image("sample.png");
-    
+
+    // ロードの画面 (タイトルから)。スロットを押すと、そのセーブでゲームを始める。
+    let load1: fn(WindowHandle, UiEvent[NoValue]) = fn (window: WindowHandle, ev: UiEvent[NoValue]) { load_slot(window, "slot1"); };
+    let load2: fn(WindowHandle, UiEvent[NoValue]) = fn (window: WindowHandle, ev: UiEvent[NoValue]) { load_slot(window, "slot2"); };
+    let load3: fn(WindowHandle, UiEvent[NoValue]) = fn (window: WindowHandle, ev: UiEvent[NoValue]) { load_slot(window, "slot3"); };
+    let load_page = Page::new("load", Vec::of(Vertical::new(Vec::of(heading("LOAD"))).
+            push(slot_button("load slot1", "load label 1", load1)).
+            push(slot_button("load slot2", "load label 2", load2)).
+            push(slot_button("load slot3", "load label 3", load3)).
+            push(button("もどる", Color::red(), fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("main"); }).into()).
+            width(vw(70.0)).
+            margin_left(vw(5.0)).
+            margin_top(vh(5.0)).
+            into())).
+        background_color(Color::new(10, 10, 30, 255)).
+        on_load(fn (window: WindowHandle) { refresh_slots(window, "load label "); });
+
+    // ゲームの中のメニュー (ゲームの画面の手前に重なる)。セーブ・ロード・タイトルへ。
+    // セーブのボタンの id (`slot1` など) を、そのままセーブの id に使う。
+    let on_save_slot: fn(WindowHandle, UiEvent[NoValue]) = fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+        window.save_slots().save_on_id(ev.element().id().unwrap());
+        refresh_slots(window, "save label ");
+    };
+    let menu_page = Page::new("menu", Vec::of(Vertical::new(Vec::of(heading("MENU (押すとセーブ)"))).
+            push(slot_button("slot1", "save label 1", on_save_slot)).
+            push(slot_button("slot2", "save label 2", on_save_slot)).
+            push(slot_button("slot3", "save label 3", on_save_slot)).
+            push(button("ゲームに戻る", Color::blue(), fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_scene_page(None); }).id("back to game").into()).
+            push(button("ロード", Color::new(0, 120, 60, 255), fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("game load"); }).id("game load").into()).
+            push(button("タイトルへ", Color::red(), fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.quit_game(); }).id("to title").into()).
+            width(vw(70.0)).
+            margin_left(vw(5.0)).
+            margin_top(vh(3.0)).
+            into())).
+        background_color(Color::new(0, 0, 0, 200)).
+        on_load(fn (window: WindowHandle) { refresh_slots(window, "save label "); });
+
+    // ゲームの中のロード画面。
+    let game_load_page = Page::new("game load", Vec::of(Vertical::new(Vec::of(heading("LOAD"))).
+            push(slot_button("game load slot1", "game load label 1", load1)).
+            push(slot_button("game load slot2", "game load label 2", load2)).
+            push(slot_button("game load slot3", "game load label 3", load3)).
+            push(button("もどる", Color::red(), fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("menu"); }).into()).
+            width(vw(70.0)).
+            margin_left(vw(5.0)).
+            margin_top(vh(3.0)).
+            into())).
+        background_color(Color::new(0, 0, 0, 200)).
+        on_load(fn (window: WindowHandle) { refresh_slots(window, "game load label "); });
+
     // scene ページ
     // 出力先の canvas, message_area の id を渡す必要がある
     let scene_canvas = Canvas::new().
@@ -167,21 +308,38 @@ fn main() {
         padding_left(vw(2.5)).
         padding_right(vw(2.5)).
         background_color(Color::new(0, 0, 0, 191));
+    // 右上のメニューのボタン。
+    let menu_button: MyUi = Box::new().
+        width(vw(12.0)).
+        height(vh(6.0)).
+        margin_left(vw(86.0)).
+        margin_top(vh(2.0)).
+        background_color(Color::new(0, 0, 0, 150)).
+        id("menu").
+        text("MENU").
+        text_size(vh(3.0)).
+        text_color(Color::white()).
+        on_click(fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("menu"); }).
+        into();
     let scene_page_body: MyUi = Layers::new(Vec::of(scene_canvas.into())).
         push(scene_message_area.into()).
+        push(menu_button).
         into();
     let scene_page = ScenePage::new(
         scene_canvas.canvas_id(),
         scene_message_area.message_area_id(),
         Vec::of(scene_page_body),
-    );
+    ).on_load(start_game);
   
     // 設定 (文字の速さ・大きさ・色など) は Window に与える。省くと `Config::default()`。
     // Window の寿命のものなので、`Game` は `WindowHandle` 経由でこれを共有する。
-    Window::new(scenario, scene_page, Vec::new()).
+    Window::new(scene_page, Vec::new()).
         config(Config::new(DeveloperConfig::default())).
         push(main_page).
         push(config_page).
+        push(load_page).
+        push(menu_page).
+        push(game_load_page).
         show();
 }
 

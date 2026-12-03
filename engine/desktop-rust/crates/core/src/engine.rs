@@ -425,6 +425,16 @@ impl Engine {
         self.push_event(self.pointer_event(kind, button, target, x, y));
     }
 
+    /// `id` property が `name` の要素を、その中央で押して離す (ヘッドレスの `--inputs click:#name`)。
+    /// 描いていなくても使える。その要素が無ければ何もせず `false`。
+    pub fn click_element(&mut self, button: i32, name: &str) -> bool {
+        let Some(id) = self.ui.resolve_name(name) else { return false };
+        let a = button | (event::target::UI << 8);
+        self.push_event(Event { kind: event::kind::CLICK_DOWN, a, b: id as i32, x: 0.0, y: 0.0 });
+        self.push_event(Event { kind: event::kind::CLICK_UP, a, b: id as i32, x: 0.0, y: 0.0 });
+        true
+    }
+
     /// ポインタが動いた。ボタンを押したままなら、つかんだ要素に対して `PointerMove` を出す。
     pub fn pointer_move(&mut self, x: f32, y: f32) {
         let Some(&button) = self.held_buttons.iter().next() else { return };
