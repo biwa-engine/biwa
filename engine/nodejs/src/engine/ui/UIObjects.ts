@@ -32,8 +32,10 @@ interface UiNode {
    * 上書き・削除のときに古いキーを引くのに使う。
    */
   idKey: string | null;
-  /** `visibility: hidden` か。hidden の部分木は見えず、当たらない (場所は占める)。 */
+  /** `visibility` が visible でないか。hidden / collapsed の部分木は見えず、当たらない。 */
   hidden: boolean;
+  /** 作ったときの `display` (collapsed をやめたときに戻す)。 */
+  readonly baseDisplay: string;
   /**
    * `MessageArea` が持つ Message Window の実体。それ以外では `null`。
    * Content API はこれに出力する。
@@ -73,12 +75,9 @@ function childCapacity(kind: number): ChildCapacity {
     case ElementKind.Window:
     case ElementKind.Page:
     case ElementKind.Layers:
-    case ElementKind.Horizontal:
-    case ElementKind.Vertical:
+    case ElementKind.Box:
     case ElementKind.HorizontalGrid:
       return "many";
-    case ElementKind.Box:
-      return "single";
     default:
       // Image / Canvas / MessageArea や、まだ知らない kind はここに来る。子は持てない。
       return "none";
@@ -261,6 +260,7 @@ export class UIObjects {
       children: [],
       idKey: null,
       hidden: false,
+      baseDisplay: dom.style.display,
       textBox,
       textEl: null,
       z: 0,
@@ -298,9 +298,11 @@ export class UIObjects {
     }
 
     if (kind === PropertyKind.Visibility) {
-      // 子は `visibility` を受け継ぐ (子に `visible` を明示しない限り)。
+      // 子は `visibility` を受け継ぐ (子に `visible` を明示しない限り)。collapsed は場所も取らない。
       node.hidden = valU1 !== 0;
-      node.dom.style.visibility = node.hidden ? "hidden" : "";
+      node.dom.style.visibility = valU1 === 1 ? "hidden" : "";
+      // collapsed をやめたら、作ったときの `display` (`createDom`) に戻す。
+      node.dom.style.display = valU1 === 2 ? "none" : node.baseDisplay;
       return;
     }
 
@@ -501,6 +503,10 @@ export class UIObjects {
     }
     if (node.textEl === null) {
       node.textEl = document.createElement("span");
+      // はみ出した文字は切る (切るのは文字だけで、子は切らない)。flex の中で小さくなれる。
+      node.textEl.style.overflow = "hidden";
+      node.textEl.style.minHeight = "0";
+      node.textEl.style.minWidth = "0";
       node.dom.prepend(node.textEl);
     }
     node.textEl.textContent = text;
@@ -543,6 +549,8 @@ function createDom(kind: number): HTMLElement {
         inset: "0",
         // クリックは DOM では受けない。押された位置の要素は `hitTest` が決める (`api/event.ts`)。
         pointerEvents: "none",
+        // 行の高さの既定。どのフォントでも同じ高さになるよう固定の倍率にする (ネイティブと同じ。`line_height` で変えられる)。
+        lineHeight: "1.2",
       });
     case ElementKind.Page:
       // 親いっぱいに広がる。どの Page を見せるかは std が `visibility` で決める。
@@ -551,16 +559,9 @@ function createDom(kind: number): HTMLElement {
         inset: "0",
       });
     case ElementKind.Box:
+      // flex の箱。並べる向きは `Direction` (既定は縦)。
       return styled(document.createElement("div"), {
         position: "relative",
-      });
-    case ElementKind.Horizontal:
-      return styled(document.createElement("div"), {
-        display: "flex",
-        flexDirection: "row",
-      });
-    case ElementKind.Vertical:
-      return styled(document.createElement("div"), {
         display: "flex",
         flexDirection: "column",
       });
@@ -732,7 +733,7 @@ const ALIGN_VALUES = ["flex-start", "center", "flex-end", "stretch"];
 const JUSTIFY_VALUES = ["flex-start", "center", "flex-end", "space-between", "space-around", "space-evenly"];
 
 function isFlexContainer(node: UiNode): boolean {
-  return node.kind === ElementKind.Horizontal || node.kind === ElementKind.Vertical;
+  return node.kind === ElementKind.Box;
 }
 
 /** 枠線の太さ・角丸。percent は受け付けない (0 にする。ネイティブと同じ)。 */

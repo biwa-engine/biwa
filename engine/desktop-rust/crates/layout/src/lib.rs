@@ -217,6 +217,9 @@ fn style_of(node: &LayoutNode, viewport: Viewport) -> Style {
         style.grid_column = Line { start: line(1), end: auto() };
         style.align_self = Some(AlignSelf::START);
     }
+    if s.clip {
+        style.overflow = taffy::Point { x: taffy::Overflow::Hidden, y: taffy::Overflow::Hidden };
+    }
     if s.hidden {
         style.display = Display::None;
     }

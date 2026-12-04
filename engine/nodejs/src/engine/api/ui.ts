@@ -15,10 +15,13 @@ import { engine } from "./context";
 export const ElementKind = {
   Window: 0,
   Page: 1,
+  /**
+   * flex の箱 (CSS の `display: flex` の div)。子をいくつでも持ち、`Direction` で横 (row) か縦 (column。既定) に並べる。
+   * 文字を持てば子より前に置く。
+   */
   Box: 2,
   // 3 (Link)・11 (ScenePage)・12 (SceneStartButton) は ABI 7 で無くなった (std の部品になった)。
-  Horizontal: 4,
-  Vertical: 5,
+  // 4 (Horizontal)・5 (Vertical) は ABI 8 で Box にまとめた (`Direction`)。
   HorizontalGrid: 6,
   /** std 側の型名は `UiImage` (`std::game::image::Image` との衝突を避けるため)。 */
   Image: 7,
@@ -80,11 +83,14 @@ export const PropertyKind = {
   /** r, g, b, a (0〜255) を val_u1..val_u4 に積む。BackgroundColor と同じ理由。 */
   TextColor: 14,
   // 15〜17 (Window の ScenePage・ScenePage の出力先) は ABI 7 で無くなった。
-  /** 見えるか。val_u1 が 0 なら visible、1 なら hidden (描かず、当たらない。場所は占める)。子は受け継ぐ。 */
+  /**
+   * 見えるか。val_u1 が 0 なら visible、1 なら hidden (描かず、当たらない。場所は占める)、
+   * 2 なら collapsed (場所も取らない。CSS の `display: none`)。子は受け継ぐ。
+   */
   Visibility: 18,
   /** 文字の揃え。val_u1 が 0 = left、1 = center、2 = right。子は受け継ぐ。 */
   TextAlign: 19,
-  /** 子の交差軸の揃え (`align-items`)。val_u1 が 0 = start、1 = center、2 = end、3 = stretch。Horizontal / Vertical。 */
+  /** 子の交差軸の揃え (`align-items`)。val_u1 が 0 = start、1 = center、2 = end、3 = stretch。Box。 */
   Align: 20,
   /** 子の主軸の並べ方 (`justify-content`)。val_u1 が 0 = start、1 = center、2 = end、3 = space-between、4 = space-around、5 = space-evenly。 */
   Justify: 21,
@@ -96,6 +102,8 @@ export const PropertyKind = {
   CornerRadius: 24,
   /** 行の高さ。val_f が文字の大きさに対する倍率 (0 以下なら normal)。子は受け継ぐ。 */
   LineHeight: 25,
+  /** Box の並べる向き。val_u1 が 0 = column (縦。既定)、1 = row (横)。 */
+  Direction: 26,
 
   // --- sys_ui_set_property_with_string (文字列: val_s) ---
   // 100 (Page の id)・101 (Link の行き先) は ABI 7 で無くなった。
@@ -142,6 +150,7 @@ const NUMERIC_PROPERTY_KINDS = new Set<number>([
   PropertyKind.BorderColor,
   PropertyKind.CornerRadius,
   PropertyKind.LineHeight,
+  PropertyKind.Direction,
 ]);
 
 const STRING_PROPERTY_KINDS = new Set<number>([

@@ -3,8 +3,10 @@
 //! 規則は TypeScript 版と同じである。
 //!
 //! - `Window` は作った時点で画面に出る (ルートに付く)。他の Element は push_child されるまでどこにも繋がらない。
-//! - 親が子をいくつ持てるか: Window / Page / Layers / Horizontal / Vertical / HorizontalGrid は多数、
-//!   Box は 1 つ (積むと前の子は消える)、Image / Canvas / MessageArea は持てない (積んだ子は消える)。
+//! - 親が子をいくつ持てるか: Window / Page / Layers / Box / HorizontalGrid は多数、
+//!   Image / Canvas / MessageArea は持てない (積んだ子は消える)。
+//! - Box は flex の箱 (CSS の `display: flex` の div)。`direction` で横 (row) か縦 (column。既定) に並べ、
+//!   文字を持てば子より前に置く (ABI 8。それまでの Horizontal / Vertical は Box にまとめた)。
 //! - エンジンは Page の切り替えも、押したときに何をするかも知らない (ABI 7)。どの Page を見せるかは std が
 //!   `visibility` property で決め、押されたことはイベント (`docs/events.md`) として std に返す。
 //! - Canvas / MessageArea を 2 か所に置くことはできない。契約違反としてエラーにする。
@@ -30,8 +32,6 @@ pub enum ElementKind {
     Window,
     Page,
     Box,
-    Horizontal,
-    Vertical,
     HorizontalGrid,
     Image,
     Canvas,
@@ -46,8 +46,7 @@ impl ElementKind {
             1 => Self::Page,
             2 => Self::Box,
             // 3 (Link)・11 (ScenePage)・12 (SceneStartButton) は ABI 7 で無くなった (std の部品になった)。
-            4 => Self::Horizontal,
-            5 => Self::Vertical,
+            // 4 (Horizontal)・5 (Vertical) は ABI 8 で Box にまとめた (`direction` property)。
             6 => Self::HorizontalGrid,
             7 => Self::Image,
             8 => Self::Canvas,
@@ -62,18 +61,15 @@ impl ElementKind {
             Self::Window
             | Self::Page
             | Self::Layers
-            | Self::Horizontal
-            | Self::Vertical
+            | Self::Box
             | Self::HorizontalGrid => Capacity::Many,
-            Self::Box => Capacity::Single,
             Self::Image | Self::Canvas | Self::MessageArea => Capacity::None,
         }
     }
 
     fn flow(self) -> Flow {
         match self {
-            Self::Horizontal => Flow::Row,
-            Self::Vertical => Flow::Column,
+            Self::Box => Flow::Column,
             Self::HorizontalGrid => Flow::Grid { columns: 1 },
             Self::Layers => Flow::Stack,
             _ => Flow::Block,
@@ -85,7 +81,6 @@ impl ElementKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Capacity {
     Many,
-    Single,
     None,
 }
 
@@ -110,11 +105,12 @@ mod property {
     pub const TEXT_WEIGHT: i32 = 13;
     pub const TEXT_COLOR: i32 = 14;
     // 15〜17 (Window の ScenePage・ScenePage の出力先) は ABI 7 で無くなった。
-    /// 見えるか (`u1`: 0 = visible、1 = hidden)。hidden は描かず、当たらない (場所は占める)。
+    /// 見えるか (`u1`: 0 = visible、1 = hidden、2 = collapsed)。hidden は描かず当たらないが場所は占める。
+    /// collapsed は場所も取らない (CSS の `display: none`)。
     pub const VISIBILITY: i32 = 18;
     /// 文字の揃え (`u1`: 0 = left、1 = center、2 = right)。子に受け継ぐ。
     pub const TEXT_ALIGN: i32 = 19;
-    /// 子の交差軸の揃え (`u1`: 0 = start、1 = center、2 = end、3 = stretch)。Horizontal / Vertical。
+    /// 子の交差軸の揃え (`u1`: 0 = start、1 = center、2 = end、3 = stretch)。Box。
     pub const ALIGN: i32 = 20;
     /// 子の主軸の並べ方 (`u1`: 0 = start、1 = center、2 = end、3 = space-between、4 = space-around、5 = space-evenly)。
     pub const JUSTIFY: i32 = 21;
@@ -126,6 +122,8 @@ mod property {
     pub const CORNER_RADIUS: i32 = 24;
     /// 行の高さ (`f`: 文字の大きさに対する倍率。0 以下なら normal に戻す)。子に受け継ぐ。
     pub const LINE_HEIGHT: i32 = 25;
+    /// Box の並べる向き (`u1`: 0 = column (縦。既定)、1 = row (横))。
+    pub const DIRECTION: i32 = 26;
 
     // 100 (Page の id)・101 (Link の行き先) は ABI 7 で無くなった。
     pub const TEXT: i32 = 102;
@@ -199,10 +197,23 @@ struct Node {
     text_props: TextProps,
     name: Option<String>,
     /// 見えるか (`visibility` property)。
-    visible: bool,
+    visibility: Visibility,
     border_color: Option<Color>,
     corner_radius: Option<UiSize>,
 }
+
+/// 見えるか (`visibility` property)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Visibility {
+    Visible,
+    /// 描かず当たらないが、場所は占める。
+    Hidden,
+    /// 場所も取らない。
+    Collapsed,
+}
+
+/// 行の高さの既定。両エンジンとも、どのフォントでも同じ高さになるよう固定の倍率にしている (CSS の既定の normal ではない)。
+pub const DEFAULT_LINE_HEIGHT: LineHeight = LineHeight::Relative(1.2);
 
 /// 受け継ぐ段落の書式。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -213,7 +224,7 @@ struct Paragraph {
 
 impl Default for Paragraph {
     fn default() -> Self {
-        Self { align: TextAlign::Left, line_height: LineHeight::Normal }
+        Self { align: TextAlign::Left, line_height: DEFAULT_LINE_HEIGHT }
     }
 }
 
@@ -309,7 +320,7 @@ impl UiTree {
                 text: None,
                 text_props: TextProps::default(),
                 name: None,
-                visible: true,
+                visibility: Visibility::Visible,
                 border_color: None,
                 corner_radius: None,
             },
@@ -349,7 +360,20 @@ impl UiTree {
             property::TEXT_SIZE => node.text_props.size = Some(size()?),
             property::TEXT_WEIGHT => node.text_props.weight = Some(u[0].clamp(1, 1000) as u16),
             property::TEXT_COLOR => node.text_props.color = Some(Color::from_channels(u[0], u[1], u[2], u[3])),
-            property::VISIBILITY => node.visible = u[0] == 0,
+            property::VISIBILITY => {
+                node.visibility = match u[0] {
+                    0 => Visibility::Visible,
+                    1 => Visibility::Hidden,
+                    2 => Visibility::Collapsed,
+                    v => return Err(UiError(format!("unknown visibility {v} on ui element {id}"))),
+                }
+            }
+            property::DIRECTION => {
+                if node.kind != ElementKind::Box {
+                    return Err(UiError(format!("\"direction\" property is only meaningful on Box (ui element {id})")));
+                }
+                node.style.flow = if u[0] == 1 { Flow::Row } else { Flow::Column };
+            }
             property::TEXT_ALIGN => {
                 node.text_props.align = Some(match u[0] {
                     1 => TextAlign::Center,
@@ -425,12 +449,6 @@ impl UiTree {
         }
         match parent_kind.capacity() {
             Capacity::None => self.destroy(child),
-            Capacity::Single => {
-                for existing in self.node(parent)?.children.clone() {
-                    self.destroy(existing);
-                }
-                self.attach(parent, child);
-            }
             Capacity::Many => self.attach(parent, child),
         }
         self.generation += 1;
@@ -490,7 +508,8 @@ impl UiTree {
         let paragraph = self.paragraph(node, inherited_paragraph);
         let mut style = node.style;
         style.stacked = stacked;
-        style.hidden = !node.visible;
+        style.hidden = node.visibility == Visibility::Collapsed;
+        style.invisible = node.visibility == Visibility::Hidden;
         let index = tree.nodes.len();
         tree.nodes.push(LayoutNode { style, text: None, children: Vec::new() });
         slots.push(LayoutSlot::Element(id));
@@ -498,11 +517,11 @@ impl UiTree {
         // 文字は、子より前に置いた文字だけの葉にする (Box では子と分けて持つ)。
         if let Some(text) = &node.text {
             let leaf = tree.nodes.len();
+            // はみ出した文字は切る (`overflow: hidden`。切るのは文字だけで、子は切らない)。
             tree.nodes.push(LayoutNode {
-                style: BoxStyle::new(Flow::Block),
+                style: BoxStyle { clip: true, ..BoxStyle::new(Flow::Block) },
                 text: Some(LayoutText {
                     spans: vec![TextSpan { text: text.clone(), style: text_style.clone() }],
-                    // 既定は CSS と同じく `line-height: normal` (フォント自身の値)。
                     line_height: paragraph.line_height,
                     align: paragraph.align,
                 }),
@@ -518,6 +537,19 @@ impl UiTree {
             }
         }
         Some(index)
+    }
+
+    /// 行の高さ (自分か祖先に設定されたもの。無ければ既定)。MessageArea の文章に使う。
+    pub fn line_height(&self, id: UiId) -> LineHeight {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let Some(n) = self.nodes.get(&c) else { break };
+            if let Some(h) = n.text_props.line_height {
+                return h;
+            }
+            cur = n.parent;
+        }
+        DEFAULT_LINE_HEIGHT
     }
 
     /// 文字の色 (自分か祖先に設定されたもの。無ければ黒)。枠線の色の既定 (CSS の currentColor)。
@@ -649,21 +681,25 @@ mod tests {
     #[test]
     fn removed_kinds_are_rejected() {
         let mut t = UiTree::default();
-        for kind in [3, 11, 12] {
+        for kind in [3, 4, 5, 11, 12] {
             assert!(t.create(100 + kind as u32, kind).is_err(), "kind {kind}");
         }
     }
 
     #[test]
-    fn box_keeps_one_child() {
+    fn box_holds_children_in_a_direction() {
         let mut t = sample();
         t.create(30, 2).unwrap();
         t.create(31, 2).unwrap();
         t.create(32, 2).unwrap();
         t.push_child(30, 31).unwrap();
         t.push_child(30, 32).unwrap();
-        assert_eq!(t.nodes[&30].children, vec![32]);
-        assert_eq!(t.take_destroyed(), vec![31]);
+        assert_eq!(t.nodes[&30].children, vec![31, 32]);
+        assert!(t.take_destroyed().is_empty());
+        assert_eq!(t.nodes[&30].style.flow, Flow::Column);
+        t.set_property(30, property::DIRECTION, [1, 0, 0, 0], [0, 0], 0.0).unwrap();
+        assert_eq!(t.nodes[&30].style.flow, Flow::Row);
+        assert!(t.set_property(5, property::DIRECTION, [1, 0, 0, 0], [0, 0], 0.0).is_err());
     }
 
     #[test]
@@ -679,7 +715,7 @@ mod tests {
     #[test]
     fn canvas_cannot_be_placed_twice() {
         let mut t = sample();
-        t.create(30, 4).unwrap();
+        t.create(30, 2).unwrap();
         assert!(t.push_child(30, 5).is_err());
     }
 
@@ -726,8 +762,14 @@ mod tests {
         hide(&mut t, 3);
         let (tree, slots) = t.layout_tree(Viewport::new(100.0, 100.0, 1.0));
         let at = |id| slots.iter().position(|s| *s == LayoutSlot::Element(id)).unwrap();
+        // hidden は場所を占める (描かないだけ)。
+        assert!(tree.nodes[at(3)].style.invisible && !tree.nodes[at(3)].style.hidden);
+        assert!(!tree.nodes[at(7)].style.invisible);
+        // collapsed は場所も取らない。
+        t.set_property(3, property::VISIBILITY, [2, 0, 0, 0], [0, 0], 0.0).unwrap();
+        let (tree, slots) = t.layout_tree(Viewport::new(100.0, 100.0, 1.0));
+        let at = |id| slots.iter().position(|s| *s == LayoutSlot::Element(id)).unwrap();
         assert!(tree.nodes[at(3)].style.hidden);
-        assert!(!tree.nodes[at(7)].style.hidden);
         assert!(tree.nodes[at(3)].style.stacked && tree.nodes[at(7)].style.stacked);
         assert!(tree.nodes[at(5)].style.stacked && tree.nodes[at(6)].style.stacked);
         // 見え方を戻す。

@@ -19,11 +19,10 @@ use crate::event::{self, CallValue, Event};
 use crate::layout::{LayoutBox, LayoutTree, Layouter};
 use crate::sound::{AudioCommand, Mixer, SoundHandle, SoundRequest};
 use crate::syscall::{Syscall, UiId};
-use crate::text::{DEFAULT_FONT_SIZE, LineHeight, ParagraphStyle, TextAlign, ShapedText, TextShaper, TextSpan, TextStyle};
+use crate::text::{DEFAULT_FONT_SIZE, ParagraphStyle, TextAlign, ShapedText, TextShaper, TextSpan, TextStyle};
 use crate::ui::{Background, ElementKind, LayoutSlot, UiError, UiTree};
 
 /// Message Window の文字の行の高さ (文字の大きさに対する倍率)。TypeScript 版の `line-height: 1.8` と揃える。
-const LINE_HEIGHT: LineHeight = LineHeight::Relative(1.8);
 
 /// 止まる syscall の進み具合。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -605,7 +604,7 @@ impl Engine {
         out: &mut Vec<DrawItem>,
     ) {
         let node = &layout.tree.nodes[index];
-        if node.style.hidden {
+        if node.style.hidden || node.style.invisible {
             return;
         }
         let s = viewport.scale;
@@ -648,7 +647,10 @@ impl Engine {
             }
             LayoutSlot::Text(id) => {
                 if let Some(text) = &node.text {
+                    // はみ出した文字は切る (文字の葉の箱で)。
+                    out.push(DrawItem::Clip(Some(scaled(b.frame, s))));
                     self.draw_text(id, text, scaled(b.content, s), s, shaper, out);
+                    out.push(DrawItem::Clip(None));
                 }
             }
         }
@@ -758,7 +760,7 @@ impl Engine {
             let shaped =
                 shaper.shape(&spans, ParagraphStyle {
                     max_width: area.width,
-                    line_height: LINE_HEIGHT,
+                    line_height: self.ui.line_height(id),
                     align: TextAlign::Left,
                     base_size: DEFAULT_FONT_SIZE * s,
                 });
