@@ -59,7 +59,7 @@ std は `sleep` を Timeout だけを待つ `wait_event` で、`await_synced` �
 | 8 | PointerMove | ClickDown と同じ | つかんだ要素の id | つかんだ要素の中の座標 (外にも出る) |
 
 - イベントは Window を出した後ずっと、ランタイムが溜める (上限 64、溢れたら古いものを捨てる)。Close だけは Window の前でも溜める。
-- クリックの当たり判定は、ポインタの下の一番深い (そのうち一番手前の)、見えている (`visibility: visible`) UI Element。
+- クリックの当たり判定は、ポインタの下の、一番手前に描かれた (描く順で最後の。親の後に子、先に積んだ子の後に後から積んだ子)、見えている (`visibility: visible`) UI Element。
   エンジンはクリックに何もしない。Canvas に当たれば、座標はそのまま Canvas の座標 (Cx, Cy) になる。
 - ボタンを押したときに当たった要素を**つかむ**。離すまで、PointerMove と ClickUp はその要素に対して (その要素の中の座標で) 出す。
   PointerMove はボタンを押している間だけ出す (スライダーのため)。

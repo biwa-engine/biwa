@@ -154,27 +154,24 @@ export class UIObjects {
   }
 
   /**
-   * 画面の (`clientX`, `clientY`) にある、一番深い (そのうち一番手前の) UI Element の ui_id。無ければ `null`。
+   * 画面の (`clientX`, `clientY`) にある、一番手前に描かれた見えている Element の ui_id。無ければ `null`。
    *
+   * 描く順 (親の後に子、先に積んだ子の後に後から積んだ子) で最後に当たったものを選ぶ。ネイティブの当たり判定と同じ。
    * Element は `pointer-events: none` のものもあるので、`elementFromPoint` ではなく範囲で調べる。
    * `visibility: hidden` の部分木は当たらない。
    */
   hitTest(clientX: number, clientY: number): number | null {
     let best: UiNode | null = null;
-    let bestDepth = -1;
-    const visit = (node: UiNode, depth: number): void => {
+    const visit = (node: UiNode): void => {
       if (node.hidden) return;
       const r = node.dom.getBoundingClientRect();
       const inside = clientX >= r.left && clientX < r.right && clientY >= r.top && clientY < r.bottom;
-      // 子が親の外にはみ出すこともあるので、外でも子は見る。後に積んだ子ほど手前。
-      if (inside && depth >= bestDepth && node.kind !== ElementKind.Window) {
-        best = node;
-        bestDepth = depth;
-      }
-      for (const child of node.children) visit(child, depth + 1);
+      // 子が親の外にはみ出すこともあるので、外でも子は見る。
+      if (inside && node.kind !== ElementKind.Window) best = node;
+      for (const child of node.children) visit(child);
     };
     for (const node of this.nodes.values()) {
-      if (node.kind === ElementKind.Window) visit(node, 0);
+      if (node.kind === ElementKind.Window) visit(node);
     }
     return best === null ? null : (best as UiNode).id;
   }
