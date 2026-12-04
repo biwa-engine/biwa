@@ -9,7 +9,7 @@
 //! 座標と大きさは**論理ピクセル**で、原点は画面の左上。
 
 use crate::geometry::{Rect, Viewport};
-use crate::text::{LineHeight, TextShaper, TextSpan};
+use crate::text::{LineHeight, TextAlign, TextShaper, TextSpan};
 use crate::ui::UiSize;
 
 /// 子の並べ方。
@@ -46,6 +46,58 @@ pub struct BoxStyle {
     pub stacked: bool,
     /// 描かず、場所も取らない (`display: none`)。隠れている Page など。
     pub hidden: bool,
+    /// 子の交差軸の揃え (`align-items`)。Horizontal / Vertical。None なら stretch。
+    pub align: Option<Align>,
+    /// 子の主軸の並べ方 (`justify-content`)。Horizontal / Vertical。None なら start。
+    pub justify: Option<Justify>,
+    /// 枠線の太さ (四辺とも)。箱の外側に足す (border-box なら内側)。percent は 0。
+    pub border: Option<UiSize>,
+}
+
+/// 子の交差軸の揃え (CSS の `align-items`)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Start,
+    Center,
+    End,
+    Stretch,
+}
+
+impl Align {
+    pub fn from_raw(v: i32) -> Option<Self> {
+        match v {
+            0 => Some(Self::Start),
+            1 => Some(Self::Center),
+            2 => Some(Self::End),
+            3 => Some(Self::Stretch),
+            _ => None,
+        }
+    }
+}
+
+/// 子の主軸の並べ方 (CSS の `justify-content`)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Justify {
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+impl Justify {
+    pub fn from_raw(v: i32) -> Option<Self> {
+        match v {
+            0 => Some(Self::Start),
+            1 => Some(Self::Center),
+            2 => Some(Self::End),
+            3 => Some(Self::SpaceBetween),
+            4 => Some(Self::SpaceAround),
+            5 => Some(Self::SpaceEvenly),
+            _ => None,
+        }
+    }
 }
 
 impl BoxStyle {
@@ -60,6 +112,9 @@ impl BoxStyle {
             border_box: false,
             stacked: false,
             hidden: false,
+            align: None,
+            justify: None,
+            border: None,
         }
     }
 }
@@ -79,7 +134,7 @@ pub struct LayoutNode {
 pub struct LayoutText {
     pub spans: Vec<TextSpan>,
     pub line_height: LineHeight,
-    pub center: bool,
+    pub align: TextAlign,
 }
 
 /// レイアウトする木。`nodes[root]` が根で、根は画面いっぱいの大きさになる。

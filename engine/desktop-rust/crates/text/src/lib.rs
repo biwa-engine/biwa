@@ -30,8 +30,7 @@ use std::collections::HashMap;
 
 use biwa_player_core::text::{
     GlyphImage, GlyphKey, GlyphRasterizer, ParagraphStyle, ShapedGlyph, ShapedText, TextShaper,
-    TextSpan,
-};
+    TextSpan, TextAlign};
 use parley::{
     Alignment, AlignmentOptions, CHROMIUM_LINE_BREAK_OVERRIDE, FontContext, FontData, FontFamily,
     FontWeight, Language, Layout, LayoutContext, LineBreakContext,
@@ -156,8 +155,10 @@ impl TextShaper for TextSystem {
         let mut layout = layout;
         let max_width = paragraph.max_width.is_finite().then(|| paragraph.max_width.max(1.0));
         layout.break_all_lines(max_width);
-        if paragraph.center {
-            layout.align(Alignment::Center, AlignmentOptions::default());
+        match paragraph.align {
+            TextAlign::Left => {}
+            TextAlign::Center => layout.align(Alignment::Center, AlignmentOptions::default()),
+            TextAlign::Right => layout.align(Alignment::End, AlignmentOptions::default()),
         }
 
         let mut glyphs = Vec::new();
@@ -272,7 +273,7 @@ mod tests {
         ParagraphStyle {
             max_width: width,
             line_height: biwa_player_core::text::LineHeight::Relative(1.8),
-            center: false,
+            align: TextAlign::Left,
             base_size: 16.0,
         }
     }
@@ -351,7 +352,7 @@ mod tests {
         let free = t.shape(&[span("あいう", 20.0)], paragraph(f32::INFINITY));
         assert!(free.width > 50.0 && free.width < 70.0, "width {}", free.width);
         let centered =
-            t.shape(&[span("あいう", 20.0)], ParagraphStyle { center: true, ..paragraph(200.0) });
+            t.shape(&[span("あいう", 20.0)], ParagraphStyle { align: TextAlign::Center, ..paragraph(200.0) });
         let left = centered.glyphs.first().unwrap().x;
         assert!((left - (200.0 - free.width) / 2.0).abs() < 1.0, "left {left}");
     }

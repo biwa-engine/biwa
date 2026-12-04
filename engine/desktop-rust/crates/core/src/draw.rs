@@ -11,6 +11,8 @@ use crate::text::GlyphKey;
 pub enum DrawItem {
     /// 塗りつぶした矩形。
     Rect { rect: Rect, color: Color },
+    /// 角を丸めた矩形 (`radius` は物理ピクセル)。`border` が 0 なら塗りつぶし、正ならその太さの枠だけを描く。
+    RoundedRect { rect: Rect, color: Color, radius: f32, border: f32 },
     /// グリフ。`x` / `y` はベースライン上の位置。
     Glyph { key: GlyphKey, x: f32, y: f32, color: Color },
     /// 画像。中心と大きさで置き、中心のまわりに回す。画像がまだ無ければ描かない。

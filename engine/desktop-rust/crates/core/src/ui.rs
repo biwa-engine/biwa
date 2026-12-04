@@ -17,9 +17,9 @@ use std::collections::HashMap;
 
 use crate::geometry::{Color, Viewport};
 use crate::image::ImageHandle;
-use crate::layout::{BoxStyle, Flow, LayoutNode, LayoutText, LayoutTree};
+use crate::layout::{Align, BoxStyle, Flow, Justify, LayoutNode, LayoutText, LayoutTree};
 use crate::syscall::UiId;
-use crate::text::{LineHeight, TextSpan, TextStyle};
+use crate::text::{LineHeight, TextAlign, TextSpan, TextStyle};
 
 /// 文字の大きさの既定 (論理ピクセル。ブラウザの既定と同じ)。
 const DEFAULT_TEXT_SIZE: f32 = 16.0;
@@ -112,6 +112,20 @@ mod property {
     // 15〜17 (Window の ScenePage・ScenePage の出力先) は ABI 7 で無くなった。
     /// 見えるか (`u1`: 0 = visible、1 = hidden)。hidden は描かず、当たらない (場所は占める)。
     pub const VISIBILITY: i32 = 18;
+    /// 文字の揃え (`u1`: 0 = left、1 = center、2 = right)。子に受け継ぐ。
+    pub const TEXT_ALIGN: i32 = 19;
+    /// 子の交差軸の揃え (`u1`: 0 = start、1 = center、2 = end、3 = stretch)。Horizontal / Vertical。
+    pub const ALIGN: i32 = 20;
+    /// 子の主軸の並べ方 (`u1`: 0 = start、1 = center、2 = end、3 = space-between、4 = space-around、5 = space-evenly)。
+    pub const JUSTIFY: i32 = 21;
+    /// 枠線の太さ (大きさ。percent は 0)。
+    pub const BORDER_WIDTH: i32 = 22;
+    /// 枠線の色 (`u1`..`u4` = r, g, b, a)。無ければ文字の色。
+    pub const BORDER_COLOR: i32 = 23;
+    /// 角丸の半径 (大きさ。percent は 0)。
+    pub const CORNER_RADIUS: i32 = 24;
+    /// 行の高さ (`f`: 文字の大きさに対する倍率。0 以下なら normal に戻す)。子に受け継ぐ。
+    pub const LINE_HEIGHT: i32 = 25;
 
     // 100 (Page の id)・101 (Link の行き先) は ABI 7 で無くなった。
     pub const TEXT: i32 = 102;
@@ -168,6 +182,8 @@ struct TextProps {
     weight: Option<u16>,
     color: Option<Color>,
     family: Option<String>,
+    align: Option<TextAlign>,
+    line_height: Option<LineHeight>,
 }
 
 #[derive(Debug)]
@@ -184,6 +200,29 @@ struct Node {
     name: Option<String>,
     /// 見えるか (`visibility` property)。
     visible: bool,
+    border_color: Option<Color>,
+    corner_radius: Option<UiSize>,
+}
+
+/// 受け継ぐ段落の書式。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Paragraph {
+    align: TextAlign,
+    line_height: LineHeight,
+}
+
+impl Default for Paragraph {
+    fn default() -> Self {
+        Self { align: TextAlign::Left, line_height: LineHeight::Normal }
+    }
+}
+
+/// 枠線の太さ・角丸は percent を受け付けない (CSS でも枠線の太さに percent は無い)。0 にする。
+fn non_percent(size: UiSize) -> UiSize {
+    match size {
+        UiSize::Percent(_) => UiSize::Vw(0.0),
+        s => s,
+    }
 }
 
 /// UI の契約違反 (std とエンジンの食い違い)。
@@ -203,6 +242,10 @@ pub struct NodeView {
     pub background: Option<Background>,
     /// `Image` Element の画像。
     pub image: Option<ImageHandle>,
+    /// 枠線の太さ・色 (色の既定は文字の色)・角丸の半径。
+    pub border: Option<UiSize>,
+    pub border_color: Color,
+    pub corner_radius: Option<UiSize>,
 }
 
 /// レイアウト用の木の、ノード 1 つが何を表すか。
@@ -267,6 +310,8 @@ impl UiTree {
                 text_props: TextProps::default(),
                 name: None,
                 visible: true,
+                border_color: None,
+                corner_radius: None,
             },
         );
         if kind == ElementKind::Window {
@@ -305,6 +350,28 @@ impl UiTree {
             property::TEXT_WEIGHT => node.text_props.weight = Some(u[0].clamp(1, 1000) as u16),
             property::TEXT_COLOR => node.text_props.color = Some(Color::from_channels(u[0], u[1], u[2], u[3])),
             property::VISIBILITY => node.visible = u[0] == 0,
+            property::TEXT_ALIGN => {
+                node.text_props.align = Some(match u[0] {
+                    1 => TextAlign::Center,
+                    2 => TextAlign::Right,
+                    _ => TextAlign::Left,
+                })
+            }
+            property::ALIGN => {
+                node.style.align =
+                    Some(Align::from_raw(u[0]).ok_or_else(|| UiError(format!("unknown align {} on ui element {id}", u[0])))?)
+            }
+            property::JUSTIFY => {
+                node.style.justify = Some(
+                    Justify::from_raw(u[0]).ok_or_else(|| UiError(format!("unknown justify {} on ui element {id}", u[0])))?,
+                )
+            }
+            property::BORDER_WIDTH => node.style.border = Some(non_percent(size()?)),
+            property::BORDER_COLOR => node.border_color = Some(Color::from_channels(u[0], u[1], u[2], u[3])),
+            property::CORNER_RADIUS => node.corner_radius = Some(non_percent(size()?)),
+            property::LINE_HEIGHT => {
+                node.text_props.line_height = Some(if f > 0.0 { LineHeight::Relative(f) } else { LineHeight::Normal })
+            }
             _ => return Err(UiError(format!("unknown or non-numeric ui property: {kind}"))),
         }
         self.generation += 1;
@@ -378,7 +445,14 @@ impl UiTree {
     /// 描くのに要る、Element 1 つの情報。
     pub fn node_view(&self, id: UiId) -> Option<NodeView> {
         let n = self.nodes.get(&id)?;
-        Some(NodeView { kind: n.kind, background: n.background, image: n.image })
+        Some(NodeView {
+            kind: n.kind,
+            background: n.background,
+            image: n.image,
+            border: n.style.border,
+            border_color: n.border_color.unwrap_or_else(|| self.text_color(id)),
+            corner_radius: n.corner_radius,
+        })
     }
 
     /// レイアウト用の木にする。返す `Vec` は、木のノードがどの Element (の文字) かの対応 (`tree.nodes` と同じ順)。
@@ -392,7 +466,9 @@ impl UiTree {
         tree.nodes.push(LayoutNode { style: BoxStyle::new(Flow::Block), text: None, children: Vec::new() });
         slots.push(LayoutSlot::Root);
         for window in &self.windows {
-            if let Some(index) = self.push_layout(*window, false, &root_style, viewport, &mut tree, &mut slots) {
+            if let Some(index) =
+                self.push_layout(*window, false, &root_style, Paragraph::default(), viewport, &mut tree, &mut slots)
+            {
                 tree.nodes[0].children.push(index);
             }
         }
@@ -404,12 +480,14 @@ impl UiTree {
         id: UiId,
         stacked: bool,
         inherited: &TextStyle,
+        inherited_paragraph: Paragraph,
         viewport: Viewport,
         tree: &mut LayoutTree,
         slots: &mut Vec<LayoutSlot>,
     ) -> Option<usize> {
         let node = self.nodes.get(&id)?;
         let text_style = self.text_style(node, inherited, viewport);
+        let paragraph = self.paragraph(node, inherited_paragraph);
         let mut style = node.style;
         style.stacked = stacked;
         style.hidden = !node.visible;
@@ -419,15 +497,14 @@ impl UiTree {
 
         // 文字は、子より前に置いた文字だけの葉にする (Box では子と分けて持つ)。
         if let Some(text) = &node.text {
-            let center = false;
             let leaf = tree.nodes.len();
             tree.nodes.push(LayoutNode {
                 style: BoxStyle::new(Flow::Block),
                 text: Some(LayoutText {
                     spans: vec![TextSpan { text: text.clone(), style: text_style.clone() }],
-                    // CSS の既定 (`line-height: normal`) と同じく、フォント自身の値で決める。
-                    line_height: LineHeight::Normal,
-                    center,
+                    // 既定は CSS と同じく `line-height: normal` (フォント自身の値)。
+                    line_height: paragraph.line_height,
+                    align: paragraph.align,
                 }),
                 children: Vec::new(),
             });
@@ -436,11 +513,32 @@ impl UiTree {
         }
         let stack_children = node.kind == ElementKind::Layers;
         for child in &node.children {
-            if let Some(c) = self.push_layout(*child, stack_children, &text_style, viewport, tree, slots) {
+            if let Some(c) = self.push_layout(*child, stack_children, &text_style, paragraph, viewport, tree, slots) {
                 tree.nodes[index].children.push(c);
             }
         }
         Some(index)
+    }
+
+    /// 文字の色 (自分か祖先に設定されたもの。無ければ黒)。枠線の色の既定 (CSS の currentColor)。
+    fn text_color(&self, id: UiId) -> Color {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let Some(n) = self.nodes.get(&c) else { break };
+            if let Some(color) = n.text_props.color {
+                return color;
+            }
+            cur = n.parent;
+        }
+        Color::BLACK
+    }
+
+    /// 自分の段落の書式 (揃えと行の高さ。設定されていないものは親から受け継ぐ)。
+    fn paragraph(&self, node: &Node, inherited: Paragraph) -> Paragraph {
+        Paragraph {
+            align: node.text_props.align.unwrap_or(inherited.align),
+            line_height: node.text_props.line_height.unwrap_or(inherited.line_height),
+        }
     }
 
     /// 自分の文字の書式 (設定されていないものは親から受け継ぐ)。大きさは論理ピクセル。
@@ -597,6 +695,29 @@ mod tests {
         let leaf = slots.iter().position(|s| *s == LayoutSlot::Text(8)).unwrap();
         let style = &tree.nodes[leaf].text.as_ref().unwrap().spans[0].style;
         assert_eq!((style.size, style.weight, style.color), (20.0, 700, Color::WHITE));
+    }
+
+    #[test]
+    fn paragraph_and_box_properties() {
+        let mut t = sample();
+        // 揃えと行の高さは子に受け継ぐ。
+        t.set_property(7, property::TEXT_ALIGN, [1, 0, 0, 0], [0, 0], 0.0).unwrap();
+        t.set_property(7, property::LINE_HEIGHT, [0; 4], [0, 0], 1.2).unwrap();
+        set_str(&mut t, 8, property::TEXT, "start");
+        t.set_property(8, property::BORDER_WIDTH, [0, 0, 0, 0], [0, 0], 1.0).unwrap();
+        t.set_property(8, property::CORNER_RADIUS, [2, 0, 0, 0], [0, 0], 50.0).unwrap();
+        t.set_property(7, property::TEXT_COLOR, [255, 0, 0, 255], [0, 0], 0.0).unwrap();
+        let (tree, slots) = t.layout_tree(Viewport::new(1000.0, 400.0, 1.0));
+        let leaf = slots.iter().position(|s| *s == LayoutSlot::Text(8)).unwrap();
+        let text = tree.nodes[leaf].text.as_ref().unwrap();
+        assert_eq!((text.align, text.line_height), (TextAlign::Center, LineHeight::Relative(1.2)));
+        let view = t.node_view(8).unwrap();
+        assert_eq!(view.border, Some(UiSize::Vw(1.0)));
+        // 枠線の色の既定は文字の色。角丸の percent は 0。
+        assert_eq!(view.border_color, Color::rgba(255, 0, 0, 255));
+        assert_eq!(view.corner_radius, Some(UiSize::Vw(0.0)));
+        assert!(t.set_property(5, property::ALIGN, [9, 0, 0, 0], [0, 0], 0.0).is_err());
+        t.set_property(5, property::JUSTIFY, [3, 0, 0, 0], [0, 0], 0.0).unwrap();
     }
 
     #[test]

@@ -684,6 +684,40 @@ function applyNumericProperty(
     case PropertyKind.TextColor:
       node.dom.style.color = `rgba(${valU1}, ${valU2}, ${valU3}, ${valU4 / 255})`;
       return;
+    case PropertyKind.TextAlign:
+      node.dom.style.textAlign = valU1 === 1 ? "center" : valU1 === 2 ? "right" : "left";
+      return;
+    case PropertyKind.Align: {
+      const value = ALIGN_VALUES[valU1];
+      if (!isFlexContainer(node) || value === undefined) {
+        console.error(`[biwa] "align" ${valU1} is not meaningful on ui element ${node.id}`);
+        return;
+      }
+      node.dom.style.alignItems = value;
+      return;
+    }
+    case PropertyKind.Justify: {
+      const value = JUSTIFY_VALUES[valU1];
+      if (!isFlexContainer(node) || value === undefined) {
+        console.error(`[biwa] "justify" ${valU1} is not meaningful on ui element ${node.id}`);
+        return;
+      }
+      node.dom.style.justifyContent = value;
+      return;
+    }
+    case PropertyKind.BorderWidth:
+      node.dom.style.borderStyle = "solid";
+      node.dom.style.borderWidth = nonPercentSizeToCss(valU1, valF);
+      return;
+    case PropertyKind.BorderColor:
+      node.dom.style.borderColor = `rgba(${valU1}, ${valU2}, ${valU3}, ${valU4 / 255})`;
+      return;
+    case PropertyKind.CornerRadius:
+      node.dom.style.borderRadius = nonPercentSizeToCss(valU1, valF);
+      return;
+    case PropertyKind.LineHeight:
+      node.dom.style.lineHeight = valF > 0 ? String(valF) : "normal";
+      return;
     default:
       // `isKnownNumericProperty` を先に通しているので、ここには来ない想定。
       console.error(`[biwa] unhandled numeric ui property: ${kind}`);
@@ -693,6 +727,20 @@ function applyNumericProperty(
   // 符号付きの位置指定などを足すときのために syscall のシグネチャには残してある。
   void valI1;
   void valI2;
+}
+
+/** `align` の値 (`align-items`)。 */
+const ALIGN_VALUES = ["flex-start", "center", "flex-end", "stretch"];
+/** `justify` の値 (`justify-content`)。 */
+const JUSTIFY_VALUES = ["flex-start", "center", "flex-end", "space-between", "space-around", "space-evenly"];
+
+function isFlexContainer(node: UiNode): boolean {
+  return node.kind === ElementKind.Horizontal || node.kind === ElementKind.Vertical;
+}
+
+/** 枠線の太さ・角丸。percent は受け付けない (0 にする。ネイティブと同じ)。 */
+function nonPercentSizeToCss(unit: number, value: number): string {
+  return unit === Unit.Percent ? "0" : sizeToCss(unit, value);
 }
 
 function sizeToCss(unit: number, value: number): string {

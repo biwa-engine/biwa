@@ -82,6 +82,20 @@ export const PropertyKind = {
   // 15〜17 (Window の ScenePage・ScenePage の出力先) は ABI 7 で無くなった。
   /** 見えるか。val_u1 が 0 なら visible、1 なら hidden (描かず、当たらない。場所は占める)。子は受け継ぐ。 */
   Visibility: 18,
+  /** 文字の揃え。val_u1 が 0 = left、1 = center、2 = right。子は受け継ぐ。 */
+  TextAlign: 19,
+  /** 子の交差軸の揃え (`align-items`)。val_u1 が 0 = start、1 = center、2 = end、3 = stretch。Horizontal / Vertical。 */
+  Align: 20,
+  /** 子の主軸の並べ方 (`justify-content`)。val_u1 が 0 = start、1 = center、2 = end、3 = space-between、4 = space-around、5 = space-evenly。 */
+  Justify: 21,
+  /** 枠線の太さ (大きさ。percent は 0)。四辺とも。 */
+  BorderWidth: 22,
+  /** 枠線の色 (val_u1..4)。無ければ文字の色 (currentColor)。 */
+  BorderColor: 23,
+  /** 角丸の半径 (大きさ。percent は 0)。 */
+  CornerRadius: 24,
+  /** 行の高さ。val_f が文字の大きさに対する倍率 (0 以下なら normal)。子は受け継ぐ。 */
+  LineHeight: 25,
 
   // --- sys_ui_set_property_with_string (文字列: val_s) ---
   // 100 (Page の id)・101 (Link の行き先) は ABI 7 で無くなった。
@@ -121,6 +135,13 @@ const NUMERIC_PROPERTY_KINDS = new Set<number>([
   PropertyKind.TextWeight,
   PropertyKind.TextColor,
   PropertyKind.Visibility,
+  PropertyKind.TextAlign,
+  PropertyKind.Align,
+  PropertyKind.Justify,
+  PropertyKind.BorderWidth,
+  PropertyKind.BorderColor,
+  PropertyKind.CornerRadius,
+  PropertyKind.LineHeight,
 ]);
 
 const STRING_PROPERTY_KINDS = new Set<number>([
