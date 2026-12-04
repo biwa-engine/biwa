@@ -39,6 +39,7 @@ import std::game::ui::Slider;
 import std::game::ui::NumberInput;
 import std::game::ui::TextAlign;
 import std::game::ui::Align;
+import std::game::ui::Justify;
 import std::game::ui::UiHandle;
 import std::game::ui::vw;
 import std::game::ui::vh;
@@ -99,6 +100,7 @@ fn button(text: String, color: Color, on_click: fn(WindowHandle, UiEvent[NoValue
         text_weight(700).
         text_color(Color::white()).
         text_align(TextAlign::Center).
+        justify(Justify::Center).
         on_click(on_click)
 }
 
