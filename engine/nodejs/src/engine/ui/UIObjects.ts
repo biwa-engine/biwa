@@ -32,8 +32,10 @@ interface UiNode {
    * 上書き・削除のときに古いキーを引くのに使う。
    */
   idKey: string | null;
-  /** `visibility: hidden` か。hidden の部分木は見えず、当たらない (場所は占める)。 */
+  /** `visibility` が visible でないか。hidden / collapsed の部分木は見えず、当たらない。 */
   hidden: boolean;
+  /** 作ったときの `display` (collapsed をやめたときに戻す)。 */
+  readonly baseDisplay: string;
   /**
    * `MessageArea` が持つ Message Window の実体。それ以外では `null`。
    * Content API はこれに出力する。
@@ -73,12 +75,9 @@ function childCapacity(kind: number): ChildCapacity {
     case ElementKind.Window:
     case ElementKind.Page:
     case ElementKind.Layers:
-    case ElementKind.Horizontal:
-    case ElementKind.Vertical:
+    case ElementKind.Box:
     case ElementKind.HorizontalGrid:
       return "many";
-    case ElementKind.Box:
-      return "single";
     default:
       // Image / Canvas / MessageArea や、まだ知らない kind はここに来る。子は持てない。
       return "none";
@@ -154,27 +153,24 @@ export class UIObjects {
   }
 
   /**
-   * 画面の (`clientX`, `clientY`) にある、一番深い (そのうち一番手前の) UI Element の ui_id。無ければ `null`。
+   * 画面の (`clientX`, `clientY`) にある、一番手前に描かれた見えている Element の ui_id。無ければ `null`。
    *
+   * 描く順 (親の後に子、先に積んだ子の後に後から積んだ子) で最後に当たったものを選ぶ。ネイティブの当たり判定と同じ。
    * Element は `pointer-events: none` のものもあるので、`elementFromPoint` ではなく範囲で調べる。
    * `visibility: hidden` の部分木は当たらない。
    */
   hitTest(clientX: number, clientY: number): number | null {
     let best: UiNode | null = null;
-    let bestDepth = -1;
-    const visit = (node: UiNode, depth: number): void => {
+    const visit = (node: UiNode): void => {
       if (node.hidden) return;
       const r = node.dom.getBoundingClientRect();
       const inside = clientX >= r.left && clientX < r.right && clientY >= r.top && clientY < r.bottom;
-      // 子が親の外にはみ出すこともあるので、外でも子は見る。後に積んだ子ほど手前。
-      if (inside && depth >= bestDepth && node.kind !== ElementKind.Window) {
-        best = node;
-        bestDepth = depth;
-      }
-      for (const child of node.children) visit(child, depth + 1);
+      // 子が親の外にはみ出すこともあるので、外でも子は見る。
+      if (inside && node.kind !== ElementKind.Window) best = node;
+      for (const child of node.children) visit(child);
     };
     for (const node of this.nodes.values()) {
-      if (node.kind === ElementKind.Window) visit(node, 0);
+      if (node.kind === ElementKind.Window) visit(node);
     }
     return best === null ? null : (best as UiNode).id;
   }
@@ -264,6 +260,7 @@ export class UIObjects {
       children: [],
       idKey: null,
       hidden: false,
+      baseDisplay: dom.style.display,
       textBox,
       textEl: null,
       z: 0,
@@ -301,9 +298,11 @@ export class UIObjects {
     }
 
     if (kind === PropertyKind.Visibility) {
-      // 子は `visibility` を受け継ぐ (子に `visible` を明示しない限り)。
+      // 子は `visibility` を受け継ぐ (子に `visible` を明示しない限り)。collapsed は場所も取らない。
       node.hidden = valU1 !== 0;
-      node.dom.style.visibility = node.hidden ? "hidden" : "";
+      node.dom.style.visibility = valU1 === 1 ? "hidden" : "";
+      // collapsed をやめたら、作ったときの `display` (`createDom`) に戻す。
+      node.dom.style.display = valU1 === 2 ? "none" : node.baseDisplay;
       return;
     }
 
@@ -504,6 +503,10 @@ export class UIObjects {
     }
     if (node.textEl === null) {
       node.textEl = document.createElement("span");
+      // はみ出した文字は切る (切るのは文字だけで、子は切らない)。flex の中で小さくなれる。
+      node.textEl.style.overflow = "hidden";
+      node.textEl.style.minHeight = "0";
+      node.textEl.style.minWidth = "0";
       node.dom.prepend(node.textEl);
     }
     node.textEl.textContent = text;
@@ -546,6 +549,8 @@ function createDom(kind: number): HTMLElement {
         inset: "0",
         // クリックは DOM では受けない。押された位置の要素は `hitTest` が決める (`api/event.ts`)。
         pointerEvents: "none",
+        // 行の高さの既定。どのフォントでも同じ高さになるよう固定の倍率にする (ネイティブと同じ。`line_height` で変えられる)。
+        lineHeight: "1.2",
       });
     case ElementKind.Page:
       // 親いっぱいに広がる。どの Page を見せるかは std が `visibility` で決める。
@@ -554,16 +559,9 @@ function createDom(kind: number): HTMLElement {
         inset: "0",
       });
     case ElementKind.Box:
+      // flex の箱。並べる向きは `Direction` (既定は縦)。
       return styled(document.createElement("div"), {
         position: "relative",
-      });
-    case ElementKind.Horizontal:
-      return styled(document.createElement("div"), {
-        display: "flex",
-        flexDirection: "row",
-      });
-    case ElementKind.Vertical:
-      return styled(document.createElement("div"), {
         display: "flex",
         flexDirection: "column",
       });
@@ -684,6 +682,40 @@ function applyNumericProperty(
     case PropertyKind.TextColor:
       node.dom.style.color = `rgba(${valU1}, ${valU2}, ${valU3}, ${valU4 / 255})`;
       return;
+    case PropertyKind.TextAlign:
+      node.dom.style.textAlign = valU1 === 1 ? "center" : valU1 === 2 ? "right" : "left";
+      return;
+    case PropertyKind.Align: {
+      const value = ALIGN_VALUES[valU1];
+      if (!isFlexContainer(node) || value === undefined) {
+        console.error(`[biwa] "align" ${valU1} is not meaningful on ui element ${node.id}`);
+        return;
+      }
+      node.dom.style.alignItems = value;
+      return;
+    }
+    case PropertyKind.Justify: {
+      const value = JUSTIFY_VALUES[valU1];
+      if (!isFlexContainer(node) || value === undefined) {
+        console.error(`[biwa] "justify" ${valU1} is not meaningful on ui element ${node.id}`);
+        return;
+      }
+      node.dom.style.justifyContent = value;
+      return;
+    }
+    case PropertyKind.BorderWidth:
+      node.dom.style.borderStyle = "solid";
+      node.dom.style.borderWidth = nonPercentSizeToCss(valU1, valF);
+      return;
+    case PropertyKind.BorderColor:
+      node.dom.style.borderColor = `rgba(${valU1}, ${valU2}, ${valU3}, ${valU4 / 255})`;
+      return;
+    case PropertyKind.CornerRadius:
+      node.dom.style.borderRadius = nonPercentSizeToCss(valU1, valF);
+      return;
+    case PropertyKind.LineHeight:
+      node.dom.style.lineHeight = valF > 0 ? String(valF) : "normal";
+      return;
     default:
       // `isKnownNumericProperty` を先に通しているので、ここには来ない想定。
       console.error(`[biwa] unhandled numeric ui property: ${kind}`);
@@ -693,6 +725,20 @@ function applyNumericProperty(
   // 符号付きの位置指定などを足すときのために syscall のシグネチャには残してある。
   void valI1;
   void valI2;
+}
+
+/** `align` の値 (`align-items`)。 */
+const ALIGN_VALUES = ["flex-start", "center", "flex-end", "stretch"];
+/** `justify` の値 (`justify-content`)。 */
+const JUSTIFY_VALUES = ["flex-start", "center", "flex-end", "space-between", "space-around", "space-evenly"];
+
+function isFlexContainer(node: UiNode): boolean {
+  return node.kind === ElementKind.Box;
+}
+
+/** 枠線の太さ・角丸。percent は受け付けない (0 にする。ネイティブと同じ)。 */
+function nonPercentSizeToCss(unit: number, value: number): string {
+  return unit === Unit.Percent ? "0" : sizeToCss(unit, value);
 }
 
 function sizeToCss(unit: number, value: number): string {

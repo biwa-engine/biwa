@@ -9,7 +9,7 @@
 //! 座標と大きさは**論理ピクセル**で、原点は画面の左上。
 
 use crate::geometry::{Rect, Viewport};
-use crate::text::{LineHeight, TextShaper, TextSpan};
+use crate::text::{LineHeight, TextAlign, TextShaper, TextSpan};
 use crate::ui::UiSize;
 
 /// 子の並べ方。
@@ -17,9 +17,9 @@ use crate::ui::UiSize;
 pub enum Flow {
     /// 縦に積む (CSS の block)。
     Block,
-    /// 横に並べる (flex の row)。`Horizontal`。
+    /// 横に並べる (flex の row)。`direction: row` の Box。
     Row,
-    /// 縦に並べる (flex の column)。`Vertical`。
+    /// 縦に並べる (flex の column)。Box (既定)。
     Column,
     /// 列数の決まった格子 (`grid-template-columns: repeat(n, 1fr)`)。`HorizontalGrid`。
     Grid { columns: u16 },
@@ -44,8 +44,64 @@ pub struct BoxStyle {
     pub border_box: bool,
     /// `Layers` の子。親のマスに重ね、縦は中身の高さ (`align-self: start`)。
     pub stacked: bool,
-    /// 描かず、場所も取らない (`display: none`)。隠れている Page など。
+    /// 描かず、場所も取らない (`display: none`)。`visibility: collapsed`。
     pub hidden: bool,
+    /// 描かず当たらないが、場所は占める (`visibility: hidden`)。子も描かない。
+    pub invisible: bool,
+    /// 中身がはみ出したら切る (`overflow: hidden`)。文字の葉。小さくなれる (最小の大きさが 0 になる)。
+    pub clip: bool,
+    /// 子の交差軸の揃え (`align-items`)。Box。None なら stretch。
+    pub align: Option<Align>,
+    /// 子の主軸の並べ方 (`justify-content`)。Box。None なら start。
+    pub justify: Option<Justify>,
+    /// 枠線の太さ (四辺とも)。箱の外側に足す (border-box なら内側)。percent は 0。
+    pub border: Option<UiSize>,
+}
+
+/// 子の交差軸の揃え (CSS の `align-items`)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Start,
+    Center,
+    End,
+    Stretch,
+}
+
+impl Align {
+    pub fn from_raw(v: i32) -> Option<Self> {
+        match v {
+            0 => Some(Self::Start),
+            1 => Some(Self::Center),
+            2 => Some(Self::End),
+            3 => Some(Self::Stretch),
+            _ => None,
+        }
+    }
+}
+
+/// 子の主軸の並べ方 (CSS の `justify-content`)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Justify {
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+impl Justify {
+    pub fn from_raw(v: i32) -> Option<Self> {
+        match v {
+            0 => Some(Self::Start),
+            1 => Some(Self::Center),
+            2 => Some(Self::End),
+            3 => Some(Self::SpaceBetween),
+            4 => Some(Self::SpaceAround),
+            5 => Some(Self::SpaceEvenly),
+            _ => None,
+        }
+    }
 }
 
 impl BoxStyle {
@@ -60,6 +116,11 @@ impl BoxStyle {
             border_box: false,
             stacked: false,
             hidden: false,
+            invisible: false,
+            clip: false,
+            align: None,
+            justify: None,
+            border: None,
         }
     }
 }
@@ -79,7 +140,7 @@ pub struct LayoutNode {
 pub struct LayoutText {
     pub spans: Vec<TextSpan>,
     pub line_height: LineHeight,
-    pub center: bool,
+    pub align: TextAlign,
 }
 
 /// レイアウトする木。`nodes[root]` が根で、根は画面いっぱいの大きさになる。

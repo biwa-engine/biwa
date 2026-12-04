@@ -24,6 +24,9 @@ struct Instance {
     @location(4) mode: u32,
     // 回転 (ラジアン、画面の上で時計回りが正)。
     @location(5) angle: f32,
+    // 角丸の半径と枠の太さ (物理ピクセル)。塗りの矩形だけが使う。枠が 0 なら塗りつぶし。
+    @location(6) radius: f32,
+    @location(7) border: f32,
 };
 
 struct VertexOut {
@@ -31,6 +34,11 @@ struct VertexOut {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) @interpolate(flat) mode: u32,
+    // 矩形の中心からの位置 (物理ピクセル、回す前)。
+    @location(3) local: vec2<f32>,
+    @location(4) @interpolate(flat) half: vec2<f32>,
+    @location(5) @interpolate(flat) radius: f32,
+    @location(6) @interpolate(flat) border: f32,
 };
 
 @vertex
@@ -53,7 +61,18 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOut {
     out.uv = mix(instance.uv.xy, instance.uv.zw, corner);
     out.color = instance.color;
     out.mode = instance.mode;
+    out.local = local;
+    out.half = instance.size * 0.5;
+    out.radius = instance.radius;
+    out.border = instance.border;
     return out;
+}
+
+// 中心が原点、半分の大きさ `half`、角の半径 `r` の矩形までの符号付き距離。
+fn rounded_box(p: vec2<f32>, half: vec2<f32>, r: f32) -> f32 {
+    let rr = min(r, min(half.x, half.y));
+    let q = abs(p) - half + vec2(rr);
+    return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rr;
 }
 
 @fragment
@@ -67,6 +86,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var coverage = 1.0;
     if in.mode == 1u {
         coverage = texel.r;
+    }
+    if in.mode == 0u && (in.radius > 0.0 || in.border > 0.0) {
+        // 角丸の矩形の符号付き距離 (内側が負)。境目の 1 ピクセルでなめらかにする。
+        let outer = rounded_box(in.local, in.half, in.radius);
+        coverage = clamp(0.5 - outer, 0.0, 1.0);
+        if in.border > 0.0 {
+            let inner = rounded_box(in.local, in.half - vec2(in.border), max(in.radius - in.border, 0.0));
+            coverage = coverage * clamp(0.5 + inner, 0.0, 1.0);
+        }
     }
     let a = in.color.a * coverage;
     // 乗算済みアルファで出す (ブレンドもそれに合わせてある)。

@@ -37,6 +37,10 @@ import std::game::ui::Checkbox;
 import std::game::ui::RadioGroup;
 import std::game::ui::Slider;
 import std::game::ui::NumberInput;
+import std::game::ui::TextAlign;
+import std::game::ui::Align;
+import std::game::ui::Justify;
+import std::game::ui::UiHandle;
 import std::game::ui::vw;
 import std::game::ui::vh;
 import std::game::canvas::Cw;
@@ -90,10 +94,13 @@ fn button(text: String, color: Color, on_click: fn(WindowHandle, UiEvent[NoValue
         margin_top(vh(1.0)).
         margin_bottom(vh(1.0)).
         background_color(color).
+        corner_radius(vh(1.0)).
         text(text).
         text_size(vh(3.0)).
         text_weight(700).
         text_color(Color::white()).
+        text_align(TextAlign::Center).
+        justify(Justify::Center).
         on_click(on_click)
 }
 
@@ -107,6 +114,14 @@ fn speeds() -> Vec[String] {
 // 説明の文字。
 fn label(text: String) -> UiElement {
     Box::new().text(text).text_size(vh(3.0)).text_color(Color::white()).margin_top(vh(2.0)).into()
+}
+
+// id の要素の文字を書き換える (`text` は変数なので、関数の値 (`inspect`) ではなく match で渡す。クロージャが無いため)。
+fn set_label(window: WindowHandle, id: String, text: String) {
+    match window.get_element_by_id(id) {
+        Some(e) => { e.set_text(text); },
+        None => {},
+    }
 }
 
 // 後から `set_text` で書き換える文字。
@@ -164,9 +179,9 @@ fn slot_headline(window: WindowHandle, slot: String) -> String {
 }
 
 fn refresh_slots(window: WindowHandle, prefix: String) {
-    window.set_text(prefix.concat("1"), slot_headline(window, "slot1"));
-    window.set_text(prefix.concat("2"), slot_headline(window, "slot2"));
-    window.set_text(prefix.concat("3"), slot_headline(window, "slot3"));
+    set_label(window, prefix.concat("1"), slot_headline(window, "slot1"));
+    set_label(window, prefix.concat("2"), slot_headline(window, "slot2"));
+    set_label(window, prefix.concat("3"), slot_headline(window, "slot3"));
 }
 
 fn slot_pages_column(children: Vec[UiElement]) -> UiElement {
@@ -239,6 +254,9 @@ fn main() {
   
     // config ページ
     let link_to_main = Link::new("main").
+        id("back to main").
+        corner_radius(vh(1.0)).
+        text_align(TextAlign::Center).
         width(vw(12.0)).
         height(vh(4.0)).
         margin_top(vh(1.0)).
@@ -257,14 +275,24 @@ fn main() {
             sound.set_volumes(sound.volumes().with_bgm(Volume::db(ev.element().value())));
         }).
         height(vh(1.0)).
+        corner_radius(vh(0.5)).
+        knob(Box::new().
+            width(vh(2.4)).
+            height(vh(2.4)).
+            background_color(Color::white()).
+            corner_radius(vh(1.2)).
+            border_width(vh(0.3)).
+            border_color(Color::new(40, 90, 210, 255)).
+            into(), vh(3.0)).
         into();
     let check = Checkbox::new(FALSE).
         id("check").
         on_change(fn (window: WindowHandle, ev: UiEvent[Bool]) {
             if ev.element().value() {
-                window.set_text("check label", "ON");
+                // 文字が決まっているなら、関数の値でも書ける。
+                window.get_element_by_id("check label").inspect(fn (e: UiHandle) { e.set_text("ON"); });
             } else {
-                window.set_text("check label", "OFF");
+                set_label(window, "check label", "OFF");
             }
         }).
         size(vh(2.0)).
@@ -273,14 +301,14 @@ fn main() {
         id("speed").
         on_change(fn (window: WindowHandle, ev: UiEvent[Uint]) {
             if ev.element().value() == 0 {
-                window.set_text("speed label", "遅いを選択中");
+                set_label(window, "speed label", "遅いを選択中");
                 window.config().user().set_content_speed(ContentSpeed::text_per_sec(15.0));
             } else {
                 if ev.element().value() == 1 {
-                    window.set_text("speed label", "普通を選択中");
+                    set_label(window, "speed label", "普通を選択中");
                     window.config().user().set_content_speed(ContentSpeed::text_per_sec(30.0));
                 } else {
-                    window.set_text("speed label", "速いを選択中");
+                    set_label(window, "speed label", "速いを選択中");
                     window.config().user().set_content_speed(ContentSpeed::text_per_sec(45.0));
                 }
             }
@@ -296,7 +324,7 @@ fn main() {
         push(label("BGM の音量")).
         push(bgm_volume).
         push(label("ON/OFF ボタン(副作用なし)")).
-        push(Horizontal::new(Vec::of(check)).push(label_with_id("OFF", "check label")).margin_top(vh(2.0)).into()).
+        push(Horizontal::new(Vec::of(check)).push(label_with_id("OFF", "check label")).align(Align::Center).margin_top(vh(2.0)).into()).
         push(label("文字送りの速度")).
         push(Horizontal::new(
             Vec::of(speed)).

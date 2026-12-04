@@ -77,7 +77,6 @@ export class TextBox {
       height: 100%;
       color: #fff;
       font-size: 18px;
-      line-height: 1.8;
       box-sizing: border-box;
       overflow-y: auto;
     `;

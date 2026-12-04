@@ -19,11 +19,10 @@ use crate::event::{self, CallValue, Event};
 use crate::layout::{LayoutBox, LayoutTree, Layouter};
 use crate::sound::{AudioCommand, Mixer, SoundHandle, SoundRequest};
 use crate::syscall::{Syscall, UiId};
-use crate::text::{DEFAULT_FONT_SIZE, LineHeight, ParagraphStyle, ShapedText, TextShaper, TextSpan, TextStyle};
+use crate::text::{DEFAULT_FONT_SIZE, ParagraphStyle, TextAlign, ShapedText, TextShaper, TextSpan, TextStyle};
 use crate::ui::{Background, ElementKind, LayoutSlot, UiError, UiTree};
 
 /// Message Window の文字の行の高さ (文字の大きさに対する倍率)。TypeScript 版の `line-height: 1.8` と揃える。
-const LINE_HEIGHT: LineHeight = LineHeight::Relative(1.8);
 
 /// 止まる syscall の進み具合。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,7 +404,7 @@ impl Engine {
 
     /// マウスのボタンが押された・離された。(`x`, `y`) は画面の論理ピクセル。
     ///
-    /// 当たった要素 (一番手前で一番深い、見えている要素) と、その要素の中の座標を添えてイベントにする。エンジンは何もしない。
+    /// 当たった要素 (一番手前に描かれた、見えている要素) と、その要素の中の座標を添えてイベントにする。エンジンは何もしない。
     /// 押したときの要素をつかみ、離すまでの動き ([`Self::pointer_move`]) と離したイベントはその要素に対して出す。
     pub fn pointer(&mut self, button: i32, down: bool, x: f32, y: f32) {
         let target = if down {
@@ -447,7 +446,7 @@ impl Engine {
         self.push_event(Event::new(event::kind::CLOSE, 0, 0));
     }
 
-    /// (`x`, `y`) にある、一番手前で一番深い、見えている要素。
+    /// (`x`, `y`) にある、一番手前に描かれた (描く順で最後の)、見えている要素。
     fn hit(&self, x: f32, y: f32) -> Option<UiId> {
         self.hits
             .iter()
@@ -605,7 +604,7 @@ impl Engine {
         out: &mut Vec<DrawItem>,
     ) {
         let node = &layout.tree.nodes[index];
-        if node.style.hidden {
+        if node.style.hidden || node.style.invisible {
             return;
         }
         let s = viewport.scale;
@@ -615,10 +614,19 @@ impl Engine {
             LayoutSlot::Element(id) => {
                 let Some(view) = self.ui.node_view(id) else { return };
                 let frame = scaled(b.frame, s);
+                let radius = view.corner_radius.map_or(0.0, |r| r.resolve(viewport, 0.0) * s);
+                let border = view.border.map_or(0.0, |w| w.resolve(viewport, 0.0) * s);
                 match view.background {
+                    Some(Background::Color(color)) if radius > 0.0 => {
+                        out.push(DrawItem::RoundedRect { rect: frame, color, radius, border: 0.0 })
+                    }
                     Some(Background::Color(color)) => out.push(DrawItem::Rect { rect: frame, color }),
+                    // 背景画像は角丸で切らない (今は矩形で切る)。
                     Some(Background::Image(image)) => self.draw_cover(image, frame, out),
                     None => {}
+                }
+                if border > 0.0 {
+                    out.push(DrawItem::RoundedRect { rect: frame, color: view.border_color, radius, border });
                 }
                 match view.kind {
                     ElementKind::Image => {
@@ -639,7 +647,10 @@ impl Engine {
             }
             LayoutSlot::Text(id) => {
                 if let Some(text) = &node.text {
+                    // はみ出した文字は切る (文字の葉の箱で)。
+                    out.push(DrawItem::Clip(Some(scaled(b.frame, s))));
                     self.draw_text(id, text, scaled(b.content, s), s, shaper, out);
+                    out.push(DrawItem::Clip(None));
                 }
             }
         }
@@ -699,7 +710,7 @@ impl Engine {
                 ParagraphStyle {
                     max_width: area.width + slack,
                     line_height: text.line_height,
-                    center: text.center,
+                    align: text.align,
                     base_size: DEFAULT_FONT_SIZE * scale,
                 },
             );
@@ -708,8 +719,12 @@ impl Engine {
                 ShapeCache { generation, width: area.width.to_bits(), scale: scale.to_bits(), shaped },
             );
         }
-        // 中央寄せは折り返しの幅 (`area.width + slack`) の中で行われるので、足した分の半分だけ戻す。
-        let shift = if text.center { -scale.max(1.0) / 2.0 } else { 0.0 };
+        // 中央・右寄せは折り返しの幅 (`area.width + slack`) の中で行われるので、足した分 (の半分) だけ戻す。
+        let shift = match text.align {
+            TextAlign::Left => 0.0,
+            TextAlign::Center => -scale.max(1.0) / 2.0,
+            TextAlign::Right => -scale.max(1.0),
+        };
         for glyph in &self.text_shapes[&id].shaped.glyphs {
             out.push(DrawItem::Glyph {
                 key: glyph.key,
@@ -745,8 +760,8 @@ impl Engine {
             let shaped =
                 shaper.shape(&spans, ParagraphStyle {
                     max_width: area.width,
-                    line_height: LINE_HEIGHT,
-                    center: false,
+                    line_height: self.ui.line_height(id),
+                    align: TextAlign::Left,
                     base_size: DEFAULT_FONT_SIZE * s,
                 });
             self.message_shapes.insert(
