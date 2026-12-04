@@ -3,13 +3,11 @@
 //! 規則は TypeScript 版と同じである。
 //!
 //! - `Window` は作った時点で画面に出る (ルートに付く)。他の Element は push_child されるまでどこにも繋がらない。
-//! - 親が子をいくつ持てるか: Window / Page / ScenePage / Layers / Horizontal / Vertical / HorizontalGrid は多数、
-//!   Box は 1 つ (積むと前の子は消える)、Link / SceneStartButton / Image / Canvas / MessageArea は持てない (積んだ子は消える)。
-//!   消えた Element に預けてあった関数・値は手放す ([`UiTree::take_released`])。
-//! - Window の Page は、最初に積まれたものが見える。Link を押すと `on_click_link` の page_id の Page に替わる。
-//!   ScenePage は Link では遷移できず、scene が始まるときに見える ([`UiTree::enter_scene_page`])。
-//! - Window は Page を積む前に ScenePage と `main_scene` を持っていなければならない。
-//!   Canvas / MessageArea を 2 か所に置くことはできない。これらは契約違反としてエラーにする。
+//! - 親が子をいくつ持てるか: Window / Page / Layers / Horizontal / Vertical / HorizontalGrid は多数、
+//!   Box は 1 つ (積むと前の子は消える)、Image / Canvas / MessageArea は持てない (積んだ子は消える)。
+//! - エンジンは Page の切り替えも、押したときに何をするかも知らない (ABI 7)。どの Page を見せるかは std が
+//!   `visibility` property で決め、押されたことはイベント (`docs/events.md`) として std に返す。
+//! - Canvas / MessageArea を 2 か所に置くことはできない。契約違反としてエラーにする。
 //! - 文字の書式 (大きさ・太さ・色・フォント) は親から受け継ぐ (CSS と同じ)。既定は 16 px・400・黒・sans-serif。
 //!
 //! 見た目は DOM の代わりに、レイアウト用の木 ([`UiTree::layout_tree`]) と描画の情報 ([`UiTree::node_view`]) にして渡す。
@@ -20,7 +18,7 @@ use std::collections::HashMap;
 use crate::geometry::{Color, Viewport};
 use crate::image::ImageHandle;
 use crate::layout::{BoxStyle, Flow, LayoutNode, LayoutText, LayoutTree};
-use crate::syscall::{SceneStart, UiId};
+use crate::syscall::UiId;
 use crate::text::{LineHeight, TextSpan, TextStyle};
 
 /// 文字の大きさの既定 (論理ピクセル。ブラウザの既定と同じ)。
@@ -32,7 +30,6 @@ pub enum ElementKind {
     Window,
     Page,
     Box,
-    Link,
     Horizontal,
     Vertical,
     HorizontalGrid,
@@ -40,8 +37,6 @@ pub enum ElementKind {
     Canvas,
     MessageArea,
     Layers,
-    ScenePage,
-    SceneStartButton,
 }
 
 impl ElementKind {
@@ -50,7 +45,7 @@ impl ElementKind {
             0 => Self::Window,
             1 => Self::Page,
             2 => Self::Box,
-            3 => Self::Link,
+            // 3 (Link)・11 (ScenePage)・12 (SceneStartButton) は ABI 7 で無くなった (std の部品になった)。
             4 => Self::Horizontal,
             5 => Self::Vertical,
             6 => Self::HorizontalGrid,
@@ -58,8 +53,6 @@ impl ElementKind {
             8 => Self::Canvas,
             9 => Self::MessageArea,
             10 => Self::Layers,
-            11 => Self::ScenePage,
-            12 => Self::SceneStartButton,
             _ => return None,
         })
     }
@@ -68,13 +61,12 @@ impl ElementKind {
         match self {
             Self::Window
             | Self::Page
-            | Self::ScenePage
             | Self::Layers
             | Self::Horizontal
             | Self::Vertical
             | Self::HorizontalGrid => Capacity::Many,
             Self::Box => Capacity::Single,
-            Self::Link | Self::SceneStartButton | Self::Image | Self::Canvas | Self::MessageArea => Capacity::None,
+            Self::Image | Self::Canvas | Self::MessageArea => Capacity::None,
         }
     }
 
@@ -84,7 +76,6 @@ impl ElementKind {
             Self::Vertical => Flow::Column,
             Self::HorizontalGrid => Flow::Grid { columns: 1 },
             Self::Layers => Flow::Stack,
-            Self::Link | Self::SceneStartButton => Flow::Center,
             _ => Flow::Block,
         }
     }
@@ -118,12 +109,11 @@ mod property {
     pub const TEXT_SIZE: i32 = 12;
     pub const TEXT_WEIGHT: i32 = 13;
     pub const TEXT_COLOR: i32 = 14;
-    pub const WINDOW_SCENE_PAGE: i32 = 15;
-    pub const SCENE_PAGE_CANVAS: i32 = 16;
-    pub const SCENE_PAGE_MESSAGE_AREA: i32 = 17;
+    // 15〜17 (Window の ScenePage・ScenePage の出力先) は ABI 7 で無くなった。
+    /// 見えるか (`u1`: 0 = visible、1 = hidden)。hidden は描かず、当たらない (場所は占める)。
+    pub const VISIBILITY: i32 = 18;
 
-    pub const PAGE_ID: i32 = 100;
-    pub const ON_CLICK_LINK: i32 = 101;
+    // 100 (Page の id)・101 (Link の行き先) は ABI 7 で無くなった。
     pub const TEXT: i32 = 102;
     pub const TEXT_FONT: i32 = 103;
     pub const BACKGROUND_IMAGE: i32 = 104;
@@ -132,21 +122,6 @@ mod property {
 }
 
 /// ハンドラの種類 (`api/ui.ts` の `HandlerKind`)。
-mod handler {
-    /// Window の `main_scene`。
-    pub const WINDOW_MAIN_SCENE: i32 = 0;
-    /// SceneStartButton の `on_click`。
-    pub const SCENE_START_BUTTON_ON_CLICK: i32 = 1;
-}
-
-/// 値の種類 (`api/ui.ts` の `ValueKind`)。ハンドラとは別の番号の空間。
-mod value {
-    /// Window の寿命のものの束 (std の `WindowHandle`)。scene を始めるときに `on_click` に渡す。
-    pub const WINDOW_HANDLE: i32 = 0;
-    /// Window の根の scene (std の `Scene[S]`)。scene を始めるときに `main_scene` に `Game[S]` と一緒に渡す。
-    pub const WINDOW_ROOT_SCENE: i32 = 1;
-}
-
 /// UI の大きさ。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UiSize {
@@ -200,25 +175,15 @@ struct Node {
     kind: ElementKind,
     parent: Option<UiId>,
     children: Vec<UiId>,
-    handlers: HashMap<i32, u32>,
-    /// 預けた値。値の種類 → vm の表の番号。
-    values: HashMap<i32, u32>,
     style: BoxStyle,
     background: Option<Background>,
     /// `Image` Element の画像。
     image: Option<ImageHandle>,
     text: Option<String>,
     text_props: TextProps,
-    page_id: Option<String>,
-    on_click_link: Option<String>,
     name: Option<String>,
-    /// Page / ScenePage が見えているか。
+    /// 見えるか (`visibility` property)。
     visible: bool,
-    /// Window の ScenePage。
-    scene_page: Option<UiId>,
-    /// ScenePage の出力先。
-    scene_canvas: Option<UiId>,
-    scene_message_area: Option<UiId>,
 }
 
 /// UI の契約違反 (std とエンジンの食い違い)。
@@ -231,23 +196,6 @@ impl std::fmt::Display for UiError {
     }
 }
 
-/// ScenePage と、その scene の出力先。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SceneOutputs {
-    pub page: UiId,
-    pub canvas: Option<UiId>,
-    pub message_area: Option<UiId>,
-}
-
-/// Element を押したときに起きること。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UiAction {
-    /// Link で Page を替えた。
-    Navigated,
-    /// SceneStartButton が押された。scene を始める。
-    StartScene(SceneStart),
-}
-
 /// 描くのに要る、Element 1 つの情報。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NodeView {
@@ -255,8 +203,6 @@ pub struct NodeView {
     pub background: Option<Background>,
     /// `Image` Element の画像。
     pub image: Option<ImageHandle>,
-    /// 押せる Element か (Link・SceneStartButton)。
-    pub clickable: bool,
 }
 
 /// レイアウト用の木の、ノード 1 つが何を表すか。
@@ -278,11 +224,15 @@ pub struct UiTree {
     names: HashMap<String, UiId>,
     /// 見た目に効く変更のたびに増える。レイアウトと文字の整形を使い回す鍵になる。
     generation: u64,
-    released: Vec<u32>,
     destroyed: Vec<UiId>,
 }
 
 impl UiTree {
+    /// Window を 1 つでも出しているか。
+    pub fn has_window(&self) -> bool {
+        !self.windows.is_empty()
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -302,7 +252,7 @@ impl UiTree {
         }
         let kind = ElementKind::from_raw(kind).ok_or_else(|| UiError(format!("unknown ui element kind {kind}")))?;
         let mut style = BoxStyle::new(kind.flow());
-        style.fill_parent = matches!(kind, ElementKind::Window | ElementKind::Page | ElementKind::ScenePage);
+        style.fill_parent = matches!(kind, ElementKind::Window | ElementKind::Page);
         style.border_box = kind == ElementKind::MessageArea;
         self.nodes.insert(
             id,
@@ -310,21 +260,13 @@ impl UiTree {
                 kind,
                 parent: None,
                 children: Vec::new(),
-                handlers: HashMap::new(),
-                values: HashMap::new(),
                 style,
                 background: None,
                 image: None,
                 text: None,
                 text_props: TextProps::default(),
-                page_id: None,
-                on_click_link: None,
                 name: None,
-                // Page / ScenePage は最初は隠れている。
-                visible: !matches!(kind, ElementKind::Page | ElementKind::ScenePage),
-                scene_page: None,
-                scene_canvas: None,
-                scene_message_area: None,
+                visible: true,
             },
         );
         if kind == ElementKind::Window {
@@ -335,13 +277,6 @@ impl UiTree {
     }
 
     pub fn set_property(&mut self, id: UiId, kind: i32, u: [i32; 4], _i: [i32; 2], f: f32) -> Result<(), UiError> {
-        match kind {
-            property::WINDOW_SCENE_PAGE => return self.set_scene_page(id, u[0] as UiId),
-            property::SCENE_PAGE_CANVAS | property::SCENE_PAGE_MESSAGE_AREA => {
-                return self.set_scene_output(id, kind, u[0] as UiId);
-            }
-            _ => {}
-        }
         let node = self.node_mut(id)?;
         let size = || {
             UiSize::from_raw(u[0], f).ok_or_else(|| UiError(format!("unknown size unit {} on ui element {id}", u[0])))
@@ -369,6 +304,7 @@ impl UiTree {
             property::TEXT_SIZE => node.text_props.size = Some(size()?),
             property::TEXT_WEIGHT => node.text_props.weight = Some(u[0].clamp(1, 1000) as u16),
             property::TEXT_COLOR => node.text_props.color = Some(Color::from_channels(u[0], u[1], u[2], u[3])),
+            property::VISIBILITY => node.visible = u[0] == 0,
             _ => return Err(UiError(format!("unknown or non-numeric ui property: {kind}"))),
         }
         self.generation += 1;
@@ -388,10 +324,8 @@ impl UiTree {
         }
         let node = self.node_mut(id)?;
         match kind {
-            property::PAGE_ID => node.page_id = Some(value),
-            property::ON_CLICK_LINK => node.on_click_link = Some(value),
             property::TEXT => {
-                if !matches!(node.kind, ElementKind::Box | ElementKind::Link | ElementKind::SceneStartButton) {
+                if node.kind != ElementKind::Box {
                     return Err(UiError(format!("\"text\" property is not meaningful on ui element {id}")));
                 }
                 node.text = Some(value);
@@ -410,60 +344,10 @@ impl UiTree {
         Ok(())
     }
 
-    /// ハンドラを設定する。同じ種類のハンドラが既にあれば置き換え、古い番号は手放す。
-    pub fn set_handler(&mut self, id: UiId, kind: i32, handle: u32) -> Result<(), UiError> {
-        let target = match kind {
-            handler::WINDOW_MAIN_SCENE => ElementKind::Window,
-            handler::SCENE_START_BUTTON_ON_CLICK => ElementKind::SceneStartButton,
-            _ => {
-                self.released.push(handle);
-                return Err(UiError(format!("unknown ui handler kind: {kind}")));
-            }
-        };
-        let Some(node) = self.nodes.get_mut(&id) else {
-            self.released.push(handle);
-            return Err(UiError(format!("unknown ui element {id}")));
-        };
-        if node.kind != target {
-            self.released.push(handle);
-            return Err(UiError(format!("ui handler kind {kind} cannot be set on ui element {id}")));
-        }
-        if let Some(previous) = node.handlers.insert(kind, handle) {
-            self.released.push(previous);
-        }
-        Ok(())
-    }
-
-    /// 値を設定する。規則はハンドラ ([`Self::set_handler`]) と同じ。
-    pub fn set_value(&mut self, id: UiId, kind: i32, handle: u32) -> Result<(), UiError> {
-        let target = match kind {
-            value::WINDOW_HANDLE | value::WINDOW_ROOT_SCENE => ElementKind::Window,
-            _ => {
-                self.released.push(handle);
-                return Err(UiError(format!("unknown ui value kind: {kind}")));
-            }
-        };
-        let Some(node) = self.nodes.get_mut(&id) else {
-            self.released.push(handle);
-            return Err(UiError(format!("unknown ui element {id}")));
-        };
-        if node.kind != target {
-            self.released.push(handle);
-            return Err(UiError(format!("ui value kind {kind} cannot be set on ui element {id}")));
-        }
-        if let Some(previous) = node.values.insert(kind, handle) {
-            self.released.push(previous);
-        }
-        Ok(())
-    }
-
     /// 子を親に積む (`docs/ui-api.md` の push_child の規則)。
     pub fn push_child(&mut self, parent: UiId, child: UiId) -> Result<(), UiError> {
         let parent_kind = self.node(parent)?.kind;
         let child_node = self.node(child)?;
-        if parent_kind == ElementKind::Window {
-            self.require_scene_settings(parent)?;
-        }
         // Canvas / MessageArea は std が `new()` の時点で作るので、同じ値を 2 か所に置くと同じ Element が 2 回積まれる。
         if let Some(placed) = child_node.parent
             && matches!(child_node.kind, ElementKind::Canvas | ElementKind::MessageArea)
@@ -486,95 +370,6 @@ impl UiTree {
         Ok(())
     }
 
-    /// scene を始めるので、Window の ScenePage を見せて他の Page を隠す。
-    pub fn enter_scene_page(&mut self, window: UiId) -> Result<SceneOutputs, UiError> {
-        let outputs = self
-            .scene_outputs_of_window(window)
-            .ok_or_else(|| UiError(format!("Window {window} has no ScenePage to enter")))?;
-        for child in self.node(window)?.children.clone() {
-            if let Some(node) = self.nodes.get_mut(&child) {
-                if node.kind == ElementKind::Page {
-                    node.visible = false;
-                } else if child == outputs.page {
-                    node.visible = true;
-                }
-            }
-        }
-        self.generation += 1;
-        Ok(outputs)
-    }
-
-    /// Element `id` が押された。
-    pub fn click(&mut self, id: UiId) -> Result<Option<UiAction>, UiError> {
-        let node = self.node(id)?;
-        match node.kind {
-            ElementKind::Link => {
-                let Some(target) = node.on_click_link.clone() else { return Ok(None) };
-                let window = self
-                    .owner_window(id)
-                    .ok_or_else(|| UiError(format!("a Link outside of any Window was clicked (ui element {id})")))?;
-                self.show_page(window, &target)?;
-                Ok(Some(UiAction::Navigated))
-            }
-            ElementKind::SceneStartButton => Ok(Some(UiAction::StartScene(self.scene_start(id)?))),
-            _ => Ok(None),
-        }
-    }
-
-    /// 最初の SceneStartButton を押したときに scene を始めるのに要るもの (ウィンドウを持たない動かし方で使う)。
-    pub fn first_scene_start(&self) -> Result<SceneStart, UiError> {
-        let mut buttons: Vec<_> = self
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.kind == ElementKind::SceneStartButton)
-            .map(|(id, _)| *id)
-            .collect();
-        buttons.sort_unstable();
-        let button = *buttons.first().ok_or_else(|| UiError("the game has no SceneStartButton".into()))?;
-        self.scene_start(button)
-    }
-
-    /// SceneStartButton `button` が押されたときに scene を始めるのに要るもの。
-    pub fn scene_start(&self, button: UiId) -> Result<SceneStart, UiError> {
-        let node = self.node(button)?;
-        let on_click = *node
-            .handlers
-            .get(&handler::SCENE_START_BUTTON_ON_CLICK)
-            .ok_or_else(|| UiError(format!("SceneStartButton {button} has no on_click")))?;
-        let window = self
-            .owner_window(button)
-            .ok_or_else(|| UiError(format!("SceneStartButton {button} is outside of any Window")))?;
-        let win = self.node(window)?;
-        let main_scene = *win
-            .handlers
-            .get(&handler::WINDOW_MAIN_SCENE)
-            .ok_or_else(|| UiError(format!("Window {window} has no main_scene")))?;
-        let window_handle = *win
-            .values
-            .get(&value::WINDOW_HANDLE)
-            .ok_or_else(|| UiError(format!("Window {window} has no WindowHandle")))?;
-        let root_scene = *win
-            .values
-            .get(&value::WINDOW_ROOT_SCENE)
-            .ok_or_else(|| UiError(format!("Window {window} has no root scene")))?;
-        let page = win.scene_page.ok_or_else(|| UiError(format!("Window {window} has no ScenePage")))?;
-        // 出力先の ui_id は std の `WindowHandle` が持っている。ここでは確かめるだけで返さない。
-        self.check_scene_outputs(page)?;
-        Ok(SceneStart { window, on_click, main_scene, window_handle, root_scene })
-    }
-
-    /// Window の ScenePage の出力先。
-    pub fn scene_outputs_of_window(&self, window: UiId) -> Option<SceneOutputs> {
-        let page = self.nodes.get(&window)?.scene_page?;
-        let node = self.nodes.get(&page)?;
-        Some(SceneOutputs { page, canvas: node.scene_canvas, message_area: node.scene_message_area })
-    }
-
-    /// 手放してよくなった関数・値の番号を取り出す。
-    pub fn take_released(&mut self) -> Vec<u32> {
-        std::mem::take(&mut self.released)
-    }
-
     /// 消えた Element を取り出す (エンジンがそれに紐づく状態を捨てる)。
     pub fn take_destroyed(&mut self) -> Vec<UiId> {
         std::mem::take(&mut self.destroyed)
@@ -583,17 +378,12 @@ impl UiTree {
     /// 描くのに要る、Element 1 つの情報。
     pub fn node_view(&self, id: UiId) -> Option<NodeView> {
         let n = self.nodes.get(&id)?;
-        let clickable = match n.kind {
-            ElementKind::Link => n.on_click_link.is_some(),
-            ElementKind::SceneStartButton => true,
-            _ => false,
-        };
-        Some(NodeView { kind: n.kind, background: n.background, image: n.image, clickable })
+        Some(NodeView { kind: n.kind, background: n.background, image: n.image })
     }
 
     /// レイアウト用の木にする。返す `Vec` は、木のノードがどの Element (の文字) かの対応 (`tree.nodes` と同じ順)。
     ///
-    /// 根は画面全体で、その子が画面に出ている Window (作った順)。見えていない Page は `hidden` になる。
+    /// 根は画面全体で、その子が画面に出ている Window (作った順)。`visibility: hidden` の Element は `hidden` になる。
     /// 文字の大きさは論理ピクセルに解いて入れる (書式は親から受け継ぐ)。
     pub fn layout_tree(&self, viewport: Viewport) -> (LayoutTree, Vec<LayoutSlot>) {
         let mut tree = LayoutTree::default();
@@ -627,9 +417,9 @@ impl UiTree {
         tree.nodes.push(LayoutNode { style, text: None, children: Vec::new() });
         slots.push(LayoutSlot::Element(id));
 
-        // 文字は、子より前に置いた文字だけの葉にする (Box では子と分けて持つ。Link では中央に寄せる)。
+        // 文字は、子より前に置いた文字だけの葉にする (Box では子と分けて持つ)。
         if let Some(text) = &node.text {
-            let center = node.kind != ElementKind::Box;
+            let center = false;
             let leaf = tree.nodes.len();
             tree.nodes.push(LayoutNode {
                 style: BoxStyle::new(Flow::Block),
@@ -673,18 +463,12 @@ impl UiTree {
         if let Some(c) = self.nodes.get_mut(&child) {
             c.parent = Some(parent);
         }
-        if self.kind(child) == Some(ElementKind::Page) {
-            self.show_first_page_if_none_visible(parent, child);
-        }
     }
 
     fn detach(&mut self, id: UiId) {
         let Some(parent) = self.nodes.get(&id).and_then(|n| n.parent) else { return };
         if let Some(p) = self.nodes.get_mut(&parent) {
             p.children.retain(|c| *c != id);
-            if p.scene_page == Some(id) {
-                p.scene_page = None;
-            }
         }
         if let Some(n) = self.nodes.get_mut(&id) {
             n.parent = None;
@@ -706,8 +490,6 @@ impl UiTree {
         {
             self.names.remove(&name);
         }
-        self.released.extend(node.handlers.into_values());
-        self.released.extend(node.values.into_values());
         self.windows.retain(|w| *w != id);
         self.destroyed.push(id);
     }
@@ -723,153 +505,6 @@ impl UiTree {
         // 同じ名前が別の Element に使われていても上書きする (TypeScript 版はログを出して上書き)。
         self.names.insert(name, id);
         Ok(())
-    }
-
-    fn set_scene_page(&mut self, window: UiId, page: UiId) -> Result<(), UiError> {
-        if self.node(window)?.kind != ElementKind::Window {
-            return Err(UiError(format!("\"scene_page\" property is not meaningful on ui element {window}")));
-        }
-        if self.kind(page) != Some(ElementKind::ScenePage) {
-            return Err(UiError(format!(
-                "\"scene_page\" of ui element {window} must be a ScenePage, but got ui element {page}"
-            )));
-        }
-        // ScenePage の部分木はこの時点で組み上がっているので、出力先が揃っていることをここで確かめる。
-        self.check_scene_outputs(page)?;
-        let previous = self.node(window)?.scene_page;
-        if previous == Some(page) {
-            return Ok(());
-        }
-        if let Some(previous) = previous {
-            self.destroy(previous);
-        }
-        self.attach(window, page);
-        self.node_mut(window)?.scene_page = Some(page);
-        self.generation += 1;
-        Ok(())
-    }
-
-    fn set_scene_output(&mut self, page: UiId, kind: i32, target: UiId) -> Result<(), UiError> {
-        let (what, expected) = if kind == property::SCENE_PAGE_CANVAS {
-            ("canvas", ElementKind::Canvas)
-        } else {
-            ("message_area", ElementKind::MessageArea)
-        };
-        if self.node(page)?.kind != ElementKind::ScenePage {
-            return Err(UiError(format!("\"{what}\" property is not meaningful on ui element {page}")));
-        }
-        if self.kind(target) != Some(expected) {
-            return Err(UiError(format!(
-                "\"{what}\" of ui element {page} (ScenePage) must be a {expected:?}, but got ui element {target}"
-            )));
-        }
-        let node = self.node_mut(page)?;
-        if expected == ElementKind::Canvas {
-            node.scene_canvas = Some(target);
-        } else {
-            node.scene_message_area = Some(target);
-        }
-        Ok(())
-    }
-
-    /// ScenePage の出力先を確かめる。どちらも設定されていて、ScenePage の子孫に置かれていなければならない。
-    fn check_scene_outputs(&self, page: UiId) -> Result<(), UiError> {
-        let node = self.node(page)?;
-        let output = |id: Option<UiId>, what: &str| -> Result<(), UiError> {
-            let id = id.ok_or_else(|| UiError(format!("ui element {page} (ScenePage) must have its \"{what}\" set")))?;
-            if !self.is_descendant_of(id, page) {
-                return Err(UiError(format!(
-                    "the \"{what}\" of ui element {page} (ScenePage) is ui element {id}, which must be placed inside the ScenePage"
-                )));
-            }
-            Ok(())
-        };
-        output(node.scene_canvas, "canvas")?;
-        output(node.scene_message_area, "message_area")
-    }
-
-    /// Window がノベルゲームとして scene を始められることを確かめる (Page を積む前に要る)。
-    fn require_scene_settings(&self, window: UiId) -> Result<(), UiError> {
-        let node = self.node(window)?;
-        let mut missing = Vec::new();
-        if node.scene_page.is_none() {
-            missing.push("`scene_page`");
-        }
-        if !node.handlers.contains_key(&handler::WINDOW_MAIN_SCENE) {
-            missing.push("`main_scene`");
-        }
-        // `WindowHandle` は std の `Window::show()` が必ず預ける。ゲームの作者が書き忘れるものではない。
-        if !node.values.contains_key(&value::WINDOW_HANDLE) {
-            missing.push("std's `WindowHandle`");
-        }
-        if !node.values.contains_key(&value::WINDOW_ROOT_SCENE) {
-            missing.push("the root scene");
-        }
-        if missing.is_empty() {
-            Ok(())
-        } else {
-            Err(UiError(format!(
-                "ui element {window} (Window) must have {} set before its pages are pushed",
-                missing.join(" and ")
-            )))
-        }
-    }
-
-    fn show_first_page_if_none_visible(&mut self, window: UiId, page: UiId) {
-        let Some(win) = self.nodes.get(&window) else { return };
-        let any_visible = win
-            .children
-            .iter()
-            .filter(|c| **c != page)
-            .filter_map(|c| self.nodes.get(c))
-            .any(|n| n.kind == ElementKind::Page && n.visible);
-        if !any_visible && let Some(n) = self.nodes.get_mut(&page) {
-            n.visible = true;
-        }
-    }
-
-    /// Window 直下の Page を、page_id が一致するものだけ見せる (ScenePage は隠す)。
-    fn show_page(&mut self, window: UiId, page_id: &str) -> Result<(), UiError> {
-        let mut found = false;
-        for child in self.node(window)?.children.clone() {
-            let Some(node) = self.nodes.get_mut(&child) else { continue };
-            match node.kind {
-                ElementKind::ScenePage => node.visible = false,
-                ElementKind::Page => {
-                    node.visible = node.page_id.as_deref() == Some(page_id);
-                    found |= node.visible;
-                }
-                _ => {}
-            }
-        }
-        self.generation += 1;
-        if found {
-            Ok(())
-        } else {
-            Err(UiError(format!("no page \"{page_id}\" in ui element {window} (Window)")))
-        }
-    }
-
-    fn owner_window(&self, id: UiId) -> Option<UiId> {
-        let mut cur = Some(id);
-        while let Some(here) = cur {
-            if self.kind(here) == Some(ElementKind::Window) {
-                return Some(here);
-            }
-            cur = self.nodes.get(&here).and_then(|n| n.parent);
-        }
-        None
-    }
-
-    fn is_descendant_of(&self, id: UiId, ancestor: UiId) -> bool {
-        let mut cur = self.nodes.get(&id).and_then(|n| n.parent);
-        while let Some(here) = cur {
-            if here == ancestor {
-                return true;
-            }
-            cur = self.nodes.get(&here).and_then(|n| n.parent);
-        }
-        false
     }
 
     fn node(&self, id: UiId) -> Result<&Node, UiError> {
@@ -893,98 +528,50 @@ mod tests {
         t.set_string_property(id, kind, value.into(), &mut no_images).unwrap();
     }
 
-    /// test1 と同じ形の木: Window → (ScenePage → Layers → {Canvas, MessageArea}), Page "main" → SceneStartButton,
-    /// Page "second" → Link "main"。
+    fn hide(t: &mut UiTree, id: UiId) {
+        t.set_property(id, property::VISIBILITY, [1, 0, 0, 0], [0, 0], 0.0).unwrap();
+    }
+
+    /// std が組む形の木: Window → Layers → {Page (scene) → Layers → {Canvas, MessageArea}, Page "title" → Box}。
     fn sample() -> UiTree {
         let mut t = UiTree::default();
-        for (id, kind) in [(1, 0), (2, 11), (3, 10), (4, 8), (5, 9), (6, 1), (7, 12), (8, 1), (9, 3)] {
+        for (id, kind) in [(1, 0), (2, 10), (3, 1), (4, 10), (5, 8), (6, 9), (7, 1), (8, 2)] {
             t.create(id, kind).unwrap();
         }
+        t.push_child(4, 5).unwrap();
+        t.push_child(4, 6).unwrap();
         t.push_child(3, 4).unwrap();
-        t.push_child(3, 5).unwrap();
+        t.push_child(7, 8).unwrap();
         t.push_child(2, 3).unwrap();
-        t.set_property(2, property::SCENE_PAGE_CANVAS, [4, 0, 0, 0], [0, 0], 0.0).unwrap();
-        t.set_property(2, property::SCENE_PAGE_MESSAGE_AREA, [5, 0, 0, 0], [0, 0], 0.0).unwrap();
-        t.set_property(1, property::WINDOW_SCENE_PAGE, [2, 0, 0, 0], [0, 0], 0.0).unwrap();
-        t.set_handler(1, handler::WINDOW_MAIN_SCENE, 10).unwrap();
-        t.set_value(1, value::WINDOW_HANDLE, 12).unwrap();
-        t.set_value(1, value::WINDOW_ROOT_SCENE, 13).unwrap();
-        set_str(&mut t, 6, property::PAGE_ID, "main");
-        set_str(&mut t, 8, property::PAGE_ID, "second");
-        set_str(&mut t, 9, property::ON_CLICK_LINK, "main");
-        t.set_handler(7, handler::SCENE_START_BUTTON_ON_CLICK, 11).unwrap();
-        t.push_child(6, 7).unwrap();
-        t.push_child(8, 9).unwrap();
-        t.push_child(1, 6).unwrap();
-        t.push_child(1, 8).unwrap();
+        t.push_child(2, 7).unwrap();
+        t.push_child(1, 2).unwrap();
         t
     }
 
-    fn visible(t: &UiTree, id: UiId) -> bool {
-        t.nodes[&id].visible
-    }
-
     #[test]
-    fn finds_scene_start() {
-        let start = sample().first_scene_start().unwrap();
-        assert_eq!(start, SceneStart { window: 1, on_click: 11, main_scene: 10, window_handle: 12, root_scene: 13 });
-    }
-
-    #[test]
-    fn output_must_be_inside_scene_page() {
-        let mut t = sample();
-        t.create(20, 9).unwrap(); // ScenePage の外の MessageArea
-        t.set_property(2, property::SCENE_PAGE_MESSAGE_AREA, [20, 0, 0, 0], [0, 0], 0.0).unwrap();
-        assert!(t.first_scene_start().is_err());
-    }
-
-    #[test]
-    fn first_page_is_visible_and_links_navigate() {
-        let mut t = sample();
-        assert!(visible(&t, 6) && !visible(&t, 8) && !visible(&t, 2));
-        // "second" を見せてから、Link で "main" に戻る。
-        t.show_page(1, "second").unwrap();
-        assert!(!visible(&t, 6) && visible(&t, 8));
-        assert_eq!(t.click(9).unwrap(), Some(UiAction::Navigated));
-        assert!(visible(&t, 6) && !visible(&t, 8));
-    }
-
-    #[test]
-    fn clicking_scene_start_button_starts_the_scene() {
-        let mut t = sample();
-        let Some(UiAction::StartScene(start)) = t.click(7).unwrap() else { panic!("no scene start") };
-        assert_eq!(start.on_click, 11);
-        let outputs = t.enter_scene_page(1).unwrap();
-        assert_eq!(outputs.message_area, Some(5));
-        assert!(!visible(&t, 6) && visible(&t, 2));
-    }
-
-    #[test]
-    fn pages_need_scene_settings_first() {
+    fn removed_kinds_are_rejected() {
         let mut t = UiTree::default();
-        t.create(1, 0).unwrap();
-        t.create(2, 1).unwrap();
-        assert!(t.push_child(1, 2).is_err());
+        for kind in [3, 11, 12] {
+            assert!(t.create(100 + kind as u32, kind).is_err(), "kind {kind}");
+        }
     }
 
     #[test]
-    fn box_keeps_one_child_and_releases_handlers_of_the_replaced_one() {
+    fn box_keeps_one_child() {
         let mut t = sample();
-        t.create(30, 2).unwrap(); // Box
-        t.create(31, 12).unwrap(); // SceneStartButton
-        t.set_handler(31, handler::SCENE_START_BUTTON_ON_CLICK, 40).unwrap();
+        t.create(30, 2).unwrap();
+        t.create(31, 2).unwrap();
         t.create(32, 2).unwrap();
         t.push_child(30, 31).unwrap();
         t.push_child(30, 32).unwrap();
         assert_eq!(t.nodes[&30].children, vec![32]);
-        assert_eq!(t.take_released(), vec![40]);
         assert_eq!(t.take_destroyed(), vec![31]);
     }
 
     #[test]
     fn leaf_elements_drop_pushed_children() {
         let mut t = sample();
-        t.create(30, 3).unwrap(); // Link
+        t.create(30, 7).unwrap(); // Image
         t.create(31, 2).unwrap();
         t.push_child(30, 31).unwrap();
         assert!(t.nodes[&30].children.is_empty());
@@ -995,33 +582,37 @@ mod tests {
     fn canvas_cannot_be_placed_twice() {
         let mut t = sample();
         t.create(30, 4).unwrap();
-        assert!(t.push_child(30, 4).is_err());
+        assert!(t.push_child(30, 5).is_err());
     }
 
     #[test]
     fn text_style_is_inherited_and_resolved() {
         let mut t = sample();
-        // "main" の Page に文字の色と大きさ (vh) を付け、その中のボタンに文字を置く。
-        t.set_property(6, property::TEXT_COLOR, [255, 255, 255, 255], [0, 0], 0.0).unwrap();
-        t.set_property(6, property::TEXT_SIZE, [1, 0, 0, 0], [0, 0], 5.0).unwrap();
-        t.set_property(7, property::TEXT_WEIGHT, [700, 0, 0, 0], [0, 0], 0.0).unwrap();
-        set_str(&mut t, 7, property::TEXT, "start");
+        // "title" の Page に文字の色と大きさ (vh) を付け、その中の Box に文字を置く。
+        t.set_property(7, property::TEXT_COLOR, [255, 255, 255, 255], [0, 0], 0.0).unwrap();
+        t.set_property(7, property::TEXT_SIZE, [1, 0, 0, 0], [0, 0], 5.0).unwrap();
+        t.set_property(8, property::TEXT_WEIGHT, [700, 0, 0, 0], [0, 0], 0.0).unwrap();
+        set_str(&mut t, 8, property::TEXT, "start");
         let (tree, slots) = t.layout_tree(Viewport::new(1000.0, 400.0, 1.0));
-        let leaf = slots.iter().position(|s| *s == LayoutSlot::Text(7)).unwrap();
+        let leaf = slots.iter().position(|s| *s == LayoutSlot::Text(8)).unwrap();
         let style = &tree.nodes[leaf].text.as_ref().unwrap().spans[0].style;
         assert_eq!((style.size, style.weight, style.color), (20.0, 700, Color::WHITE));
-        assert!(tree.nodes[leaf].text.as_ref().unwrap().center);
     }
 
     #[test]
-    fn hidden_pages_are_hidden_in_layout_and_layers_children_are_stacked() {
-        let t = sample();
+    fn hidden_elements_are_hidden_in_layout_and_layers_children_are_stacked() {
+        let mut t = sample();
+        hide(&mut t, 3);
         let (tree, slots) = t.layout_tree(Viewport::new(100.0, 100.0, 1.0));
         let at = |id| slots.iter().position(|s| *s == LayoutSlot::Element(id)).unwrap();
-        assert!(!tree.nodes[at(6)].style.hidden);
-        assert!(tree.nodes[at(8)].style.hidden);
-        assert!(tree.nodes[at(2)].style.hidden);
-        assert!(tree.nodes[at(4)].style.stacked && tree.nodes[at(5)].style.stacked);
-        assert!(!tree.nodes[at(3)].style.stacked);
+        assert!(tree.nodes[at(3)].style.hidden);
+        assert!(!tree.nodes[at(7)].style.hidden);
+        assert!(tree.nodes[at(3)].style.stacked && tree.nodes[at(7)].style.stacked);
+        assert!(tree.nodes[at(5)].style.stacked && tree.nodes[at(6)].style.stacked);
+        // 見え方を戻す。
+        t.set_property(3, property::VISIBILITY, [0, 0, 0, 0], [0, 0], 0.0).unwrap();
+        let (tree, slots) = t.layout_tree(Viewport::new(100.0, 100.0, 1.0));
+        let at = |id| slots.iter().position(|s| *s == LayoutSlot::Element(id)).unwrap();
+        assert!(!tree.nodes[at(3)].style.hidden);
     }
 }

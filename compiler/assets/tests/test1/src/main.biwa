@@ -190,7 +190,9 @@ type MyGame = Game[MyGameState];
 
 // エントリポイント。ランタイムが起動時に呼ぶ。`Window` を組み立てて `show()` する。
 fn main() {
-  Window::new(opening).show();
+  Window::new().show();
+  // 本物の std ではゲームの画面の `on_load` から始まる。フィクスチャでは単相化の検査のため直に呼ぶ。
+  start_game(GameWindow::new());
 }
 
 // 最初の `Game` を組み立てる (本物の std では `SceneStartButton` の `on_click` に渡す形)。
@@ -408,3 +410,8 @@ fn alias_impl_demo() -> Int {
   int_holder().describe() + bool_holder().describe()
 }
 
+
+// ゲームの画面の `on_load` にあたる。scene は `Game::exec` に渡す。
+fn start_game(window: GameWindow) {
+  Game::new(window, "test1", MyGameState {}, Config::default()).exec(opening);
+}

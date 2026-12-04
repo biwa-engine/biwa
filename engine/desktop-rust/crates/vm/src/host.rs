@@ -4,19 +4,18 @@
 //! 型 (引数の並び) は std の `.wat` の import 宣言が正である。
 //!
 //! 区分は JS 版より少ない。止まるか (`call`) 止まらないか (`cast`) だけである。
-//! JS 版の `alloc` (id をこちらで採番して止まらずに返す) と
-//! `retain` (関数・値を表に預けて番号だけ送る) は形を変えずに残している。
+//! JS 版の `alloc` (id をこちらで採番して止まらずに返す) は形を変えずに残している。
+//! 関数・値を預かる仕組み (`retain`) は ABI 7 で無くなった (UI のハンドラは std が持つ)。
 //!
 //! 文字列は wasm の線形メモリ上の UTF-8 の `(ptr, byte_len)` で来る ([`read_str`])。
 //! 動的な文字列は std のスクラッチ領域にあり、syscall から戻ると捨てられるので、呼ばれたその場で写す。
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use biwa_player_core::syscall::Syscall;
-use wasmtime::{AnyRef, Caller, Func, Linker, OwnedRooted, Result, Rooted};
+use wasmtime::{Caller, Linker, Result};
 
 use crate::fs::GameFiles;
 use crate::{VmEvent, VmStats, reply_channel};
@@ -39,13 +38,6 @@ pub(crate) struct HostState {
     next_sound: u32,
     next_bus: u32,
     next_effect: u32,
-    /// 預かった関数 (JS 版の `retain`)。ホストが後で呼ぶ。
-    pub(crate) handlers: HashMap<u32, Func>,
-    /// 預かった値 (JS 版の `retain`)。ホストが後で host export の引数として返す。
-    /// GC の対象なので [`OwnedRooted`] で握る (握っている間は回収されない)。
-    pub(crate) values: HashMap<u32, OwnedRooted<AnyRef>>,
-    /// 関数と値で共有する番号の連番。0 は「無し」。
-    next_handle: u32,
     pub(crate) stats: VmStats,
     /// 最後にホスト関数から wasm に戻った時刻。
     last_return: Instant,
@@ -63,9 +55,6 @@ impl HostState {
             next_sound: 1,
             next_bus: 1,
             next_effect: 1,
-            handlers: HashMap::new(),
-            values: HashMap::new(),
-            next_handle: 1,
             stats: VmStats::default(),
             last_return: Instant::now(),
             files,
@@ -133,32 +122,6 @@ impl HostState {
         let id = *counter;
         *counter += 1;
         id
-    }
-
-    fn next_handle(&mut self) -> u32 {
-        let handle = self.next_handle;
-        self.next_handle += 1;
-        handle
-    }
-
-    fn retain(&mut self, func: Func) -> u32 {
-        let handle = self.next_handle();
-        self.handlers.insert(handle, func);
-        handle
-    }
-
-    fn retain_value(&mut self, value: OwnedRooted<AnyRef>) -> u32 {
-        let handle = self.next_handle();
-        self.values.insert(handle, value);
-        handle
-    }
-
-    /// 預けたものを手放す。関数か値かは問わない (番号の空間は共有)。知らない番号は無視する。
-    pub(crate) fn release(&mut self, handles: impl IntoIterator<Item = u32>) {
-        for h in handles {
-            self.handlers.remove(&h);
-            self.values.remove(&h);
-        }
     }
 
     /// ホスト関数に入った。前に wasm へ戻ってからの時間を数える。
@@ -661,35 +624,6 @@ fn define_ui(linker: &mut Linker<HostState>) -> Result<()> {
             c.data_mut().cast(Syscall::UiPushChild { parent: parent as u32, child: child as u32 });
         });
     })?;
-    // 関数は表に預けて番号に替える。関数そのものはこのスレッドに残り、ホストが後で呼ぶ
-    // (`docs/host-function-values.md`)。
-    linker.func_wrap(
-        ENGINE,
-        "sys_ui_set_handler",
-        |mut caller: Caller<'_, HostState>, id: i32, kind: i32, func: Option<Func>| -> Result<()> {
-            traced(&mut caller, |c| {
-                let func = func.ok_or_else(|| wasmtime::format_err!("sys_ui_set_handler got a null function"))?;
-                let state = c.data_mut();
-                let handle = state.retain(func);
-                state.cast(Syscall::UiSetHandler { id: id as u32, kind, handle });
-                Ok(())
-            })
-        },
-    )?;
-    linker.func_wrap(
-        ENGINE,
-        "sys_ui_set_value",
-        |mut caller: Caller<'_, HostState>, id: i32, kind: i32, value: Option<Rooted<AnyRef>>| -> Result<()> {
-            traced(&mut caller, |c| {
-                let value = value.ok_or_else(|| wasmtime::format_err!("sys_ui_set_value got a null value"))?;
-                let value = value.to_owned_rooted(&mut *c)?;
-                let state = c.data_mut();
-                let handle = state.retain_value(value);
-                state.cast(Syscall::UiSetValue { id: id as u32, kind, handle });
-                Ok(())
-            })
-        },
-    )?;
     Ok(())
 }
 

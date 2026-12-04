@@ -1,5 +1,9 @@
 # UI API
 
+> **ABI 7 での変更 (2026-12-03):** UI の意味 (Link・SceneStartButton・ScenePage・Page の切り替え・ハンドラと値をランタイムに預けること) は
+> ランタイムから std に移った。今の形は `ui-event-loop.md` にある。本文の Link・SceneStartButton・`main_scene`・`sys_ui_set_handler`・
+> `sys_ui_set_value` に関する記述は、書いた当時の記録として残している。
+
 最終的に目指すところ
 
 - Phase1

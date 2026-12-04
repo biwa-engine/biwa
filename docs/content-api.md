@@ -459,7 +459,7 @@ let color = match content.color {
 
 ### 5. `Game` の初期化は `on_new_game()` が行う
 
-> **後に廃止した**: エントリポイントは `fn main()` だけになり、`Game` は `SceneStartButton` の `on_click`
+> **後に廃止した** (さらに ABI 7 で、`Game` は ScenePage の `on_load` で作り `Game::exec` で始めるようになった。`ui-event-loop.md`): エントリポイントは `fn main()` だけになり、`Game` は `SceneStartButton` の `on_click`
 > (`fn(WindowHandle) -> Game[S]`) が作る。`on_new_game` / `scene main` は特別な名前ではなくなった
 > (`ui-api-impl-status.md` §19 の R6・R7)。以下は当時の決定の記録である。
 

@@ -18,12 +18,12 @@ import std::time::Duration::ms;
 import std::convert::Into;
 import std::game::ui::UiElement;
 import std::game::ui::Window;
-import std::game::ui::Page;
 import std::game::ui::Canvas;
 import std::game::ui::MessageArea;
 import std::game::ui::Layers;
 import std::game::ui::ScenePage;
-import std::game::ui::SceneStartButton;
+import std::game::save::SaveData;
+import std::option::Option;
 import std::game::ui::vw;
 import std::game::ui::vh;
 import std::game::ui::percent;
@@ -34,10 +34,11 @@ import std::game::canvas::Cw::cw;
 import std::game::canvas::Ch::ch;
 import std::game::canvas::Theta::theta;
 
+[[serialize]]
 struct CheckState {}
 
 type CheckGame = Game[CheckState];
-type CheckUi = UiElement[CheckState];
+type CheckUi = UiElement;
 
 fn main() {
   let canvas = Canvas::new().width(percent(50.0)).height(percent(100.0));
@@ -50,17 +51,13 @@ fn main() {
       background_color(Color::new(0, 0, 0, 191));
   let body: CheckUi = Layers::new(Vec::of(canvas.into())).push(message_area.into()).into();
   let scene_page = ScenePage::new(canvas.canvas_id(), message_area.message_area_id(), Vec::of(body));
-  let start: CheckUi = SceneStartButton::new(new_game).
-      width(vw(30.0)).
-      height(vh(8.0)).
-      background_color(Color::green()).
-      text("start").
-      into();
-  Window::new(opening, scene_page, Vec::of(Page::new("main", Vec::of(start)))).show();
+  // Page を渡さないので、ScenePage がすぐに見え、`start_game` が `None` で呼ばれる。
+  Window::new(scene_page.on_load(start_game), Vec::new()).show();
 }
 
-fn new_game(window: WindowHandle) -> CheckGame {
-  Game::new(window, "canvascheck", CheckState {})
+fn start_game(window: WindowHandle, save: Option[SaveData]) {
+  let g: CheckGame = Game::new(window, "canvascheck", CheckState {});
+  g.exec(opening);
 }
 
 scene opening(g: CheckGame) -> CheckGame {{

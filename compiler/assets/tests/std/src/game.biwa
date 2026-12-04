@@ -71,6 +71,9 @@ impl[S] Game[S] {
       config = config,
     }
   }
+  // scene を実行する。本物の std ではドライバが scene の木を辿る。フィクスチャ版は何もしない。
+  pub fn exec(self, root: Scene[S]) {}
+
 }
 
 // キャラクターを表す構造体

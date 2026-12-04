@@ -263,9 +263,10 @@ bus.fade_to(v, d) / bus.set_volume(v) / bus.stop_all(fade) / bus.delete(after)
 fn main() {
   let sound = SoundBuses::standard();         // 省けば Window::show() が作る
   // third party はここで Window の寿命のバスを足せる
-  Window::new(main_scene, scene_page, pages).sound(sound).show();
+  Window::new(scene_page, pages).sound(sound).show();
 }
 g.sound().buses().se() / g.sound().volumes() / g.sound().set_volumes(Volumes::new(..))
+window.sound().set_volumes(window.sound().volumes().with_bgm(Volume::db(-10.0)))  // 設定画面のハンドラから
 DeveloperConfig::default().with_volumes(..).with_bgm_ducking(Some(BgmDucking::new(Volume::db(-10.0), Volume::db(-6.0), DuckTiming::default())))  // voice / se
 ```
 

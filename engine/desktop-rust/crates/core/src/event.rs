@@ -14,11 +14,16 @@ pub mod kind {
     pub const KEY_UP: i32 = 2;
     /// `a` = 縦のノッチ数 (下が正)、`b` = 横のノッチ数 (右が正)。
     pub const WHEEL: i32 = 3;
-    /// `a` = ボタン (下位 8 bit) と当たったものの種類 (次の 8 bit)、`b` = 当たったものの id、`x, y` = ScenePage の Canvas の座標。
+    /// `a` = ボタン (下位 8 bit) と当たったものの種類 (次の 8 bit)、`b` = 当たったものの id、
+    /// `x, y` = 当たった要素の中の座標 (中央が原点、-50〜50、y は上が正)。
     pub const CLICK_DOWN: i32 = 4;
     pub const CLICK_UP: i32 = 5;
     /// `a` = 何が終わったか ([`super::notify`])、`b` = その対象 (MessageArea の ui_id など)。
     pub const NOTIFY: i32 = 6;
+    /// ウィンドウを閉じる要求 (× など)。閉じるかは std が決める (`main` が返ったら終わる)。
+    pub const CLOSE: i32 = 7;
+    /// ボタンを押したままポインタを動かした。`a`・`b`・`x, y` はクリックと同じで、要素は押したときの要素 (つかんだ要素)。
+    pub const POINTER_MOVE: i32 = 8;
 }
 
 /// `NOTIFY` の `a`。

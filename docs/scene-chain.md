@@ -26,7 +26,7 @@ scene chapter1(g: MyGame) -> MyGame {{
 - `#--> x` (scene の中の文): 今の scene の残りを捨て、`x` (`Scene[S]`。`#--> s2 --> s3` も書ける) を始める。
   `x` が終わると、外側の連結の続きへ進む。`#-->` の後ろ (同じ文の列の中) に文を書くとエラーになる。
 - **scene を関数として直接呼ぶことはできない** (`s(g)` は「`Scene[S]` は関数ではない」という型エラー)。
-  scene を実行できるのは `-->` と Window の `main_scene` だけである。
+  scene を実行できるのは `-->` と `Game::exec` だけである。
 - 依存パッケージの scene も値にできる。
 - `#-->` で終わる scene は `#endscene` を書かなくてよい (書けない)。戻り値はコンパイラが補う (到達しない)。
 
@@ -82,7 +82,8 @@ scene をまたいで背景や BGM を続けたいときは、次の scene の�
 ### std (`game/driver.biwa`)
 
 - `Scene[S]` は葉 (`SceneLeaf { id, version, body }`) か葉の列。
-- `exec(game, root)` がドライバの入口。`Window::show()` がこれを `main_scene` のハンドラとして、根の scene を値として預ける。
+- `Game::exec(root)` がドライバの入口 (ゲームの画面の `on_load` などから呼ぶ。`ui-event-loop.md`)。
+  ゲームをやめる例外 (`$biwa.game_exit`。`quit_game`・閉じる要求) もここで受ける。
   ホストは `on_click` が作った `Game[S]` と根の scene でこれを呼ぶ。
 - ドライバは「連結の位置」(`Frame { leaves, next }`) のスタックを持ち、葉を 1 つずつ `call_leaf` で呼ぶ。
 - `#-->` は native で `throw $biwa.scene_goto` (値は `(Game[S], Scene[S])` を anyref で) し、`call_leaf` の `try_table` が受ける。
@@ -94,3 +95,4 @@ scene をまたいで背景や BGM を続けたいときは、次の scene の�
 - 例外処理 (wasm の exception handling。`try_table` / `throw`) が要る。wasmtime 50 は既定で有効。
   V8 (Chrome / Node.js)、JavaScriptCore (Safari 18.2 以上、WebKitGTK 2.52) で動く。
 - ABI 6: `main_scene` を `(Game[S], Scene[S])` で呼ぶ。値の種類 `WindowRootScene` (1)。syscall `sys_canvas_clear`。
+- ABI 7: `main_scene` と値を預ける仕組みを消した。scene は `Game::exec` が wasm の中で実行する。

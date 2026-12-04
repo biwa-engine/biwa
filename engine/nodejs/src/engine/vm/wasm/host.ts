@@ -21,8 +21,6 @@ import {
 import {
   createUiElement,
   pushUiChild,
-  setUiHandler,
-  setUiValue,
   setUiProperty,
   setUiPropertyString,
 } from "../../api/ui";
@@ -45,7 +43,6 @@ import {
   soundOutputAttach,
   soundPreload,
 } from "../../api/sound";
-import { engine } from "../../api/context";
 import { fsList, fsRead, fsRemove, fsTake, fsWrite } from "../../api/fs";
 import {
   completeCall,
@@ -54,8 +51,8 @@ import {
   type WorkerMessage,
 } from "./bridge";
 import { UiContractError } from "../../ui/UIObjects";
-import { ENTER_SCENE_PAGE, FS_TAKE } from "./contract";
-import type { ReleaseMessage, StartMessage, StartSceneMessage } from "./worker";
+import { FS_TAKE } from "./contract";
+import type { StartMessage } from "./worker";
 
 /**
  * syscall の実装。
@@ -239,24 +236,14 @@ function createHandlers(): Record<string, SyscallHandler> {
     sys_ui_push_child: (parent: number, child: number) =>
       pushUiChild(parent, child),
 
-    // `handle` は Worker が関数を預かって振った番号 (`contract.ts` の `retain`)。
-    sys_ui_set_handler: (id: number, kind: number, handle: number) =>
-      setUiHandler(id, kind, handle),
-    // `handle` は Worker が値を預かって振った番号 (同じく `retain`)。
-    sys_ui_set_value: (id: number, kind: number, handle: number) =>
-      setUiValue(id, kind, handle),
-
-    // Worker 自身が流す cast (`contract.ts`)。scene を始めるときに ScenePage を見せる。
-    [ENTER_SCENE_PAGE]: (windowId: number) => engine().ui.enterScenePage(windowId),
   };
 }
 
 /**
  * wasm の生成物を Worker で走らせ、終わるまで待つ。
  *
- * Worker はまず `fn main()` (`__biwa_entrypoint`) で Window を表示し、SceneStartButton が押されたら
- * その `on_click` と Window の `main_scene` で scene を始める。
- * 返る Promise はゲームが最後まで進んだときに解決する。
+ * Worker は `fn main()` (`__biwa_entrypoint`) を呼ぶ。std の `Window::show()` がイベントを待ち続け、
+ * UI のハンドラも scene もその中で走る。返る Promise は `main` が返ったときに解決する。
  */
 export function runWasm(url: string): Promise<void> {
   // 要るのは `SharedArrayBuffer` そのものなので、`crossOriginIsolated` ではなくこちらを見る。
@@ -284,17 +271,9 @@ export function runWasm(url: string): Promise<void> {
 
   return new Promise<void>((resolve, reject) => {
     const finish = (done: () => void): void => {
-      engine().ui.setRetainedReleaser(() => {});
-      engine().ui.setSceneStarter(() => {});
       worker.terminate();
       done();
     };
-
-    // Element が消えたら、預けた関数と値を Worker に手放させる。
-    engine().ui.setRetainedReleaser((handles) => {
-      const release: ReleaseMessage = { kind: "release", handles };
-      worker.postMessage(release);
-    });
 
     worker.addEventListener("message", (event: MessageEvent<WorkerMessage>) => {
       const message = event.data;
@@ -334,16 +313,6 @@ export function runWasm(url: string): Promise<void> {
 
     const start: StartMessage = { kind: "start", url, buffer };
     worker.postMessage(start);
-
-    // SceneStartButton が押されたら、Worker に scene を始めさせる。
-    // 2 回目以降の開始は未定義 (§19 の R8) なので、最初の 1 回だけ送る。
-    let sceneStarted = false;
-    engine().ui.setSceneStarter((request) => {
-      if (sceneStarted) return;
-      sceneStarted = true;
-      const message: StartSceneMessage = { kind: "startScene", ...request };
-      worker.postMessage(message);
-    });
   });
 }
 

@@ -13,6 +13,7 @@
 import std::game::Game;
 import std::game::config::Config;
 import std::game::window::Window;
+import std::game::window::GameWindow;
 import std::game::window::game_window_new_for_host;
 import std::game::Scene;
 import std::option::Option;
@@ -21,9 +22,9 @@ struct MyGameState {}
 
 type MyGame = Game[MyGameState];
 
-// エントリポイント。scene 本体 (`opening`) を Window に渡して表示する。
+// エントリポイント。Window を表示する (scene は `start_game` で `Game::exec` に渡す)。
 fn main() {
-  Window::new(opening).show();
+  Window::new().show();
 }
 
 fn add_one(x: Int) -> Int {
@@ -301,3 +302,8 @@ scene opening(g: MyGame) -> MyGame {{
 
   #endscene g
 }}
+
+// ゲームの画面の `on_load` にあたる。scene は `Game::exec` に渡す。
+fn start_game(window: GameWindow) {
+  Game::new(window, "fixture", MyGameState {}, Config::default()).exec(opening);
+}

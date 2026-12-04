@@ -38,15 +38,6 @@ export type SyscallKind =
    */
   | "alloc"
   /**
-   * `cast` と同じく積んで返るが、決まった位置の引数 (`RETAINED_ARG`) を Worker の表に預け、
-   * その番号 (handle) に替えてから投げる。
-   *
-   * 預けるのは関数 (ハンドラ) か値 (WasmGC の struct)。どちらも `postMessage` できないので、
-   * メインスレッドには番号しか届かない。本体は Worker に残り、ホストが後で Worker の中から
-   * 呼ぶ (関数) か、host export の引数として返す (値) (`docs/host-function-values.md`)。
-   */
-  | "retain"
-  /**
    * メインスレッドへ投げて、完了するまで Worker を止める。
    *
    * クリック待ちのように完了までブロックする API。
@@ -98,10 +89,6 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   sys_ui_set_property_with_string: "cast",
   /** 子 Element を親に積む。 */
   sys_ui_push_child: "cast",
-  /** Element にハンドラ (ホストが後で呼ぶ関数) を設定する。 */
-  sys_ui_set_handler: "retain",
-  /** Element に値 (ホストが中身を見ずに預かり、後で返す struct) を設定する。 */
-  sys_ui_set_value: "retain",
 
   // 音 (`docs/sound.md`)。id は SoundObject・Bus・Effect の空間ごとに Worker で採番する (`ALLOC_SPACE`)。
   /** バスを作る。 */
@@ -188,25 +175,6 @@ export const STRING_ARGS: Record<string, number> = {
   sys_sound_preload: 0,
 };
 
-/**
- * `retain` の syscall で、Worker の表に預ける引数の位置 (0 始まり)。
- *
- * 型で見分けず位置で決めるのは、WasmGC の struct が JS からは `Map` などの externref と
- * 同じ「ただのオブジェクト」に見え、区別できないからである。
- */
-export const RETAINED_ARG: Record<string, number> = {
-  sys_ui_set_handler: 2,
-  sys_ui_set_value: 2,
-};
-
-/**
- * Worker 自身がメインスレッドへ流す cast の名前 (std の import ではない)。
- *
- * scene を始めるとき、`on_click` が `Game[S]` を返した後・`main_scene` を呼ぶ前に
- * ScenePage を見せる (引数は Window の ui_id)。`on_click` の中の syscall との前後が崩れないよう、
- * 同じ cast の列に乗せる。
- */
-export const ENTER_SCENE_PAGE = "__biwa_enter_scene_page";
 
 /**
  * cast したあと直ちに送り出す syscall。

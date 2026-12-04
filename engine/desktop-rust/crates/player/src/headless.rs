@@ -2,7 +2,8 @@
 //!
 //! クリック待ちのたびに Message Window の文字をログに出し、自動でクリックして進める。
 //! sleep はエンジン時計をその分だけ進めて終わらせる (実時間は待たない)。演出待ちは演出を飛ばして終わらせる。
-//! 画像は読まない (読み込みの依頼は捨てる)。UI は描かないので、最初の SceneStartButton を押したことにして scene を始める。
+//! 画像は読まない (読み込みの依頼は捨てる)。UI は描かない (当たり判定も無いので、クリックはどの要素にも当たらない)。
+//! scene まで進むには、ゲームが Page を渡さない (ScenePage がすぐ始まる) か、`--inputs` で進める。
 //! 音は出さない (出力が無い状態)。音のファイルは、アセットがあればその場でデコードして長さだけを使う
 //! (読めなければ警告して長さ 0)。音の論理状態 (バスの木・遷移・sync) はそのまま動く。
 
@@ -10,9 +11,12 @@ use std::time::{Duration, Instant};
 
 use biwa_player_core::engine::{CallStatus, Engine};
 use biwa_player_core::syscall::Syscall;
-use biwa_player_vm::{HostCommand, Vm, VmEvent, VmOptions, VmStats};
+use biwa_player_vm::{Vm, VmEvent, VmOptions, VmStats};
 
 use crate::options::{Gesture, Options};
+
+/// 人の入力を待った回数の上限。タイトル画面などで同じ待ちを繰り返し、終わらないのを防ぐ。
+const MAX_WAITS: u32 = 10_000;
 
 /// vm から何も来ないまま待つ上限。無限ループのシーンで止まらないための保険。
 const IDLE_LIMIT: Duration = Duration::from_secs(120);
@@ -49,10 +53,6 @@ pub fn run(options: &Options, wasm: Vec<u8>) -> Result<(), String> {
                     engine.sound_loaded(request.sound, length);
                 }
                 engine.take_audio_commands();
-                let released = engine.take_released();
-                if !released.is_empty() {
-                    vm.send(HostCommand::Release(released));
-                }
             }
             VmEvent::Call(call, reply) => {
                 trace(options, &call);
@@ -60,11 +60,12 @@ pub fn run(options: &Options, wasm: Vec<u8>) -> Result<(), String> {
                     drive(&mut engine, &call, &mut waits, &mut inputs);
                 }
                 reply.done_with(engine.take_call_result());
-            }
-            VmEvent::AwaitingScene => {
-                let start = engine.first_scene_start().map_err(|e| e.to_string())?;
-                println!("[biwa] starting the scene (Window {})", start.window);
-                vm.send(HostCommand::StartScene(start));
+                if waits > MAX_WAITS {
+                    return Err(format!(
+                        "the game waited for the player more than {MAX_WAITS} times; \
+                         a game that needs clicks on its UI (a title page) cannot be finished headless without `--inputs`"
+                    ));
+                }
             }
             VmEvent::Exited(stats) => {
                 report(&stats, waits, started.elapsed());
@@ -91,7 +92,7 @@ fn drive(engine: &mut Engine, call: &Syscall, waits: &mut u32, inputs: &mut impl
     }
     if !engine.take_finished_call() {
         *waits += 1;
-        println!("[wait #{waits}] {}", engine.scene_text().replace('\n', "\n           "));
+        println!("[wait #{waits}] {}", engine.message_text().replace('\n', "\n           "));
         let gesture = inputs.next().unwrap_or(Gesture::Key(0x28));
         if gesture != Gesture::Key(0x28) {
             println!("[input] {gesture:?}");
@@ -110,7 +111,7 @@ fn trace(options: &Options, call: &Syscall) {
 }
 
 fn report(stats: &VmStats, waits: u32, total: Duration) {
-    println!("[biwa] the scene finished");
+    println!("[biwa] the game finished");
     println!("  waits            {waits}");
     println!("  compile          {:.1} ms", ms(stats.compile));
     println!("  wasm running     {:.1} ms", ms(stats.running));

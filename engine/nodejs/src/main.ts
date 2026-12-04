@@ -5,7 +5,7 @@ import { Renderer } from "./engine/Renderer";
 import { SoundEngine } from "./engine/sound/SoundEngine";
 import { UIObjects } from "./engine/ui/UIObjects";
 import { runWasm } from "./engine/vm/wasm/host";
-import { checkFinished, installInputListeners } from "./engine/api/event";
+import { checkFinished, installInputListeners, notifyDesktop } from "./engine/api/event";
 import game from "./game/entry";
 import "./style.css";
 
@@ -79,3 +79,5 @@ document.title = `${game.packageName} — Biwa`;
 const url = new URL(game.url, location.href);
 url.searchParams.set("v", game.buildId);
 await runWasm(url.href);
+// `main` が返った。デスクトップ版ならウィンドウを閉じる。
+notifyDesktop("exit");

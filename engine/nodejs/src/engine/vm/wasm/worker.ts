@@ -14,15 +14,11 @@ import {
   ALLOC_SPACE,
   ENGINE_NAMESPACE,
   ENGINE_SYSCALLS,
-  ENTER_SCENE_PAGE,
   FLUSH_AFTER_CAST,
-  RETAINED_ARG,
   STRING_ARGS,
   FS_SYSCALLS,
 } from "./contract";
 import { fsSyscall } from "./fsBridge";
-import { RetainedTable } from "../retainedTable";
-import type { SceneStartRequest } from "../../ui/UIObjects";
 
 /** メインスレッドから来る起動指示。 */
 export interface StartMessage {
@@ -33,28 +29,7 @@ export interface StartMessage {
   buffer: SharedArrayBuffer;
 }
 
-/**
- * scene を始めてほしいという知らせ。
- *
- * SceneStartButton が押されたときにメインスレッドが送る。中身は `UIObjects` の `SceneStartRequest`
- * (預けた関数・値の番号と、ScenePage の出力先の ui_id)。
- */
-export interface StartSceneMessage extends SceneStartRequest {
-  kind: "startScene";
-}
-
-/**
- * 預けたもの (ハンドラ・値) を手放してよいという知らせ。
- *
- * 持ち主の Element が消えたときにメインスレッドが送る (`UIObjects` の `destroy`)。
- * Worker はその番号のものを表から外す (`docs/host-function-values.md`)。
- */
-export interface ReleaseMessage {
-  kind: "release";
-  handles: number[];
-}
-
-type HostMessage = StartMessage | StartSceneMessage | ReleaseMessage;
+type HostMessage = StartMessage;
 
 /** DOM の型と衝突させずに Worker のグローバルを触るための最小の窓口。 */
 interface WorkerScope {
@@ -70,49 +45,17 @@ const scope = globalThis as unknown as WorkerScope;
 /**
  * コンパイラがエントリポイント (`fn main()`) に付ける固定の名前。
  *
- * ランタイムが名前で呼ぶゲーム側の関数はこれだけである。scene も最初の `Game` の作り方も、
- * 関数の値として UI (`Window` / `SceneStartButton`) から預かる。
+ * ランタイムが名前で呼ぶゲーム側の関数はこれだけである。UI のハンドラも scene も、std がその中で
+ * (`Window::show()` のイベントループから) 呼ぶ。
  */
 const ENTRYPOINT = "__biwa_entrypoint";
 
 const decoder = new TextDecoder();
 
-/** 届いた scene 開始の知らせ。まだ誰も待っていなければここに置いておく。 */
-let sceneMessage: StartSceneMessage | null = null;
-let sceneWaiter: ((message: StartSceneMessage) => void) | null = null;
-
 scope.addEventListener("message", (event) => {
   const message = event.data;
-  switch (message.kind) {
-    case "start":
-      void start(message);
-      return;
-    case "startScene":
-      // 2 回目以降の scene の開始は未定義 (§19 の R8)。メインスレッドは 1 回しか送らない。
-      if (sceneWaiter !== null) {
-        sceneWaiter(message);
-        sceneWaiter = null;
-      } else {
-        sceneMessage = message;
-      }
-      return;
-    case "release":
-      // 呼び出し中 (scene の実行中) はイベントループに帰らないので、ここに来るのは
-      // Worker が Biwa のコードを実行していないときだけである。
-      retained.release(message.handles);
-      return;
-  }
+  if (message.kind === "start") void start(message);
 });
-
-/** scene 開始の知らせを待つ。 */
-function waitForScene(): Promise<StartSceneMessage> {
-  if (sceneMessage !== null) {
-    return Promise.resolve(sceneMessage);
-  }
-  return new Promise((resolve) => {
-    sceneWaiter = resolve;
-  });
-}
 
 async function start(message: StartMessage): Promise<void> {
   const channel = new SyscallChannel(message.buffer, (m) =>
@@ -162,47 +105,10 @@ async function run(
 
   channel.report({ kind: "ready" });
 
-  // 1. UI を出す。UI はすべてゲーム側 (`fn main()`) が決め、その中で `Window` を `show()` する。
-  //    UI の syscall は止まらない (まとめて流す) ので、ここで流し切っておく。
+  // `fn main()` を呼ぶ。UI を出し、`Window::show()` の中でイベントを待ち続ける (`wait_event` で止まる)。
+  // UI のハンドラも scene も、その中で (wasm の中で) 走る。`main` が返ったら終わり。
   entrypoint();
   channel.flush();
-
-  // 2. SceneStartButton が押されるまで待つ。
-  //    Worker はその間イベントループに帰る (Biwa のコードを実行していない) ので、
-  //    メインスレッドからの知らせを受け取れ、預かった関数を呼んでよい (`docs/host-function-values.md`)。
-  const request = await waitForScene();
-  const onClick = handlerOf(request.onClick, "on_click");
-  const mainScene = handlerOf(request.mainScene, "main_scene");
-  const windowHandle = valueOf(request.windowHandle, "WindowHandle");
-  const rootScene = valueOf(request.rootScene, "root scene");
-
-  // 3. scene を始める。Window に預けてあった `WindowHandle` をそのままボタンの `on_click` に渡して
-  //    `Game[S]` を作らせ、ScenePage を見せてから、その `Game[S]` で Window の `main_scene` を始める。
-  //    値はすべて中身を見ずに受け渡す (`WindowHandle` の中身も `S` もホストに見えない)。
-  const game = onClick(windowHandle);
-  channel.cast(ENTER_SCENE_PAGE, [request.windowId]);
-  // `main_scene` は std の scene のドライバで、根の scene を `Game[S]` と一緒に受け取る。
-  mainScene(game, rootScene);
-}
-
-/** 預かった関数を引く。手放されていれば名前を添えて叱る。 */
-function handlerOf(
-  handle: number,
-  what: string,
-): (...args: unknown[]) => unknown {
-  const f = retained.handler(handle);
-  if (f === undefined) {
-    throw new Error(`[biwa] the ${what} handler (#${handle}) is not retained`);
-  }
-  return f;
-}
-
-/** 預かった値を引く。手放されていれば名前を添えて叱る。 */
-function valueOf(handle: number, what: string): unknown {
-  if (!retained.has(handle)) {
-    throw new Error(`[biwa] the ${what} (#${handle}) is not retained`);
-  }
-  return retained.value(handle);
 }
 
 /** 固定名の export を取り出す。無ければ名前を添えて叱る。 */
@@ -327,15 +233,6 @@ function allocId(name: string): number {
   return id;
 }
 
-/**
- * Biwa から預かった関数 (ハンドラ) と値の表 (`contract.ts` の `retain`)。
- *
- * どちらもスレッドを越えられないので、ここに置いてメインスレッドには番号だけを送る。
- * ホストが関数を呼ぶ (ホスト → Biwa) のもこの Worker の中からで、
- * 呼んでよいのは Worker が Biwa のコードを実行していないときだけである
- * (`docs/host-function-values.md`)。今呼ぶのは SceneStartButton による scene の開始だけである (`run`)。
- */
-const retained = new RetainedTable();
 
 /**
  * `biwa:engine` の import 1 つを、その区分に応じた関数にする。
@@ -388,20 +285,6 @@ function kindedSyscall(
       const id = allocId(name);
       channel.cast(name, [id, ...args]);
       return id;
-    }) as WebAssembly.ImportValue;
-  }
-
-  if (kind === "retain") {
-    // 決まった位置の引数 (関数か値) を表に預けて番号に替える。
-    const at = RETAINED_ARG[name];
-    if (at === undefined) {
-      throw new Error(
-        `[biwa] syscall \`${name}\` is declared retain but has no retained argument`,
-      );
-    }
-    return ((...args: unknown[]): void => {
-      const sent = args.map((arg, i) => (i === at ? retained.retain(arg) : arg));
-      channel.cast(name, sent);
     }) as WebAssembly.ImportValue;
   }
 

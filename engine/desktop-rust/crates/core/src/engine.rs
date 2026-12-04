@@ -18,9 +18,9 @@ use crate::image::{ImageHandle, ImageRequest, normalize_asset_path};
 use crate::event::{self, CallValue, Event};
 use crate::layout::{LayoutBox, LayoutTree, Layouter};
 use crate::sound::{AudioCommand, Mixer, SoundHandle, SoundRequest};
-use crate::syscall::{SceneStart, Syscall, UiId};
+use crate::syscall::{Syscall, UiId};
 use crate::text::{DEFAULT_FONT_SIZE, LineHeight, ParagraphStyle, ShapedText, TextShaper, TextSpan, TextStyle};
-use crate::ui::{Background, ElementKind, LayoutSlot, SceneOutputs, UiAction, UiError, UiTree};
+use crate::ui::{Background, ElementKind, LayoutSlot, UiError, UiTree};
 
 /// Message Window の文字の行の高さ (文字の大きさに対する倍率)。TypeScript 版の `line-height: 1.8` と揃える。
 const LINE_HEIGHT: LineHeight = LineHeight::Relative(1.8);
@@ -32,15 +32,6 @@ pub enum CallStatus {
     Done,
     /// まだ。終わったら [`Engine::take_finished_call`] が true を返す。
     Pending,
-}
-
-/// 画面を押した結果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Click {
-    /// 何も起きなかったか、エンジンの中で済んだ (Page の切り替え・文字送りの完了など)。
-    Handled,
-    /// SceneStartButton が押された。呼んだ側が vm に scene を始めさせる。
-    StartScene(SceneStart),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -90,19 +81,15 @@ pub struct Engine {
     held_buttons: BTreeSet<i32>,
     /// 最後に描いたフレームの、すべての Element とその範囲 (論理ピクセル、描いた順。後ろほど手前で深い)。
     hits: Vec<(UiId, Rect)>,
-    /// 最後に描いたフレームの、ScenePage の Canvas の範囲 (論理ピクセル)。クリックの座標の基準。
-    scene_canvas: Option<Rect>,
+    /// ボタンを押したときに当たった要素 (つかんだ要素)。押したまま動かしたイベントと、離したイベントはこれに対して出す。
+    captured: Option<UiId>,
     /// 早送りモード (`Syscall::SetSkip`)。
     skip: bool,
-    /// 今見えている ScenePage とその出力先。scene が始まると決まる。
-    scene: Option<SceneOutputs>,
     /// Message Window の整形の使い回し (MessageArea ごと)。
     message_shapes: HashMap<UiId, ShapeCache>,
     /// UI の文字の整形の使い回し (Element ごと)。
     text_shapes: HashMap<UiId, ShapeCache>,
     layout: Option<LayoutCache>,
-    /// 最後に描いたフレームの、押せる Element とその範囲 (論理ピクセル、描いた順)。
-    targets: Vec<(UiId, Rect)>,
     /// パス → 画像の番号。同じパスは 1 度だけ読む。
     images: HashMap<String, ImageHandle>,
     /// 読めた画像の元の大きさ。
@@ -273,9 +260,6 @@ impl Engine {
                 self.ui.set_string_property(id, kind, s, &mut |path| register_image(images, requests, path))?;
             }
             Syscall::UiPushChild { parent, child } => self.ui.push_child(parent, child)?,
-            Syscall::UiSetHandler { id, kind, handle } => self.ui.set_handler(id, kind, handle)?,
-            Syscall::UiSetValue { id, kind, handle } => self.ui.set_value(id, kind, handle)?,
-            Syscall::EnterScenePage { window } => self.scene = Some(self.ui.enter_scene_page(window)?),
 
             Syscall::WaitEvent { .. }
             | Syscall::RevealAll { .. }
@@ -374,9 +358,9 @@ impl Engine {
         self.queue.remove(index)
     }
 
-    /// イベントを溜める。scene の外 (タイトル画面) では溜めない。イベント待ちがそれを待っていれば終わらせる。
+    /// イベントを溜める。Window を出す前は溜めない (待つ者がいない)。イベント待ちがそれを待っていれば終わらせる。
     fn push_event(&mut self, event: Event) {
-        if self.scene.is_none() {
+        if !self.ui.has_window() && event.kind != event::kind::CLOSE {
             return;
         }
         if self.queue.len() >= crate::event::QUEUE_LIMIT {
@@ -421,37 +405,72 @@ impl Engine {
 
     /// マウスのボタンが押された・離された。(`x`, `y`) は画面の論理ピクセル。
     ///
-    /// scene の間は、当たった UI Element (一番手前で一番深いもの) と ScenePage の Canvas の座標を添えてイベントにする。
-    /// エンジンは何もしない。scene の外 (タイトル画面) では、左ボタンを押すと Link・SceneStartButton を押す。
-    pub fn pointer(&mut self, button: i32, down: bool, x: f32, y: f32) -> Result<Click, UiError> {
-        if self.scene.is_none() {
-            return if down && button == event::button::LEFT { self.click_at(x, y) } else { Ok(Click::Handled) };
-        }
-        if down {
+    /// 当たった要素 (一番手前で一番深い、見えている要素) と、その要素の中の座標を添えてイベントにする。エンジンは何もしない。
+    /// 押したときの要素をつかみ、離すまでの動き ([`Self::pointer_move`]) と離したイベントはその要素に対して出す。
+    pub fn pointer(&mut self, button: i32, down: bool, x: f32, y: f32) {
+        let target = if down {
             self.held_buttons.insert(button);
+            let hit = self.hit(x, y);
+            self.captured = hit;
+            hit
         } else {
             self.held_buttons.remove(&button);
-        }
-        let hit = self
-            .hits
+            let target = self.captured.or_else(|| self.hit(x, y));
+            if self.held_buttons.is_empty() {
+                self.captured = None;
+            }
+            target
+        };
+        let kind = if down { event::kind::CLICK_DOWN } else { event::kind::CLICK_UP };
+        self.push_event(self.pointer_event(kind, button, target, x, y));
+    }
+
+    /// `id` property が `name` の要素を、その中央で押して離す (ヘッドレスの `--inputs click:#name`)。
+    /// 描いていなくても使える。その要素が無ければ何もせず `false`。
+    pub fn click_element(&mut self, button: i32, name: &str) -> bool {
+        let Some(id) = self.ui.resolve_name(name) else { return false };
+        let a = button | (event::target::UI << 8);
+        self.push_event(Event { kind: event::kind::CLICK_DOWN, a, b: id as i32, x: 0.0, y: 0.0 });
+        self.push_event(Event { kind: event::kind::CLICK_UP, a, b: id as i32, x: 0.0, y: 0.0 });
+        true
+    }
+
+    /// ポインタが動いた。ボタンを押したままなら、つかんだ要素に対して `PointerMove` を出す。
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        let Some(&button) = self.held_buttons.iter().next() else { return };
+        let target = self.captured;
+        self.push_event(self.pointer_event(event::kind::POINTER_MOVE, button, target, x, y));
+    }
+
+    /// ウィンドウを閉じる要求 (×)。std に伝えるだけで、エンジンは閉じない。
+    pub fn close_requested(&mut self) {
+        self.push_event(Event::new(event::kind::CLOSE, 0, 0));
+    }
+
+    /// (`x`, `y`) にある、一番手前で一番深い、見えている要素。
+    fn hit(&self, x: f32, y: f32) -> Option<UiId> {
+        self.hits
             .iter()
             .rev()
             .find(|(_, r)| x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height)
-            .map(|(id, _)| *id);
-        let (target, id) = match hit {
-            Some(id) => (event::target::UI, id as i32),
-            None => (event::target::NONE, 0),
-        };
-        let (cx, cy) = match self.scene_canvas {
+            .map(|(id, _)| *id)
+    }
+
+    /// 要素の中の座標 (中央が原点、-50〜50、y は上が正) を添えたポインタのイベント。
+    fn pointer_event(&self, kind: i32, button: i32, target: Option<UiId>, x: f32, y: f32) -> Event {
+        let rect = target.and_then(|id| self.hits.iter().rev().find(|(h, _)| *h == id).map(|(_, r)| *r));
+        let (cx, cy) = match rect {
             Some(r) if r.width > 0.0 && r.height > 0.0 => (
                 (x - (r.x + r.width / 2.0)) / r.width * 100.0,
                 -(y - (r.y + r.height / 2.0)) / r.height * 100.0,
             ),
             _ => (0.0, 0.0),
         };
-        let kind = if down { event::kind::CLICK_DOWN } else { event::kind::CLICK_UP };
-        self.push_event(Event { kind, a: button | (target << 8), b: id, x: cx, y: cy });
-        Ok(Click::Handled)
+        let (target_kind, id) = match target {
+            Some(id) => (event::target::UI, id as i32),
+            None => (event::target::NONE, 0),
+        };
+        Event { kind, a: button | (target_kind << 8), b: id, x: cx, y: cy }
     }
 
     /// 文字送りと sync の演出が終わったら Notify を出す。
@@ -489,25 +508,6 @@ impl Engine {
                 self.call_result = CallValue::Event(Event::TIMEOUT);
                 self.finish_call();
             }
-        }
-    }
-
-    /// 画面の (`x`, `y`) (論理ピクセル) が押された (scene の外)。
-    ///
-    /// 押せる Element (Link・SceneStartButton) に当たればそれを押す。
-    pub fn click_at(&mut self, x: f32, y: f32) -> Result<Click, UiError> {
-        let hit = self
-            .targets
-            .iter()
-            .rev()
-            .find(|(_, r)| x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height)
-            .map(|(id, _)| *id);
-        let Some(id) = hit else {
-            return Ok(Click::Handled);
-        };
-        match self.ui.click(id)? {
-            Some(UiAction::StartScene(start)) => Ok(Click::StartScene(start)),
-            Some(UiAction::Navigated) | None => Ok(Click::Handled),
         }
     }
 
@@ -556,38 +556,27 @@ impl Engine {
         std::mem::take(&mut self.image_requests)
     }
 
-    /// 手放してよくなった関数・値の番号 (vm に伝える)。
-    pub fn take_released(&mut self) -> Vec<u32> {
-        self.ui.take_released()
-    }
-
     /// 画像が読めた。
     pub fn image_loaded(&mut self, image: ImageHandle, width: u32, height: u32) {
         self.image_sizes.insert(image, (width, height));
         self.canvas.image_loaded(image, width, height);
     }
 
-    /// 最初の SceneStartButton で scene を始めるのに要るもの (ウィンドウを持たない動かし方で自動で押す)。
-    pub fn first_scene_start(&self) -> Result<SceneStart, UiError> {
-        self.ui.first_scene_start()
-    }
-
-    /// 今見えている Message Window に出し始めた文字列 (ウィンドウを持たない動かし方のログ用)。
-    pub fn scene_text(&self) -> String {
-        self.scene
-            .and_then(|s| s.message_area)
-            .and_then(|area| self.contents.get(&area))
-            .map(|c| c.fragments().map(|f| f.text.as_str()).collect())
-            .unwrap_or_default()
+    /// MessageArea に出し始めた文字列 (ウィンドウを持たない動かし方のログ用)。すべての MessageArea のもの。
+    pub fn message_text(&self) -> String {
+        let mut areas: Vec<&UiId> = self.contents.keys().collect();
+        areas.sort();
+        areas
+            .into_iter()
+            .map(|area| self.contents[area].fragments().map(|f| f.text.as_str()).collect::<String>())
+            .collect()
     }
 
     /// 1 フレームぶんの描画の指示を組み立てる。
     pub fn frame(&mut self, viewport: Viewport, shaper: &mut dyn TextShaper, layouter: &mut dyn Layouter) -> DrawList {
         self.ensure_layout(viewport, shaper, layouter);
         let mut list = DrawList { clear: Color::BLACK, items: Vec::new() };
-        self.targets.clear();
         self.hits.clear();
-        self.scene_canvas = None;
         let Some(layout) = self.layout.take() else {
             return list;
         };
@@ -638,9 +627,6 @@ impl Engine {
                         }
                     }
                     ElementKind::Canvas => {
-                        if self.scene.is_some_and(|sc| sc.canvas == Some(id)) {
-                            self.scene_canvas = Some(b.frame);
-                        }
                         // canvas の外にはみ出した分は描かない。
                         out.push(DrawItem::Clip(Some(frame)));
                         self.canvas.draw(id, frame, out);
@@ -648,9 +634,6 @@ impl Engine {
                     }
                     ElementKind::MessageArea => self.draw_message_area(id, scaled(b.content, s), viewport, shaper, out),
                     _ => {}
-                }
-                if view.clickable {
-                    self.targets.push((id, b.frame));
                 }
                 self.hits.push((id, b.frame));
             }
@@ -866,15 +849,12 @@ mod tests {
         let mut e = Engine::new();
         let calls = [
             Syscall::UiCreate { id: 1, kind: 0 },
-            Syscall::UiCreate { id: 2, kind: 11 },
+            Syscall::UiCreate { id: 2, kind: 1 },
             Syscall::UiCreate { id: 3, kind: 8 },
             Syscall::UiCreate { id: 4, kind: 9 },
             Syscall::UiPushChild { parent: 2, child: 3 },
             Syscall::UiPushChild { parent: 2, child: 4 },
-            Syscall::UiSetProperty { id: 2, kind: 16, u1: 3, u2: 0, u3: 0, u4: 0, i1: 0, i2: 0, f: 0.0 },
-            Syscall::UiSetProperty { id: 2, kind: 17, u1: 4, u2: 0, u3: 0, u4: 0, i1: 0, i2: 0, f: 0.0 },
-            Syscall::UiSetProperty { id: 1, kind: 15, u1: 2, u2: 0, u3: 0, u4: 0, i1: 0, i2: 0, f: 0.0 },
-            Syscall::EnterScenePage { window: 1 },
+            Syscall::UiPushChild { parent: 1, child: 2 },
         ];
         for c in calls {
             e.apply(c).unwrap();
@@ -931,7 +911,7 @@ mod tests {
         assert!(matches!(list.items[3], DrawItem::Glyph { .. }));
     }
 
-    const ALL: i32 = 0x7f;
+    const ALL: i32 = 0x1ff;
 
     fn event(e: &mut Engine) -> Event {
         match e.take_call_result() {
@@ -1153,43 +1133,67 @@ mod tests {
         }
     }
 
-    #[test]
-    fn clicks_hit_buttons_or_advance() {
+    /// 画面の右半分に置いた Box (5) を足す。
+    fn with_box_on_right() -> Engine {
         let mut e = engine_with_scene();
-        // Window 1 に Page 5 と SceneStartButton 6 を足す (ScenePage は scene に入るまで隠れる)。
-        let calls = [
-            Syscall::UiCreate { id: 5, kind: 1 },
-            Syscall::UiCreate { id: 6, kind: 12 },
-            Syscall::UiSetHandler { id: 1, kind: 0, handle: 10 },
-            Syscall::UiSetHandler { id: 6, kind: 1, handle: 11 },
-            Syscall::UiSetValue { id: 1, kind: 0, handle: 12 },
-            Syscall::UiSetValue { id: 1, kind: 1, handle: 13 },
-            Syscall::UiPushChild { parent: 5, child: 6 },
-            Syscall::UiPushChild { parent: 1, child: 5 },
-        ];
-        for c in calls {
-            e.apply(c).unwrap();
-        }
+        e.apply(Syscall::UiCreate { id: 5, kind: 2 }).unwrap();
+        e.apply(Syscall::UiPushChild { parent: 2, child: 5 }).unwrap();
         e.frame(Viewport::new(100.0, 100.0, 1.0), &mut Mono, &mut ButtonOnRight);
-        let Click::StartScene(start) = e.click_at(75.0, 50.0).unwrap() else { panic!("the button was not hit") };
-        assert_eq!((start.on_click, start.main_scene, start.window_handle, start.root_scene), (11, 10, 12, 13));
+        e
+    }
 
-        // ボタンの外のクリックは何もしない。
-        assert_eq!(e.click_at(25.0, 50.0).unwrap(), Click::Handled);
+    fn next_event(e: &mut Engine) -> Event {
+        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 0, mask: ALL }), CallStatus::Done);
+        event(e)
     }
 
     #[test]
-    fn clicks_in_a_scene_become_events_with_the_deepest_element_and_canvas_coordinates() {
-        let mut e = engine_with_scene();
-        e.frame(Viewport::new(100.0, 100.0, 1.0), &mut Mono, &mut ButtonOnRight);
-        e.pointer(event::button::RIGHT, true, 75.0, 25.0).unwrap();
-        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 0, mask: ALL }), CallStatus::Done);
-        let ev = event(&mut e);
+    fn clicks_report_the_deepest_element_and_coordinates_inside_it() {
+        let mut e = with_box_on_right();
+        e.pointer(event::button::RIGHT, true, 75.0, 25.0);
+        let ev = next_event(&mut e);
         assert_eq!(ev.kind, event::kind::CLICK_DOWN);
         assert_eq!(ev.a & 0xff, event::button::RIGHT);
         assert_eq!(ev.a >> 8, event::target::UI);
-        assert!(ev.b > 0);
-        assert!((ev.x - 25.0).abs() < 1e-3 && (ev.y - 25.0).abs() < 1e-3, "{ev:?}");
+        assert_eq!(ev.b, 5);
+        assert!(ev.x.abs() < 1e-3 && (ev.y - 25.0).abs() < 1e-3, "{ev:?}");
+    }
+
+    #[test]
+    fn a_pressed_element_is_captured_until_release() {
+        let mut e = with_box_on_right();
+        e.pointer(event::button::LEFT, true, 75.0, 50.0);
+        assert_eq!(next_event(&mut e).b, 5);
+        // 押したまま左へ動かすと、つかんだ Box の外でも Box に対する座標で届く。
+        e.pointer_move(25.0, 50.0);
+        let ev = next_event(&mut e);
+        assert_eq!((ev.kind, ev.b), (event::kind::POINTER_MOVE, 5));
+        assert!((ev.x + 100.0).abs() < 1e-3, "{ev:?}");
+        e.pointer(event::button::LEFT, false, 25.0, 50.0);
+        let ev = next_event(&mut e);
+        assert_eq!((ev.kind, ev.b), (event::kind::CLICK_UP, 5));
+        // 離した後の動きは届かない。
+        e.pointer_move(30.0, 50.0);
+        assert_eq!(next_event(&mut e), Event::TIMEOUT);
+    }
+
+    #[test]
+    fn hidden_elements_are_not_hit_and_close_is_an_event() {
+        let mut e = engine_with_scene();
+        e.apply(Syscall::UiCreate { id: 5, kind: 2 }).unwrap();
+        e.apply(Syscall::UiPushChild { parent: 2, child: 5 }).unwrap();
+        e.apply(Syscall::UiSetProperty { id: 5, kind: 18, u1: 1, u2: 0, u3: 0, u4: 0, i1: 0, i2: 0, f: 0.0 }).unwrap();
+        e.frame(Viewport::new(100.0, 100.0, 1.0), &mut Mono, &mut ButtonOnRight);
+        e.pointer(event::button::LEFT, true, 75.0, 50.0);
+        assert_ne!(next_event(&mut e).b, 5);
+        e.close_requested();
+        let ev = loop {
+            let ev = next_event(&mut e);
+            if ev.kind != event::kind::CLICK_DOWN {
+                break ev;
+            }
+        };
+        assert_eq!(ev.kind, event::kind::CLOSE);
     }
 
     #[test]

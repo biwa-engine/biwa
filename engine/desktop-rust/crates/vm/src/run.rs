@@ -1,37 +1,29 @@
 //! wasm のスレッドの本体。`engine/nodejs/src/engine/vm/wasm/worker.ts` の `run` と同じ流れで動く。
 //!
 //! 1. compile して instantiate する (足りない import は名前付きのエラーになる)
-//! 2. エントリポイント (`fn main()`) を呼ぶ。UI がここで作られる
-//! 3. scene の開始の指示を待つ
-//! 4. Window に預けてあった `WindowHandle` で `on_click(window_handle)` を呼んで `Game[S]` を作り、
-//!    ScenePage を見せてから `main_scene(game)` を呼ぶ
+//! 2. エントリポイント (`fn main()`) を呼ぶ。std の `Window::show()` がイベントを待ち続け、ハンドラも scene も
+//!    その中で (wasm の中で) 走る。`main` が返ったら終わる
 
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use biwa_player_core::syscall::Syscall;
-use wasmtime::{AnyRef, Config, Engine, Func, Linker, Module, Result, Rooted, Store, Val};
+use wasmtime::{Config, Engine, Func, Linker, Module, Result, Store, Val};
 
 use crate::host::{self, HostState};
-use crate::{HostCommand, VmEvent, VmOptions, VmStats};
+use crate::{VmEvent, VmOptions, VmStats};
 
 /// コンパイラがエントリポイント (`fn main()`) に付ける固定の名前。
 const ENTRYPOINT: &str = "__biwa_entrypoint";
 
 pub(crate) struct Channels {
     events: Sender<VmEvent>,
-    commands: Receiver<HostCommand>,
     notify: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Channels {
-    pub(crate) fn new(
-        events: Sender<VmEvent>,
-        commands: Receiver<HostCommand>,
-        notify: impl Fn() + Send + Sync + 'static,
-    ) -> Self {
-        Self { events, commands, notify: Arc::new(notify) }
+    pub(crate) fn new(events: Sender<VmEvent>, notify: impl Fn() + Send + Sync + 'static) -> Self {
+        Self { events, notify: Arc::new(notify) }
     }
 }
 
@@ -67,31 +59,9 @@ fn run_game(wasm: &[u8], options: &VmOptions, channels: Channels) -> Result<VmSt
     // 足りないものがあれば、何かを始める前に名前で叱る。
     let entrypoint = export(&instance, &mut store, ENTRYPOINT)?;
 
-    // 1. UI を出す。UI の syscall は止まらないので、ここで流し切っておく。
+    // エントリポイント (`fn main()`) を呼ぶ。UI を出し、`Window::show()` の中でイベントを待ち続ける。
+    // `main` が返ったら終わり (ウィンドウを閉じる要求を std が受け入れたとき)。
     invoke(&mut store, entrypoint, &[])?;
-    store.data_mut().flush();
-    store.data_mut().send(VmEvent::AwaitingScene);
-
-    // 2. scene の開始を待つ。この間 wasm は何も実行していないので、預かった関数を手放してよい。
-    let start = loop {
-        match channels.commands.recv() {
-            Ok(HostCommand::StartScene(start)) => break start,
-            Ok(HostCommand::Release(handles)) => store.data_mut().release(handles),
-            // エンジンが先に終わった。
-            Err(_) => return Ok(finish(store, compile)),
-        }
-    };
-
-    // 3. scene を始める。値 (`WindowHandle` / `Game[S]`) は中身を見ずに受け渡す。
-    let on_click = handler(&store, start.on_click, "on_click")?;
-    let main_scene = handler(&store, start.main_scene, "main_scene")?;
-    let window_handle = retained_value(&mut store, start.window_handle, "WindowHandle")?;
-    let root_scene = retained_value(&mut store, start.root_scene, "root scene")?;
-    let mut game = invoke(&mut store, on_click, &[Val::AnyRef(Some(window_handle))])?;
-    store.data_mut().cast(Syscall::EnterScenePage { window: start.window });
-    // `main_scene` は std の scene のドライバで、根の scene を `Game[S]` と一緒に受け取る。
-    game.push(Val::AnyRef(Some(root_scene)));
-    invoke(&mut store, main_scene, &game)?;
     store.data_mut().flush();
 
     Ok(finish(store, compile))
@@ -107,27 +77,6 @@ fn export(instance: &wasmtime::Instance, store: &mut Store<HostState>, name: &st
     instance
         .get_func(&mut *store, name)
         .ok_or_else(|| wasmtime::format_err!("the generated module does not export `{name}`"))
-}
-
-/// 預かった関数を引く。手放されていれば名前を添えて叱る。
-fn handler(store: &Store<HostState>, handle: u32, what: &str) -> Result<Func> {
-    store
-        .data()
-        .handlers
-        .get(&handle)
-        .copied()
-        .ok_or_else(|| wasmtime::format_err!("the {what} handler (#{handle}) is not retained"))
-}
-
-/// 預かった値を引く。手放されていれば名前を添えて叱る。
-fn retained_value(store: &mut Store<HostState>, handle: u32, what: &str) -> Result<Rooted<AnyRef>> {
-    let value = store
-        .data()
-        .values
-        .get(&handle)
-        .cloned()
-        .ok_or_else(|| wasmtime::format_err!("the {what} (#{handle}) is not retained"))?;
-    Ok(value.to_rooted(&mut *store))
 }
 
 /// wasm の関数を呼び、戻り値を返す。

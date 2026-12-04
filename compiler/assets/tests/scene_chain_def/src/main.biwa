@@ -1,14 +1,16 @@
 // 連結で定義した scene (`scene a = b --> c;`) を値として使う (`docs/scene-chain.md`)。
 
 import std::game::Game;
+import std::game::config::Config;
 import std::game::window::Window;
+import std::game::window::GameWindow;
 
 struct MyGameState {}
 
 type MyGame = Game[MyGameState];
 
 fn main() {
-  Window::new(story).show();
+  Window::new().show();
 }
 
 scene opening(g: MyGame) -> MyGame {{
@@ -36,3 +38,8 @@ scene ending(g: MyGame) -> MyGame {{
 
 scene middle = middle_a --> middle_b;
 scene story = opening --> middle --> ending;
+
+// ゲームの画面の `on_load` にあたる。scene は `Game::exec` に渡す。
+fn start_game(window: GameWindow) {
+  Game::new(window, "fixture", MyGameState {}, Config::default()).exec(story);
+}

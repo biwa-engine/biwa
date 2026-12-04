@@ -6,7 +6,7 @@ wasm ランタイム (wasmtime) を同梱するので、WasmGC が動くかど�
 配布の仕組み (ゲームを焼き込まないプレイヤーを CI でビルドしておく) は `docs/biwa-prebuilt-player.md`。
 
 状況: メモ §11 の **段 1 (wasmtime で動かす)〜段 5 (UI) が済み**。今の TypeScript 版のエンジンと同じ機能が揃った
-(タイトルなどの Page・Link での遷移・SceneStartButton で scene を始める・Canvas・Message Window)。
+(タイトルなどの Page・Canvas・Message Window。ABI 7 からは Page の切り替えやボタンは std が受け持つ。`docs/ui-event-loop.md`)。
 段 6 (3 OS の実機) の準備として、`biwa build --platform windows|macos|linux` (既定) がこのプレイヤーで配布物を作り、
 Actions (`.github/workflows/player-native.yml`) で 3 OS のプレイヤーをビルドできるようにした。
 
@@ -85,11 +85,11 @@ player (bin) ── つなぐだけ。外部 crate に依存しない
 ```sh
 cargo build --release -p biwa-runtime
 
-# ウィンドウを出す。Link・SceneStartButton はクリックで押し、それ以外のクリック (か Enter / Space) で進む
+# ウィンドウを出す。クリック・キーはそのままゲーム (std) に渡す。× も `Close` として渡し、`main` が返ると閉じる
 ./target/release/biwa-runtime --wasm <game.wasm> [--assets <DIR>]
 
-# ウィンドウを出さずに最後まで進める (最初の SceneStartButton を自動で押し、クリック待ちは自動で進め、
-# Message Window の文字をログに出す)
+# ウィンドウを出さずに進める (入力待ちは `--inputs` の操作か Enter で進め、Message Window の文字をログに出す)。
+# タイトル画面のあるゲームは `--inputs click:#<要素の id>,...` でボタンを押す (`docs/events.md`)
 ./target/release/biwa-runtime --headless --wasm <game.wasm>
 #   --trace         syscall を 1 つずつ出す
 #   --collector X   wasmtime の GC の方式 (auto / drc / null)
@@ -123,7 +123,7 @@ Windows のリリースビルドはコンソールを開かないので、起動
 test1 の scene が wasmtime 50 で最後まで動く (ウィンドウ無し)。
 WasmGC の struct・externref の文字列・funcref のハンドラ・止まる syscall のどれも動く。
 
-- 段 3 までは UI を描かないので、最初の SceneStartButton を自動で押して scene を始める。
+- 段 3 までは UI を描かないので、最初の SceneStartButton を自動で押して scene を始めた (ABI 7 で SceneStartButton は無くなった)。
 - メモ §1 の「`StructRef::new` で初期 `Game` を作る」は、今の ABI (`on_click` が `Game[S]` を作る) では要らない。
 
 ### 段 2: wasmtime の GC の性能 — 済
@@ -214,9 +214,8 @@ WebKit 版のスクリーンショットと並べて、タイトル画面の位�
 - 描画は、レイアウトの木の順に、背景 (色 / 画像は `cover`)・Image Element・Canvas (の中に canvas オブジェクト)・
   MessageArea (の中に Message Window)・文字を積む。重なりの順は木の順 (= `Layers` の push 順)。
 - レイアウトは UI が変わったときか画面の大きさが変わったときだけ計算し直す (UI の木の世代番号で見分ける)。
-- クリックは、最後に描いたフレームの押せる Element (Link・SceneStartButton) に当たり判定する。
-  当たれば押し (Link は Page を替え、SceneStartButton は vm に scene を始めさせる)、当たらなければ「進む」。
-  Link・ボタンのクリックは「進む」には使わない (TypeScript 版でクリックを host に伝えないのと同じ)。
+- クリックは、最後に描いたフレームの見えている Element に当たり判定し、一番深い (一番手前の) ものと、その中の座標をイベントにする。
+  何をするかは std が決める (ABI 7。それまではエンジンが Link・SceneStartButton を押していた)。
 - UI の文字の行の高さは CSS の既定と同じく、フォント自身の値 (`line-height: normal`) で決める。
   Message Window は TypeScript 版と同じく文字の大きさの 1.8 倍。
 - 疑似ボールドを少し太くした (文字の大きさの 1/16、0.6〜2.5 px)。Chromium の太字に近づけるため。
