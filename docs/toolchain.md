@@ -140,7 +140,7 @@ curl / irm で取ったファイルには macOS の quarantine が付かない�
 | 5  | ファイルの syscall 4 個 (`sys_fs_read`・`sys_fs_write`・`sys_fs_remove`・`sys_fs_list`。どれも止まる。パスと中身は線形メモリ上の `(ptr, len)`) を足した (`filesystem.md`)。std の import にあるので、ゲームが使わなくてもランタイムは実装していなければならない |
 | 6  | scene の連結とセーブ・ロード (`scene-chain.md`・`save-data.md`)。`main_scene` のハンドラは std の scene のドライバになり、`(Game[S], Scene[S])` で呼ぶ。値の種類 `WindowRootScene` (1) を足した。`sys_canvas_clear` と `sys_timeline_set_skip` (早送り) を足した。入力は意味を付けずに返す `sys_timeline_wait_event` (5 つの値) と、`sys_timeline_complete_synced`・`sys_timeline_has_synced`・`sys_content_reveal_all`・`sys_content_is_revealing` に改め、`sys_timeline_wait_click`・`sys_timeline_sleep`・`sys_timeline_await_synced` を消した (`events.md`)。wasm の例外処理と multi-value を使う |
 | 7  | UI の意味をランタイムから std に移した (`ui-event-loop.md`)。Element の Link (3)・ScenePage (11)・SceneStartButton (12) と、property の 15〜17 (Window の ScenePage・ScenePage の出力先)・100 (Page の id)・101 (Link の行き先) を消し、`visibility` (18) を足した。`sys_ui_set_handler`・`sys_ui_set_value` と、ランタイムが `main` の後に scene を始める経路を消した (ゲームは `main` の中で動き、`main` が返ると終わる)。イベントは Window を出した後ずっと溜め、クリックの座標は当たった要素の中の座標にした。イベント `Close` (7)・`PointerMove` (8) を足した (`events.md`)。wasm の例外の tag `$biwa.game_exit` (std の中だけ) を足した |
-| 8  | UI の property を足した: `text_align` (19)・`align` (20)・`justify` (21)・`border_width` (22)・`border_color` (23)・`corner_radius` (24)・`line_height` (25) (`ui-event-loop.md`) |
+| 8  | UI の property を足した: `text_align` (19)・`align` (20)・`justify` (21)・`border_width` (22)・`border_color` (23)・`corner_radius` (24)・`line_height` (25)・`direction` (26)。Horizontal (4)・Vertical (5) を消して Box (子をいくつでも持つ flex の箱) にまとめた。`visibility` に collapsed (2) を足し、ネイティブの hidden も場所を占めるようにした。行の高さの既定を 1.2 に、はみ出した文字を切るようにした (`ui-event-loop.md`) |
 
 ## まだやらないこと
 

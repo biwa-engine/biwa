@@ -41,8 +41,14 @@ fn start_game(window: WindowHandle, save: Option[SaveData]) {
 - `UiEvent[U]`: `ev.element().id() -> Option[String]` (要素に付けた id)、`ev.element().value() -> U` (要素の値。値の無い要素は `NoValue`)。
   クロージャが無いので、1 つの関数を複数の要素で使うときは id で見分ける。
 - `Link::new(page)`: 押すとその Page を見せる std の部品 (ランタイムから見れば Box)。
-- `window.set_text(id, text)` / `window.set_visible(id, Bool)`: id で要素を引いて書き換える (スロットの見出しなど)。
-  id は Window の中で一意にすること。
+- `window.get_element_by_id(id) -> Option[UiHandle]`: id で画面上の要素を引く (同じ id が 2 つあれば後から作った方。
+  id は Window の中で一意にすること)。`UiHandle` は `set_text(text)` (文字を持てない要素では何もしない)・
+  `set_visible(Bool)`・`set_visibility(Visibility)` を持つ。
+  ```biwa
+  window.get_element_by_id("check label").inspect(fn (e: UiHandle) { e.set_text("ON"); });
+  ```
+  クロージャが無いので、変数の文字を入れるときは `match` で取り出す (`Some(e) => { e.set_text(text); }`)。
+  無名関数の引数の型は今は書く必要がある。
 - `window.sound()`: 音量の設定 (設定画面から `set_volumes`)。
 
 ## 遷移
@@ -62,7 +68,7 @@ fn start_game(window: WindowHandle, save: Option[SaveData]) {
 
 ## 入力 UI
 
-std が Box・Horizontal・Vertical とイベントで組む。値が変わると `on_change(window, UiEvent[V])` を呼ぶ。
+std が Box とイベントで組む。値が変わると `on_change(window, UiEvent[V])` を呼ぶ。
 
 | 部品 | `V` | |
 |---|---|---|
@@ -72,7 +78,8 @@ std が Box・Horizontal・Vertical とイベントで組む。値が変わる�
 | `NumberInput::new(value, min, max)` | `Int` | `-` / `+` で `step` (既定 1) ずつ。`minus_look` / `plus_look` でボタンの見た目 |
 
 チェックボックスとラジオボタンは、オンとオフの見た目 (`on_look` / `off_look`。Box・Image など任意の `UiElement`) を渡せる。
-入れ物の Box の子を差し替えて切り替えるので、見た目に Canvas・MessageArea は置けない。省くと vw / vh で大きさを決めた四角になる。
+入れ物の Box に両方を入れておき、見せない方を畳む (`Visibility::Collapsed`)。ラジオボタンは項目ごとに見た目を作るので、
+見た目に Canvas・MessageArea は置けない。省くと vw / vh で大きさを決めた四角になる。
 
 スライダーは、押した目盛りとその中の座標 (押している間はその目盛りをつかみ、外の座標も来る) から全体の中の位置を求める。
 テキスト入力は別の段 (IME のイベントが要る)。
@@ -84,17 +91,25 @@ CSS と同じ名前と意味で、Web とネイティブで揃えてある。
 | ビルダー | 付けられる要素 | |
 |---|---|---|
 | `text_align(TextAlign::Left / Center / Right)` | Box・Link・Horizontal・Vertical・HorizontalGrid | 子に受け継ぐ |
-| `line_height(倍率)` | 同上 | 文字の大きさに対する倍率。子に受け継ぐ。既定はフォント自身の値 (CSS の normal) |
-| `align(Align::Start / Center / End / Stretch)` | Horizontal・Vertical | 子の交差軸の揃え。既定は Stretch |
-| `justify(Justify::Start / Center / End / SpaceBetween / SpaceAround / SpaceEvenly)` | Horizontal・Vertical | 子の主軸の並べ方。既定は Start |
+| `line_height(倍率)` | 同上 | 文字の大きさに対する倍率。子に受け継ぐ。既定は 1.2 (MessageArea も同じ。どのフォントでも同じ高さにするため、CSS の normal ではない) |
+| `align(Align::Start / Center / End / Stretch)` | Box・Link・Horizontal・Vertical | 中身の交差軸の揃え。既定は Stretch |
+| `justify(Justify::Start / Center / End / SpaceBetween / SpaceAround / SpaceEvenly)` | Box・Link・Horizontal・Vertical | 中身の主軸の並べ方。既定は Start (Box は縦に並べるので、`Center` で縦の中央) |
 | `border_width(大きさ)` / `border_color(色)` | Box・Link・Horizontal・Vertical・HorizontalGrid・Image | 実線。太さは箱の外側に足す。色の既定は文字の色。percent は使えない (0) |
 | `corner_radius(大きさ)` | 同上 | percent は使えない (0)。ネイティブでは背景画像を角丸で切らない (今は矩形で切る) |
 
-- percent の大きさは CSS と同じく、width と margin / padding (上下も) は親の**幅**、height は親の高さに対する割合である。
+- **percent の大きさは CSS と同じ**である。width と、margin / padding の**左右も上下も**親の**幅**に対する割合、
+  height は親の高さに対する割合。文字の大きさの percent は親の文字の大きさに対する割合。
+  (余白を自分の大きさの割合にしたいときは vw / vh で書く。部品の中で percent の余白を使うと、親の幅で大きさが変わる)
+- **はみ出した文字は切る** (CSS の `overflow: hidden` を文字にだけ付けたもの)。子要素ははみ出しても切らない。
+- **Box は flex の箱**である (CSS の `display: flex` の div)。中身 (文字と子) を縦に並べ、Horizontal は横に並べる同じ箱である。
+  block ではないので、子の margin の相殺は起こらない (子の margin はいつも親の中に取られる)。
+- `Visibility`: `Visible` / `Hidden` (描かず押せないが場所は占める) / `Collapsed` (場所も取らない)。
 - 当たり判定は、いちばん手前に描かれた要素 (描く順で最後。親の後に子、先に積んだ子の後に後から積んだ子)。
 
 ## ランタイム
 
-- 要素の種類: Window・Page・Box・Horizontal・Vertical・HorizontalGrid・Image・Canvas・MessageArea・Layers。
-- property `visibility` (18): `u1` が 0 なら visible、1 なら hidden。hidden の部分木は描かず、当たらない (場所は占める)。
+- 要素の種類: Window・Page・Box・HorizontalGrid・Image・Canvas・MessageArea・Layers。
+  Box は flex の箱で、子をいくつでも持ち、`direction` (26: 0 = column (既定)、1 = row) で並べる向きを決める
+  (ABI 8 で Horizontal (4)・Vertical (5) を Box にまとめた。std の Horizontal / Vertical は向きを決めた Box を作る)。
+- property `visibility` (18): `u1` が 0 なら visible、1 なら hidden (描かず当たらないが場所は占める)、2 なら collapsed (場所も取らない)。
 - イベントは `events.md`。
