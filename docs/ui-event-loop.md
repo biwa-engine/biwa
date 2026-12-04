@@ -68,14 +68,30 @@ std が Box・Horizontal・Vertical とイベントで組む。値が変わる�
 |---|---|---|
 | `Checkbox::new(checked)` | `Bool` | 押すと切り替わる |
 | `RadioGroup::new(options, selected)` | `Uint` | 項目を縦に並べる。選んだ番号 (0 から) |
-| `Slider::new(min, max, value)` | `Float` | `steps` (既定 20) 個の目盛り。押したところ・押したまま動かしたところの値 |
-| `NumberInput::new(value, min, max)` | `Int` | `-` / `+` で `step` (既定 1) ずつ |
+| `Slider::new(min, max, value)` | `Float` | `steps` (既定 20) 個の目盛り。押したところ・押したまま動かしたところの値。`knob(見た目, 幅)` でつまみ |
+| `NumberInput::new(value, min, max)` | `Int` | `-` / `+` で `step` (既定 1) ずつ。`minus_look` / `plus_look` でボタンの見た目 |
 
 チェックボックスとラジオボタンは、オンとオフの見た目 (`on_look` / `off_look`。Box・Image など任意の `UiElement`) を渡せる。
 入れ物の Box の子を差し替えて切り替えるので、見た目に Canvas・MessageArea は置けない。省くと vw / vh で大きさを決めた四角になる。
 
 スライダーは、押した目盛りとその中の座標 (押している間はその目盛りをつかみ、外の座標も来る) から全体の中の位置を求める。
 テキスト入力は別の段 (IME のイベントが要る)。
+
+## 見た目の property (ABI 8)
+
+CSS と同じ名前と意味で、Web とネイティブで揃えてある。
+
+| ビルダー | 付けられる要素 | |
+|---|---|---|
+| `text_align(TextAlign::Left / Center / Right)` | Box・Link・Horizontal・Vertical・HorizontalGrid | 子に受け継ぐ |
+| `line_height(倍率)` | 同上 | 文字の大きさに対する倍率。子に受け継ぐ。既定はフォント自身の値 (CSS の normal) |
+| `align(Align::Start / Center / End / Stretch)` | Horizontal・Vertical | 子の交差軸の揃え。既定は Stretch |
+| `justify(Justify::Start / Center / End / SpaceBetween / SpaceAround / SpaceEvenly)` | Horizontal・Vertical | 子の主軸の並べ方。既定は Start |
+| `border_width(大きさ)` / `border_color(色)` | Box・Link・Horizontal・Vertical・HorizontalGrid・Image | 実線。太さは箱の外側に足す。色の既定は文字の色。percent は使えない (0) |
+| `corner_radius(大きさ)` | 同上 | percent は使えない (0)。ネイティブでは背景画像を角丸で切らない (今は矩形で切る) |
+
+- percent の大きさは CSS と同じく、width と margin / padding (上下も) は親の**幅**、height は親の高さに対する割合である。
+- 当たり判定は、いちばん手前に描かれた要素 (描く順で最後。親の後に子、先に積んだ子の後に後から積んだ子)。
 
 ## ランタイム
 
