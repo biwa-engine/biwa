@@ -37,6 +37,8 @@ import std::game::ui::Checkbox;
 import std::game::ui::RadioGroup;
 import std::game::ui::Slider;
 import std::game::ui::NumberInput;
+import std::game::ui::TextAlign;
+import std::game::ui::Align;
 import std::game::ui::vw;
 import std::game::ui::vh;
 import std::game::canvas::Cw;
@@ -90,10 +92,12 @@ fn button(text: String, color: Color, on_click: fn(WindowHandle, UiEvent[NoValue
         margin_top(vh(1.0)).
         margin_bottom(vh(1.0)).
         background_color(color).
+        corner_radius(vh(1.0)).
         text(text).
         text_size(vh(3.0)).
         text_weight(700).
         text_color(Color::white()).
+        text_align(TextAlign::Center).
         on_click(on_click)
 }
 
@@ -239,6 +243,9 @@ fn main() {
   
     // config ページ
     let link_to_main = Link::new("main").
+        id("back to main").
+        corner_radius(vh(1.0)).
+        text_align(TextAlign::Center).
         width(vw(12.0)).
         height(vh(4.0)).
         margin_top(vh(1.0)).
@@ -257,6 +264,15 @@ fn main() {
             sound.set_volumes(sound.volumes().with_bgm(Volume::db(ev.element().value())));
         }).
         height(vh(1.0)).
+        corner_radius(vh(0.5)).
+        knob(Box::new().
+            width(vh(2.4)).
+            height(vh(2.4)).
+            background_color(Color::white()).
+            corner_radius(vh(1.2)).
+            border_width(vh(0.3)).
+            border_color(Color::new(40, 90, 210, 255)).
+            into(), vh(3.0)).
         into();
     let check = Checkbox::new(FALSE).
         id("check").
@@ -296,7 +312,7 @@ fn main() {
         push(label("BGM の音量")).
         push(bgm_volume).
         push(label("ON/OFF ボタン(副作用なし)")).
-        push(Horizontal::new(Vec::of(check)).push(label_with_id("OFF", "check label")).margin_top(vh(2.0)).into()).
+        push(Horizontal::new(Vec::of(check)).push(label_with_id("OFF", "check label")).align(Align::Center).margin_top(vh(2.0)).into()).
         push(label("文字送りの速度")).
         push(Horizontal::new(
             Vec::of(speed)).
