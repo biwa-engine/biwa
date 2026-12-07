@@ -95,12 +95,14 @@ CSS と同じ名前と意味で、Web とネイティブで揃えてある。
 | `align(Align::Start / Center / End / Stretch)` | Box・Link・Horizontal・Vertical | 中身の交差軸の揃え。既定は Stretch |
 | `justify(Justify::Start / Center / End / SpaceBetween / SpaceAround / SpaceEvenly)` | Box・Link・Horizontal・Vertical | 中身の主軸の並べ方。既定は Start (Box は縦に並べるので、`Center` で縦の中央) |
 | `border_width(大きさ)` / `border_color(色)` | Box・Link・Horizontal・Vertical・HorizontalGrid・Image | 実線。太さは箱の外側に足す。色の既定は文字の色。percent は使えない (0) |
-| `corner_radius(大きさ)` | 同上 | percent は使えない (0)。ネイティブでは背景画像を角丸で切らない (今は矩形で切る) |
+| `corner_radius(大きさ)` | 同上 | すべての角。percent は使えない (0)。ネイティブでは背景画像を角丸で切らない (今は矩形で切る) |
+| `corner_radius_top_left` / `_top_right` / `_bottom_right` / `_bottom_left` | 同上 | 角ごと (`corner_radius` より勝つ) |
+| `text_overflow(TextOverflow::Hidden / Visible)` | Box・Link・Horizontal・Vertical・HorizontalGrid | はみ出した文字を切るか (既定は Hidden)。その要素の文字だけで、子要素は切らない (CSS の `text-overflow` と同じ役割分担。子要素も含める `overflow` は後で)。子に受け継ぐ |
 
 - **percent の大きさは CSS と同じ**である。width と、margin / padding の**左右も上下も**親の**幅**に対する割合、
   height は親の高さに対する割合。文字の大きさの percent は親の文字の大きさに対する割合。
   (余白を自分の大きさの割合にしたいときは vw / vh で書く。部品の中で percent の余白を使うと、親の幅で大きさが変わる)
-- **はみ出した文字は切る** (CSS の `overflow: hidden` を文字にだけ付けたもの)。子要素ははみ出しても切らない。
+- **はみ出した文字は既定で切る** (`text_overflow`)。子要素ははみ出しても切らない。
 - **Box は flex の箱**である (CSS の `display: flex` の div)。中身 (文字と子) を縦に並べ、Horizontal は横に並べる同じ箱である。
   block ではないので、子の margin の相殺は起こらない (子の margin はいつも親の中に取られる)。
 - `Visibility`: `Visible` / `Hidden` (描かず押せないが場所は占める) / `Collapsed` (場所も取らない)。
