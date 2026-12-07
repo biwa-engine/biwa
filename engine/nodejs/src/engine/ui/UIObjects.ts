@@ -503,8 +503,8 @@ export class UIObjects {
     }
     if (node.textEl === null) {
       node.textEl = document.createElement("span");
-      // はみ出した文字は切る (切るのは文字だけで、子は切らない)。flex の中で小さくなれる。
-      node.textEl.style.overflow = "hidden";
+      // はみ出した文字は既定で切る (`text_overflow`。切るのは文字だけで、子は切らない)。flex の中で小さくなれる。
+      node.textEl.style.overflow = "var(--biwa-text-overflow, hidden)";
       node.textEl.style.minHeight = "0";
       node.textEl.style.minWidth = "0";
       node.dom.prepend(node.textEl);
@@ -710,8 +710,25 @@ function applyNumericProperty(
     case PropertyKind.BorderColor:
       node.dom.style.borderColor = `rgba(${valU1}, ${valU2}, ${valU3}, ${valU4 / 255})`;
       return;
-    case PropertyKind.CornerRadius:
-      node.dom.style.borderRadius = nonPercentSizeToCss(valU1, valF);
+    case PropertyKind.CornerRadius: {
+      const radius = nonPercentSizeToCss(valU1, valF);
+      const corners = valU2 === 0 ? 0b1111 : valU2;
+      if (corners & 1) node.dom.style.borderTopLeftRadius = radius;
+      if (corners & 2) node.dom.style.borderTopRightRadius = radius;
+      if (corners & 4) node.dom.style.borderBottomRightRadius = radius;
+      if (corners & 8) node.dom.style.borderBottomLeftRadius = radius;
+      return;
+    }
+    case PropertyKind.Direction:
+      if (node.kind !== ElementKind.Box) {
+        console.error(`[biwa] "direction" property is only meaningful on Box (ui element ${node.id})`);
+        return;
+      }
+      node.dom.style.flexDirection = valU1 === 1 ? "row" : "column";
+      return;
+    case PropertyKind.TextOverflow:
+      // 子に受け継がせるため、CSS のカスタムプロパティに置く (文字の要素がそれを読む。`setText`)。
+      node.dom.style.setProperty("--biwa-text-overflow", valU1 === 1 ? "visible" : "hidden");
       return;
     case PropertyKind.LineHeight:
       node.dom.style.lineHeight = valF > 0 ? String(valF) : "normal";

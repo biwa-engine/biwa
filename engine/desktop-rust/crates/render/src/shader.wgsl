@@ -25,7 +25,8 @@ struct Instance {
     // 回転 (ラジアン、画面の上で時計回りが正)。
     @location(5) angle: f32,
     // 角丸の半径と枠の太さ (物理ピクセル)。塗りの矩形だけが使う。枠が 0 なら塗りつぶし。
-    @location(6) radius: f32,
+    // 左上・右上・右下・左下の半径。
+    @location(6) radius: vec4<f32>,
     @location(7) border: f32,
 };
 
@@ -37,7 +38,7 @@ struct VertexOut {
     // 矩形の中心からの位置 (物理ピクセル、回す前)。
     @location(3) local: vec2<f32>,
     @location(4) @interpolate(flat) half: vec2<f32>,
-    @location(5) @interpolate(flat) radius: f32,
+    @location(5) @interpolate(flat) radius: vec4<f32>,
     @location(6) @interpolate(flat) border: f32,
 };
 
@@ -87,12 +88,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if in.mode == 1u {
         coverage = texel.r;
     }
-    if in.mode == 0u && (in.radius > 0.0 || in.border > 0.0) {
+    if in.mode == 0u && (any(in.radius > vec4(0.0)) || in.border > 0.0) {
         // 角丸の矩形の符号付き距離 (内側が負)。境目の 1 ピクセルでなめらかにする。
-        let outer = rounded_box(in.local, in.half, in.radius);
+        // 点のある象限の角の半径を使う (y は下が正: 上半分が y < 0)。
+        var r = in.radius.x;
+        if in.local.x >= 0.0 && in.local.y < 0.0 { r = in.radius.y; }
+        if in.local.x >= 0.0 && in.local.y >= 0.0 { r = in.radius.z; }
+        if in.local.x < 0.0 && in.local.y >= 0.0 { r = in.radius.w; }
+        let outer = rounded_box(in.local, in.half, r);
         coverage = clamp(0.5 - outer, 0.0, 1.0);
         if in.border > 0.0 {
-            let inner = rounded_box(in.local, in.half - vec2(in.border), max(in.radius - in.border, 0.0));
+            let inner = rounded_box(in.local, in.half - vec2(in.border), max(r - in.border, 0.0));
             coverage = coverage * clamp(0.5 + inner, 0.0, 1.0);
         }
     }

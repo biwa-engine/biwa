@@ -75,7 +75,7 @@ struct Instance {
     /// 回転 (ラジアン、画面の上で時計回りが正)。
     angle: f32,
     /// 角丸の半径と枠の太さ (物理ピクセル。塗りの矩形だけが使う。枠が 0 なら塗りつぶし)。
-    radius: f32,
+    radius: [f32; 4],
     border: f32,
 }
 
@@ -203,7 +203,7 @@ impl Renderer {
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![
                         0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Uint32, 5 => Float32,
-                        6 => Float32, 7 => Float32
+                        6 => Float32x4, 7 => Float32
                     ],
                 })],
             },
@@ -352,7 +352,7 @@ impl Renderer {
                 color: linear(list.clear),
                 mode: MODE_FILL,
                 angle: 0.0,
-                radius: 0.0,
+                radius: [0.0; 4],
                         border: 0.0,
             });
         }
@@ -459,7 +459,7 @@ impl Renderer {
                         color: linear(color),
                         mode: MODE_FILL,
                         angle: 0.0,
-                        radius: 0.0,
+                        radius: [0.0; 4],
                         border: 0.0,
                     },
                 ),
@@ -496,7 +496,7 @@ impl Renderer {
                             color: linear(color),
                             mode: MODE_GLYPH,
                             angle: 0.0,
-                            radius: 0.0,
+                            radius: [0.0; 4],
                         border: 0.0,
                         },
                     );
@@ -517,7 +517,7 @@ impl Renderer {
                             color: [1.0, 1.0, 1.0, alpha],
                             mode: MODE_IMAGE,
                             angle: rotation,
-                            radius: 0.0,
+                            radius: [0.0; 4],
                         border: 0.0,
                         },
                     );

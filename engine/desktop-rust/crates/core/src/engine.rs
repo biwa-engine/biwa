@@ -614,10 +614,11 @@ impl Engine {
             LayoutSlot::Element(id) => {
                 let Some(view) = self.ui.node_view(id) else { return };
                 let frame = scaled(b.frame, s);
-                let radius = view.corner_radius.map_or(0.0, |r| r.resolve(viewport, 0.0) * s);
+                let radius = view.corner_radius.map(|r| r.map_or(0.0, |r| r.resolve(viewport, 0.0) * s));
+                let rounded = radius.iter().any(|r| *r > 0.0);
                 let border = view.border.map_or(0.0, |w| w.resolve(viewport, 0.0) * s);
                 match view.background {
-                    Some(Background::Color(color)) if radius > 0.0 => {
+                    Some(Background::Color(color)) if rounded => {
                         out.push(DrawItem::RoundedRect { rect: frame, color, radius, border: 0.0 })
                     }
                     Some(Background::Color(color)) => out.push(DrawItem::Rect { rect: frame, color }),

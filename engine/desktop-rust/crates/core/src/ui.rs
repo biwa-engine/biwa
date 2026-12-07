@@ -118,12 +118,14 @@ mod property {
     pub const BORDER_WIDTH: i32 = 22;
     /// 枠線の色 (`u1`..`u4` = r, g, b, a)。無ければ文字の色。
     pub const BORDER_COLOR: i32 = 23;
-    /// 角丸の半径 (大きさ。percent は 0)。
+    /// 角丸の半径 (大きさ。percent は 0)。`u2` はどの角か (1 = 左上、2 = 右上、4 = 右下、8 = 左下 の和。0 ならすべて)。
     pub const CORNER_RADIUS: i32 = 24;
     /// 行の高さ (`f`: 文字の大きさに対する倍率。0 以下なら normal に戻す)。子に受け継ぐ。
     pub const LINE_HEIGHT: i32 = 25;
     /// Box の並べる向き (`u1`: 0 = column (縦。既定)、1 = row (横))。
     pub const DIRECTION: i32 = 26;
+    /// はみ出した文字をどうするか (`u1`: 0 = hidden (切る。既定)、1 = visible)。子に受け継ぐ。
+    pub const TEXT_OVERFLOW: i32 = 27;
 
     // 100 (Page の id)・101 (Link の行き先) は ABI 7 で無くなった。
     pub const TEXT: i32 = 102;
@@ -182,6 +184,8 @@ struct TextProps {
     family: Option<String>,
     align: Option<TextAlign>,
     line_height: Option<LineHeight>,
+    /// はみ出した文字を切るか (`text_overflow`)。
+    clip: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -199,7 +203,8 @@ struct Node {
     /// 見えるか (`visibility` property)。
     visibility: Visibility,
     border_color: Option<Color>,
-    corner_radius: Option<UiSize>,
+    /// 角丸の半径 (左上・右上・右下・左下)。
+    corner_radius: [Option<UiSize>; 4],
 }
 
 /// 見えるか (`visibility` property)。
@@ -220,11 +225,12 @@ pub const DEFAULT_LINE_HEIGHT: LineHeight = LineHeight::Relative(1.2);
 struct Paragraph {
     align: TextAlign,
     line_height: LineHeight,
+    clip: bool,
 }
 
 impl Default for Paragraph {
     fn default() -> Self {
-        Self { align: TextAlign::Left, line_height: DEFAULT_LINE_HEIGHT }
+        Self { align: TextAlign::Left, line_height: DEFAULT_LINE_HEIGHT, clip: true }
     }
 }
 
@@ -256,7 +262,8 @@ pub struct NodeView {
     /// 枠線の太さ・色 (色の既定は文字の色)・角丸の半径。
     pub border: Option<UiSize>,
     pub border_color: Color,
-    pub corner_radius: Option<UiSize>,
+    /// 角丸の半径 (左上・右上・右下・左下)。
+    pub corner_radius: [Option<UiSize>; 4],
 }
 
 /// レイアウト用の木の、ノード 1 つが何を表すか。
@@ -322,7 +329,7 @@ impl UiTree {
                 name: None,
                 visibility: Visibility::Visible,
                 border_color: None,
-                corner_radius: None,
+                corner_radius: [None; 4],
             },
         );
         if kind == ElementKind::Window {
@@ -392,7 +399,16 @@ impl UiTree {
             }
             property::BORDER_WIDTH => node.style.border = Some(non_percent(size()?)),
             property::BORDER_COLOR => node.border_color = Some(Color::from_channels(u[0], u[1], u[2], u[3])),
-            property::CORNER_RADIUS => node.corner_radius = Some(non_percent(size()?)),
+            property::CORNER_RADIUS => {
+                let r = non_percent(size()?);
+                let corners = if u[1] == 0 { 0b1111 } else { u[1] };
+                for (i, slot) in node.corner_radius.iter_mut().enumerate() {
+                    if corners & (1 << i) != 0 {
+                        *slot = Some(r);
+                    }
+                }
+            }
+            property::TEXT_OVERFLOW => node.text_props.clip = Some(u[0] != 1),
             property::LINE_HEIGHT => {
                 node.text_props.line_height = Some(if f > 0.0 { LineHeight::Relative(f) } else { LineHeight::Normal })
             }
@@ -517,9 +533,9 @@ impl UiTree {
         // 文字は、子より前に置いた文字だけの葉にする (Box では子と分けて持つ)。
         if let Some(text) = &node.text {
             let leaf = tree.nodes.len();
-            // はみ出した文字は切る (`overflow: hidden`。切るのは文字だけで、子は切らない)。
+            // はみ出した文字は既定で切る (`text_overflow: hidden`。切るのは文字だけで、子は切らない)。
             tree.nodes.push(LayoutNode {
-                style: BoxStyle { clip: true, ..BoxStyle::new(Flow::Block) },
+                style: BoxStyle { clip: paragraph.clip, ..BoxStyle::new(Flow::Block) },
                 text: Some(LayoutText {
                     spans: vec![TextSpan { text: text.clone(), style: text_style.clone() }],
                     line_height: paragraph.line_height,
@@ -570,6 +586,7 @@ impl UiTree {
         Paragraph {
             align: node.text_props.align.unwrap_or(inherited.align),
             line_height: node.text_props.line_height.unwrap_or(inherited.line_height),
+            clip: node.text_props.clip.unwrap_or(inherited.clip),
         }
     }
 
@@ -742,6 +759,9 @@ mod tests {
         set_str(&mut t, 8, property::TEXT, "start");
         t.set_property(8, property::BORDER_WIDTH, [0, 0, 0, 0], [0, 0], 1.0).unwrap();
         t.set_property(8, property::CORNER_RADIUS, [2, 0, 0, 0], [0, 0], 50.0).unwrap();
+        // 右上と左下だけ vh(3)。
+        t.set_property(8, property::CORNER_RADIUS, [1, 2 | 8, 0, 0], [0, 0], 3.0).unwrap();
+        t.set_property(7, property::TEXT_OVERFLOW, [1, 0, 0, 0], [0, 0], 0.0).unwrap();
         t.set_property(7, property::TEXT_COLOR, [255, 0, 0, 255], [0, 0], 0.0).unwrap();
         let (tree, slots) = t.layout_tree(Viewport::new(1000.0, 400.0, 1.0));
         let leaf = slots.iter().position(|s| *s == LayoutSlot::Text(8)).unwrap();
@@ -751,7 +771,11 @@ mod tests {
         assert_eq!(view.border, Some(UiSize::Vw(1.0)));
         // 枠線の色の既定は文字の色。角丸の percent は 0。
         assert_eq!(view.border_color, Color::rgba(255, 0, 0, 255));
-        assert_eq!(view.corner_radius, Some(UiSize::Vw(0.0)));
+        let zero = Some(UiSize::Vw(0.0));
+        let three = Some(UiSize::Vh(3.0));
+        assert_eq!(view.corner_radius, [zero, three, zero, three]);
+        // text_overflow は受け継ぐ。
+        assert!(!tree.nodes[leaf].style.clip);
         assert!(t.set_property(5, property::ALIGN, [9, 0, 0, 0], [0, 0], 0.0).is_err());
         t.set_property(5, property::JUSTIFY, [3, 0, 0, 0], [0, 0], 0.0).unwrap();
     }

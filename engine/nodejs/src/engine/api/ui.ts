@@ -98,12 +98,16 @@ export const PropertyKind = {
   BorderWidth: 22,
   /** 枠線の色 (val_u1..4)。無ければ文字の色 (currentColor)。 */
   BorderColor: 23,
-  /** 角丸の半径 (大きさ。percent は 0)。 */
+  /**
+   * 角丸の半径 (大きさ。percent は 0)。val_u2 はどの角か (1 = 左上、2 = 右上、4 = 右下、8 = 左下 の和。0 ならすべて)。
+   */
   CornerRadius: 24,
   /** 行の高さ。val_f が文字の大きさに対する倍率 (0 以下なら normal)。子は受け継ぐ。 */
   LineHeight: 25,
   /** Box の並べる向き。val_u1 が 0 = column (縦。既定)、1 = row (横)。 */
   Direction: 26,
+  /** はみ出した文字をどうするか。val_u1 が 0 = hidden (切る。既定)、1 = visible。子は受け継ぐ。 */
+  TextOverflow: 27,
 
   // --- sys_ui_set_property_with_string (文字列: val_s) ---
   // 100 (Page の id)・101 (Link の行き先) は ABI 7 で無くなった。
@@ -151,6 +155,7 @@ const NUMERIC_PROPERTY_KINDS = new Set<number>([
   PropertyKind.CornerRadius,
   PropertyKind.LineHeight,
   PropertyKind.Direction,
+  PropertyKind.TextOverflow,
 ]);
 
 const STRING_PROPERTY_KINDS = new Set<number>([
