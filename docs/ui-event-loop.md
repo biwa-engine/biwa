@@ -95,7 +95,7 @@ CSS と同じ名前と意味で、Web とネイティブで揃えてある。
 | `align(Align::Start / Center / End / Stretch)` | Box・Link・Horizontal・Vertical | 中身の交差軸の揃え。既定は Stretch |
 | `justify(Justify::Start / Center / End / SpaceBetween / SpaceAround / SpaceEvenly)` | Box・Link・Horizontal・Vertical | 中身の主軸の並べ方。既定は Start (Box は縦に並べるので、`Center` で縦の中央) |
 | `border_width(大きさ)` / `border_color(色)` | Box・Link・Horizontal・Vertical・HorizontalGrid・Image | 実線。太さは箱の外側に足す。色の既定は文字の色。percent は使えない (0) |
-| `corner_radius(大きさ)` | 同上 | すべての角。percent は使えない (0)。ネイティブでは背景画像を角丸で切らない (今は矩形で切る) |
+| `corner_radius(大きさ)` | 同上 | すべての角。percent は使えない (0)。背景画像も角丸で切る |
 | `corner_radius_top_left` / `_top_right` / `_bottom_right` / `_bottom_left` | 同上 | 角ごと (`corner_radius` より勝つ) |
 | `text_overflow(TextOverflow::Hidden / Visible)` | Box・Link・Horizontal・Vertical・HorizontalGrid | はみ出した文字を切るか (既定は Hidden)。その要素の文字だけで、子要素は切らない (CSS の `text-overflow` と同じ役割分担。子要素も含める `overflow` は後で)。子に受け継ぐ |
 
