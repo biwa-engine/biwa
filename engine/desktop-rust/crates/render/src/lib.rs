@@ -77,6 +77,8 @@ struct Instance {
     /// 角丸の半径と枠の太さ (物理ピクセル。塗りの矩形だけが使う。枠が 0 なら塗りつぶし)。
     radius: [f32; 4],
     border: f32,
+    /// 角丸の枠の中心と半分の大きさ (cx, cy, hw, hh。インスタンスの中心と同じ座標)。半径も枠も 0 なら使わない。
+    mask: [f32; 4],
 }
 
 const MODE_FILL: u32 = 0;
@@ -203,7 +205,7 @@ impl Renderer {
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![
                         0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Uint32, 5 => Float32,
-                        6 => Float32x4, 7 => Float32
+                        6 => Float32x4, 7 => Float32, 8 => Float32x4
                     ],
                 })],
             },
@@ -353,6 +355,7 @@ impl Renderer {
                 mode: MODE_FILL,
                 angle: 0.0,
                 radius: [0.0; 4],
+                        mask: [0.0; 4],
                         border: 0.0,
             });
         }
@@ -460,6 +463,7 @@ impl Renderer {
                         mode: MODE_FILL,
                         angle: 0.0,
                         radius: [0.0; 4],
+                        mask: [0.0; 4],
                         border: 0.0,
                     },
                 ),
@@ -476,6 +480,7 @@ impl Renderer {
                         angle: 0.0,
                         radius,
                         border,
+                        mask: [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0, rect.width / 2.0, rect.height / 2.0],
                     },
                 ),
                 DrawItem::Glyph { key, x, y, color } => {
@@ -497,11 +502,12 @@ impl Renderer {
                             mode: MODE_GLYPH,
                             angle: 0.0,
                             radius: [0.0; 4],
+                        mask: [0.0; 4],
                         border: 0.0,
                         },
                     );
                 }
-                DrawItem::Image { image, center_x, center_y, width, height, rotation, alpha } => {
+                DrawItem::Image { image, center_x, center_y, width, height, rotation, alpha, mask } => {
                     // まだ上がっていない画像は描かない (読み込みが終われば次のフレームで出る)。
                     if !self.images.contains_key(&image) {
                         continue;
@@ -517,7 +523,11 @@ impl Renderer {
                             color: [1.0, 1.0, 1.0, alpha],
                             mode: MODE_IMAGE,
                             angle: rotation,
-                            radius: [0.0; 4],
+                            radius: mask.map_or([0.0; 4], |m| m.radius),
+                            mask: mask.map_or([0.0; 4], |m| {
+                                let r = m.rect;
+                                [r.x + r.width / 2.0, r.y + r.height / 2.0, r.width / 2.0, r.height / 2.0]
+                            }),
                         border: 0.0,
                         },
                     );

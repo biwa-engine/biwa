@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use crate::canvas::Canvas;
 use crate::content::{Fragment, MessageContent, SizeUnit};
-use crate::draw::{DrawItem, DrawList};
+use crate::draw::{DrawItem, DrawList, RoundedMask};
 use crate::geometry::{Color, Rect, Viewport};
 use crate::image::{ImageHandle, ImageRequest, normalize_asset_path};
 use crate::event::{self, CallValue, Event};
@@ -622,8 +622,7 @@ impl Engine {
                         out.push(DrawItem::RoundedRect { rect: frame, color, radius, border: 0.0 })
                     }
                     Some(Background::Color(color)) => out.push(DrawItem::Rect { rect: frame, color }),
-                    // 背景画像は角丸で切らない (今は矩形で切る)。
-                    Some(Background::Image(image)) => self.draw_cover(image, frame, out),
+                    Some(Background::Image(image)) => self.draw_cover(image, frame, radius, out),
                     None => {}
                 }
                 if border > 0.0 {
@@ -632,7 +631,7 @@ impl Engine {
                 match view.kind {
                     ElementKind::Image => {
                         if let Some(image) = view.image {
-                            self.draw_cover(image, frame, out);
+                            self.draw_cover(image, frame, radius, out);
                         }
                     }
                     ElementKind::Canvas => {
@@ -661,7 +660,7 @@ impl Engine {
     }
 
     /// 画像を `area` いっぱいに、縦横比を保って敷く (`background-size: cover; background-position: center`)。
-    fn draw_cover(&self, image: ImageHandle, area: Rect, out: &mut Vec<DrawItem>) {
+    fn draw_cover(&self, image: ImageHandle, area: Rect, radius: [f32; 4], out: &mut Vec<DrawItem>) {
         let Some(&(w, h)) = self.image_sizes.get(&image) else { return };
         if w == 0 || h == 0 || area.width <= 0.0 || area.height <= 0.0 {
             return;
@@ -676,6 +675,8 @@ impl Engine {
             height: h as f32 * scale,
             rotation: 0.0,
             alpha: 1.0,
+            // 角丸の箱なら、角の外も描かない。
+            mask: radius.iter().any(|r| *r > 0.0).then_some(RoundedMask { rect: area, radius }),
         });
         out.push(DrawItem::Clip(None));
     }
