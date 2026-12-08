@@ -215,7 +215,10 @@ fn style_of(node: &LayoutNode, viewport: Viewport) -> Style {
     if s.stacked {
         style.grid_row = Line { start: line(1), end: auto() };
         style.grid_column = Line { start: line(1), end: auto() };
-        style.align_self = Some(AlignSelf::START);
+        // Page (親いっぱいに広がる要素) は縦も伸ばす。
+        if !s.fill_parent {
+            style.align_self = Some(AlignSelf::START);
+        }
     }
     if s.clip {
         style.overflow = taffy::Point { x: taffy::Overflow::Hidden, y: taffy::Overflow::Hidden };

@@ -426,12 +426,13 @@ export class UIObjects {
    * 普通の親の中では高さ指定の無い Element は中身の高さになる。
    * 「Layers の親の中にいるのと同じ配置」にするため、縦は `start` にする
    * (横は普通の親の中と同じく幅いっぱいに伸びる)。
+   * ただし Page (親いっぱいに広がる要素) は縦も伸ばす (`start` にすると中身の高さになり、背景が途中で切れる)。
    */
   private assignZ(node: UiNode, z: number): void {
     node.z = z;
     if (node.parent?.kind === ElementKind.Layers) {
       node.dom.style.gridArea = "1 / 1";
-      node.dom.style.alignSelf = "start";
+      node.dom.style.alignSelf = node.kind === ElementKind.Page ? "" : "start";
       node.dom.style.zIndex = String(z);
     }
     node.children.forEach((child, index) => {
@@ -551,6 +552,8 @@ function createDom(kind: number): HTMLElement {
         pointerEvents: "none",
         // 行の高さの既定。どのフォントでも同じ高さになるよう固定の倍率にする (ネイティブと同じ。`line_height` で変えられる)。
         lineHeight: "1.2",
+        // 書体の既定 (ネイティブと同じ sans-serif。`text_font` で変えられる)。ブラウザの既定は明朝 (serif) のことが多い。
+        fontFamily: "sans-serif",
       });
     case ElementKind.Page:
       // 親いっぱいに広がる。どの Page を見せるかは std が `visibility` で決める。
