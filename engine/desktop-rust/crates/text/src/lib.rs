@@ -316,6 +316,18 @@ impl TextShaper for TextSystem {
     }
 }
 
+/// 疑似ボールドで swash に渡す強さ (px)。
+///
+/// 線を太らせる量は Chromium (Skia の `kStdFakeBoldInterpKeys` / `Values`) に合わせる: 字の大きさの
+/// 1/24 (9px 以下) から 1/32 (36px 以上) へ移る。swash の `embolden` は FreeType の
+/// `FT_Outline_EmboldenXY` を移したものだが、FreeType が初めに強さを半分にするところを省いているので、
+/// 輪郭の両側がそれぞれ強さの分だけ動く (線は強さの 2 倍太る)。そのため半分にして渡す。
+fn embolden_strength(size: f32) -> f32 {
+    let t = ((size - 9.0) / (36.0 - 9.0)).clamp(0.0, 1.0);
+    let ratio = 1.0 / 24.0 + (1.0 / 32.0 - 1.0 / 24.0) * t;
+    size * ratio / 2.0
+}
+
 impl GlyphRasterizer for TextSystem {
     fn rasterize(&mut self, key: GlyphKey) -> Option<GlyphImage> {
         let font = self.font_data.get(key.font as usize)?;
@@ -336,9 +348,7 @@ impl GlyphRasterizer for TextSystem {
         ]);
         render.format(Format::Alpha);
         if variant.is_some_and(|v| v.embolden) {
-            // 太らせる幅。Chromium (Skia) の疑似ボールドに近い強さ (小さい字ほど相対的に太く)。
-            let size = key.size as f32 / 64.0;
-            render.embolden((size / 16.0).clamp(0.6, 2.5));
+            render.embolden(embolden_strength(key.size as f32 / 64.0));
         }
         let image = render.render(&mut scaler, key.glyph as u16)?;
         let p = image.placement;
@@ -440,6 +450,15 @@ mod tests {
         };
         let (r, b) = (ink(&mut t, regular), ink(&mut t, bold));
         assert!(b > r * 11 / 10, "bold is not thicker: {b} vs {r}");
+    }
+
+    /// 疑似ボールドで線が太る量 (強さの 2 倍) は Chromium と同じ: 9px で 1/24、36px で 1/32。
+    #[test]
+    fn embolden_strength_matches_chromium() {
+        assert!((embolden_strength(9.0) * 2.0 - 9.0 / 24.0).abs() < 1e-6);
+        assert!((embolden_strength(36.0) * 2.0 - 36.0 / 32.0).abs() < 1e-6);
+        assert!((embolden_strength(72.0) * 2.0 - 72.0 / 32.0).abs() < 1e-6);
+        assert!(embolden_strength(16.0) < 0.35);
     }
 
     #[test]

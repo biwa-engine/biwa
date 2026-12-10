@@ -166,7 +166,7 @@ fn slot_button(id: String, label: String, on_click: fn(WindowHandle, UiEvent[NoV
         margin_bottom(vh(2.0)).
         background_color(Color::new(40, 40, 80, 230)).
         text_overflow(TextOverflow::Hidden).
-        text_font(Font::new(FontFamily::from_file("fonts/KiwiMaru-Regular.ttf"))). // 本文と揃える
+        text_font(Font::new(FontFamily::from_file("fonts/KiwiMaru/KiwiMaru-Regular.ttf"))). // 本文と揃える
         corner_radius(vh(1.0)).
         child(Box::new().
             id(label).
@@ -461,7 +461,7 @@ fn main() {
         // corner_radius(vh(1.0)).
         background_color(Color::new(0, 0, 0, 191)).
         // 本文はゲームに同梱したフォント (Kiwi Maru) で出す。無い字は既定のゴシック体に落ちる。
-        text_font(Font::new(FontFamily::from_file("fonts/KiwiMaru-Regular.ttf")));
+        text_font(Font::new(FontFamily::from_file("fonts/KiwiMaru/KiwiMaru-Regular.ttf")));
     // 右上のメニューのボタン。
     let menu_button = Box::new().
         width(vw(12.0)).
