@@ -11,6 +11,7 @@ import std::game::sound::Sound;
 import std::game::sound::Volume;
 import std::game::sound::SoundPosition;
 import std::game::sound::SoundLoopRange;
+import std::game::sound::SoundPlayback;
 import std::game::image::Image;
 import std::game::color::Color;
 import std::game::color::Alpha;
@@ -30,6 +31,7 @@ import std::game::ui::Horizontal;
 import std::game::ui::WindowHandle;
 import std::game::ui::UiEvent;
 import std::game::ui::NoValue;
+import std::game::ui::TextOverflow;
 import std::game::save::SaveData;
 import std::option::Option;
 import std::option::Option::Some;
@@ -157,17 +159,22 @@ fn slot_button(id: String, label: String, on_click: fn(WindowHandle, UiEvent[NoV
         id(id).
         width(vw(60.0)).
         height(vh(10.0)).
-        padding_top(vh(1.0)).
-        padding_bottom(vh(1.0)).
-        padding_left(vh(1.0)).
-        padding_right(vh(1.0)).
+        padding_top(vh(2.0)).
+        padding_bottom(vh(2.0)).
+        padding_left(vh(2.0)).
+        padding_right(vh(2.0)).
         margin_bottom(vh(2.0)).
         background_color(Color::new(40, 40, 80, 230)).
+        text_overflow(TextOverflow::Hidden).
+        text_font(Font::new(FontFamily::from_file("fonts/KiwiMaru-Regular.ttf"))). // 本文と揃える
+        corner_radius(vh(1.0)).
         child(Box::new().
             id(label).
+            height(vh(10.0)).
             text("(空き)").
             text_size(vh(2.5)).
             text_color(Color::white()).
+            text_overflow(TextOverflow::Hidden).
             into()).
         on_click(on_click).
         into()
@@ -207,25 +214,52 @@ fn load_slot(window: WindowHandle, slot: String) {
 // アプリ起動時に一番最初に呼び出される
 // ウィンドウ生成を記述するべき
 fn main() {
-    let title_box = Box::new().
+    // let title_box = Box::new().
+    //     width(vw(80.0)).
+    //     height(vw(10.0)).
+    //     text("Biwa Engine").
+    //     text_size(vw(6.0)).
+    //     line_height(1.4).
+    //     text_color(Color::white()).
+    //     into();
+    //     Horizontal::new(Vec::of(check)).push(label_with_id("OFF", "check label")).align(Align::Center).margin_top(vh(2.0)).into()
+    let title_box = Horizontal::new(Vec::new()).
         width(vw(80.0)).
-        height(vw(10.0)).
-        text("Biwa Engine 近況博覧会").
-        text_size(vw(6.0)).
-        text_color(Color::white()).
+        push(Box::new().
+            width(vw(42.0)).
+            height(vw(10.0)).
+            text("Biwa Engine").
+            text_size(vw(6.0)).
+            line_height(1.4).
+            text_color(Color::white()).
+            into()
+        ).
+        push(Box::new().
+            width(vw(25.0)).
+            height(vw(10.0)).
+            text("- nightly version").
+            text_size(vw(2.0)).
+            line_height(5.0).
+            text_color(Color::white()).
+            into()
+        
+        ).
         into();
     let title_box2 = Box::new().
         width(vw(80.0)).
-        height(vw(5.0)).
-        text("スーパーデモ").
+        height(vw(6.0)).
+        text("サンプルゲーム").
         text_size(vw(5.0)).
+        line_height(1.0).
         text_color(Color::white()).
         margin_bottom(vh(10.0)).
         into();
-    let new_game = button("NEW GAME! なのです", Color::blue(), fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+    let new_game = button("NEW GAME", Color::blue(), fn (window: WindowHandle, ev: UiEvent[NoValue]) {
             window.load_scene_page(None);
         }).
         id("new game").
+        border_width(vh(0.15)).
+        border_color(Color::white()).
         into();
     let load_game = button("LOAD", Color::green(), fn (window: WindowHandle, ev: UiEvent[NoValue]) {
             window.load_page("load");
@@ -242,6 +276,9 @@ fn main() {
         text_size(vh(3.0)).
         text_weight(700).
         text_color(Color::white()).
+        text_align(TextAlign::Center).
+        justify(Justify::Center).
+        corner_radius(vh(1.0)).
         into();
     let main_menu = Vertical::new(Vec::new()).
         push(title_box).
@@ -253,7 +290,27 @@ fn main() {
         margin_left(vw(5.0)).
         margin_top(vh(5.0)).
         into();
-    let main_page = Page::new("main", Vec::of(main_menu));
+    let main_page = Page::new("main", Vec::of(main_menu)).
+        on_load(fn (window: WindowHandle) {
+            // TODO: fn WindowHandle.last_page() -> Option[String]
+            //   が導入されたらscene以外のPageで1つのBGMを流す
+            // window.
+            //     sound().
+            //     buses().
+            //     bgm().
+            //     stop_all(ms(0));
+            // window.
+            //     sound().
+            //     buses().
+            //     bgm().
+            //     play(
+            //         Sound::new("sounds/bgm/Free_BGM_Tr13.mp3",
+            //         Volume::db(-4.0),
+            //         SoundPosition::center(),
+            //         SoundLoopRange::whole()),
+            //         SoundPlayback::forever(),
+            //     );
+        });
   
     // config ページ
     let link_to_main = Link::new("main").
@@ -269,6 +326,7 @@ fn main() {
         text_size(vh(2.0)).
         text_weight(700).
         text_color(Color::white()).
+        justify(Justify::Center).
         into();
     // 入力 UI。BGM の音量は -30〜0 dB。他は値を横の文字に出すだけ。
     let bgm_volume = Slider::new(-30.0, 0.0, 0.0).
@@ -279,14 +337,6 @@ fn main() {
         }).
         height(vh(1.0)).
         corner_radius(vh(0.5)).
-        knob(Box::new().
-            width(vh(2.4)).
-            height(vh(2.4)).
-            background_color(Color::white()).
-            corner_radius(vh(1.2)).
-            border_width(vh(0.3)).
-            border_color(Color::new(40, 90, 210, 255)).
-            into(), vh(3.0)).
         into();
     let check = Checkbox::new(FALSE).
         id("check").
@@ -408,6 +458,7 @@ fn main() {
         padding_bottom(vh(1.0)).
         padding_left(vw(2.5)).
         padding_right(vw(2.5)).
+        // corner_radius(vh(1.0)).
         background_color(Color::new(0, 0, 0, 191)).
         // 本文はゲームに同梱したフォント (Kiwi Maru) で出す。無い字は既定のゴシック体に落ちる。
         text_font(Font::new(FontFamily::from_file("fonts/KiwiMaru-Regular.ttf")));
@@ -422,6 +473,9 @@ fn main() {
         text("MENU").
         text_size(vh(3.0)).
         text_color(Color::white()).
+        corner_radius(vh(1.0)).
+        text_align(TextAlign::Center).
+        justify(Justify::Center).
         on_click(fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("menu"); }).
         into();
     let scene_page_body = Layers::new(Vec::of(scene_canvas.into())).
@@ -433,6 +487,13 @@ fn main() {
         scene_message_area.message_area_id(),
         Vec::of(scene_page_body),
     ).on_load(fn (window: WindowHandle, save: Option[SaveData]) {
+        // TODO:
+        // window.
+        //     sound().
+        //     buses().
+        //     bgm().
+        //     stop_all(ms(0));
+        
         // ゲームの画面を見せたときに呼ばれる。
         // ここでゲームを始め、終わったらタイトルに戻る。
         match save {
@@ -454,8 +515,7 @@ fn main() {
     // Window の寿命のものなので、`Game` は `WindowHandle` 経由でこれを共有する。
     Window::new(scene_page, Vec::new()).
         config(Config::new(DeveloperConfig::default())).
-        // UI 全体のフォント (書体は選定中なので、今は汎用の sans-serif)。
-        text_font(Font::new(FontFamily::sans_serif())).
+        text_font(Font::new(FontFamily::from_file("fonts/HackGen_v2.10.0/HackGen35-Regular.ttf"))).
         push(main_page).
         push(config_page).
         push(load_page).
@@ -634,6 +694,7 @@ scene ending(g: MyGame) -> MyGame {{
     - 背景イラスト: 田舎道２（日中） / みんちりえ（ $aqua("https://min-chi.material.jp/") ）
     - BGM: フリーＢＧＭ 「新たな一日」,「夕焼けが染まる頃」 / d-elf.com
     - キャラクターボイス: VOICEVOX:四国めたん
+    - フォント: HackGen35(白源/HackGen) / Yuko OTAWARA, KiwiMaru / The Kiwi Maru Project
     >>
 
     #endscene g
