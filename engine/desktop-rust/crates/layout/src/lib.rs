@@ -19,8 +19,8 @@
 //! - Link は CSS では inline-flex (行の中に並ぶ) だが、taffy に行の中の配置は無いので、block の中では 1 行を占める。
 
 use biwa_player_core::geometry::{Rect, Viewport};
-use biwa_player_core::layout::{BoxStyle, Flow, LayoutBox, LayoutNode, LayoutTree, Layouter};
-use biwa_player_core::text::{DEFAULT_FONT_SIZE, ParagraphStyle, TextShaper, TextSpan, TextStyle};
+use biwa_player_core::layout::{Align, BoxStyle, Flow, Justify, LayoutBox, LayoutNode, LayoutTree, Layouter};
+use biwa_player_core::text::{DEFAULT_FONT_SIZE, ParagraphStyle, TextAlign, TextShaper, TextSpan, TextStyle};
 use biwa_player_core::ui::UiSize;
 use taffy::prelude::*;
 use taffy::{BoxSizing, compute_leaf_layout};
@@ -78,7 +78,7 @@ impl Layouter for TaffyLayouter {
                     ParagraphStyle {
                         max_width: max_width * scale,
                         line_height: text.line_height,
-                        center: false,
+                        align: TextAlign::Left,
                         base_size: DEFAULT_FONT_SIZE * scale,
                     },
                 );
@@ -160,6 +160,10 @@ fn style_of(node: &LayoutNode, viewport: Viewport) -> Style {
             top: padding(s.padding[2], viewport),
             bottom: padding(s.padding[3], viewport),
         },
+        border: {
+            let b = padding(s.border, viewport);
+            taffy::Rect { left: b, right: b, top: b, bottom: b }
+        },
         ..Style::default()
     };
 
@@ -168,6 +172,24 @@ fn style_of(node: &LayoutNode, viewport: Viewport) -> Style {
         Flow::Row | Flow::Column => {
             style.display = Display::Flex;
             style.flex_direction = if s.flow == Flow::Row { FlexDirection::Row } else { FlexDirection::Column };
+            if let Some(a) = s.align {
+                style.align_items = match a {
+                    Align::Start => AlignItems::START,
+                    Align::Center => AlignItems::CENTER,
+                    Align::End => AlignItems::END,
+                    Align::Stretch => AlignItems::STRETCH,
+                };
+            }
+            if let Some(j) = s.justify {
+                style.justify_content = match j {
+                    Justify::Start => JustifyContent::START,
+                    Justify::Center => JustifyContent::CENTER,
+                    Justify::End => JustifyContent::END,
+                    Justify::SpaceBetween => JustifyContent::SPACE_BETWEEN,
+                    Justify::SpaceAround => JustifyContent::SPACE_AROUND,
+                    Justify::SpaceEvenly => JustifyContent::SPACE_EVENLY,
+                };
+            }
         }
         Flow::Grid { columns } => {
             style.display = Display::Grid;
@@ -193,7 +215,13 @@ fn style_of(node: &LayoutNode, viewport: Viewport) -> Style {
     if s.stacked {
         style.grid_row = Line { start: line(1), end: auto() };
         style.grid_column = Line { start: line(1), end: auto() };
-        style.align_self = Some(AlignSelf::START);
+        // Page (親いっぱいに広がる要素) は縦も伸ばす。
+        if !s.fill_parent {
+            style.align_self = Some(AlignSelf::START);
+        }
+    }
+    if s.clip {
+        style.overflow = taffy::Point { x: taffy::Overflow::Hidden, y: taffy::Overflow::Hidden };
     }
     if s.hidden {
         style.display = Display::None;
@@ -260,7 +288,7 @@ mod tests {
                     style: TextStyle { size: 16.0, weight: 400, color: Color::BLACK, family: None },
                 }],
                 line_height: LineHeight::Normal,
-                center,
+                align: if center { TextAlign::Center } else { TextAlign::Left },
             }),
             children: Vec::new(),
         }
@@ -323,6 +351,24 @@ mod tests {
         assert_eq!(boxes[4].frame, Rect::new(0.0, 320.0, 1000.0, 180.0));
         // border-box なので padding は枠の内側に取る (percent は親の幅に対して)。
         assert_eq!(boxes[4].content, Rect::new(25.0, 320.0, 975.0, 180.0));
+    }
+
+    #[test]
+    fn row_aligns_and_justifies_children_and_borders_add_outside() {
+        // 幅 vw(80)・高さ vh(20) の Horizontal の真ん中に、vw(10)・vh(10) の子を 1 つ置く。
+        let mut row = sized(Flow::Row, Some(UiSize::Vw(80.0)), Some(UiSize::Vh(20.0)));
+        row.align = Some(Align::Center);
+        row.justify = Some(Justify::Center);
+        let mut child = sized(Flow::Block, Some(UiSize::Vw(10.0)), Some(UiSize::Vh(10.0)));
+        child.border = Some(UiSize::Vw(1.0));
+        let boxes = layout(vec![node(BoxStyle::new(Flow::Block), vec![1]), node(row, vec![2]), node(child, vec![])]);
+        let row_frame = boxes[1].frame;
+        let c = boxes[2].frame;
+        // 枠線は外側に足す (content-box)。
+        assert_eq!((c.width, c.height), (VP.width * 0.12, VP.height * 0.1 + VP.width * 0.02));
+        assert!((c.x + c.width / 2.0 - (row_frame.x + row_frame.width / 2.0)).abs() < 1.0);
+        assert!((c.y + c.height / 2.0 - (row_frame.y + row_frame.height / 2.0)).abs() < 1.0);
+        assert_eq!(boxes[2].content.width, VP.width * 0.1);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { engine } from "./context";
+import { parseFontStack } from "../ui/fonts";
 import { revealStarted } from "./event";
 import { isSkipping } from "./skip";
 
@@ -24,10 +25,11 @@ export function pushContentText(
   g: number,
   b: number,
   a: number,
+  font: string,
 ): void {
   engine()
     .ui.messageArea(uiId)
-    ?.push({ text, speed, sizeUnit, sizeValue, weight, r, g, b, a });
+    ?.push({ text, speed, sizeUnit, sizeValue, weight, r, g, b, a, font: parseFontStack(font) });
 }
 
 /**

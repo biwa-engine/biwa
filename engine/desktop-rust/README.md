@@ -226,7 +226,9 @@ WebKit 版のスクリーンショットと並べて、タイトル画面の位�
   block の親の中では 1 行を占める (flex / grid の親の中では同じ)。幅を指定しないと親の幅いっぱいに伸びる。
 - マウスを載せたときのカーソルの形 (pointer) は変えていない。
 - 中身があふれたときのスクロール (`overflow-y: auto`) は無い。
-- `TextFont` はフォント名として fontique に渡す (CSS の font-family と同じくカンマ区切りの候補)。見つからなければ既定のフォント (Windows は Yu Gothic・Meiryo、macOS は Hiragino Sans、Linux は sans-serif)。
+- `TextFont` はフォントの候補の列 (`core::font`。`docs/ui-api.md` のフォント)。同梱したフォントは初めて使うときに `assets/` から読み、
+  ファイルの組ごとに `biwa-asset-N` という名前で fontique に登録する。汎用ファミリーと、列の最後に付ける既定のフォントは OS の和文の書体を先に当てる
+  (Windows は Yu Gothic・Meiryo / Yu Mincho、macOS は Hiragino Sans / Hiragino Mincho ProN、Linux は fontconfig の汎用ファミリー)。
 
 ### 段 6: 3 OS の実機 — 準備済み (実機での確認待ち)
 
@@ -281,5 +283,4 @@ WebKit 版のスクリーンショットと並べて、タイトル画面の位�
 
 - Windows / macOS 実機での縦横比の固定と全画面の確認 (段 6)、サウンド・IME・ルビ・動画 (段 7〜10)。
 - アニメーションする GIF / WebP、画像の mipmap (大きく縮めるとちらつきうる)。
-- ゲームに同梱したフォントの登録と、`TextFont` property。
 - 実機 (Windows / macOS / Linux の GPU、HiDPI、Wayland) での確認。

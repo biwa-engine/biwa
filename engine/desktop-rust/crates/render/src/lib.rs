@@ -74,7 +74,11 @@ struct Instance {
     mode: u32,
     /// 回転 (ラジアン、画面の上で時計回りが正)。
     angle: f32,
-    _pad: [u32; 2],
+    /// 角丸の半径と枠の太さ (物理ピクセル。塗りの矩形だけが使う。枠が 0 なら塗りつぶし)。
+    radius: [f32; 4],
+    border: f32,
+    /// 角丸の枠の中心と半分の大きさ (cx, cy, hw, hh。インスタンスの中心と同じ座標)。半径も枠も 0 なら使わない。
+    mask: [f32; 4],
 }
 
 const MODE_FILL: u32 = 0;
@@ -200,7 +204,8 @@ impl Renderer {
                     array_stride: std::mem::size_of::<Instance>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Uint32, 5 => Float32
+                        0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Uint32, 5 => Float32,
+                        6 => Float32x4, 7 => Float32, 8 => Float32x4
                     ],
                 })],
             },
@@ -349,7 +354,9 @@ impl Renderer {
                 color: linear(list.clear),
                 mode: MODE_FILL,
                 angle: 0.0,
-                _pad: [0; 2],
+                radius: [0.0; 4],
+                        mask: [0.0; 4],
+                        border: 0.0,
             });
         }
         let (built, mut commands) = self.build(list, glyphs);
@@ -455,7 +462,25 @@ impl Renderer {
                         color: linear(color),
                         mode: MODE_FILL,
                         angle: 0.0,
-                        _pad: [0; 2],
+                        radius: [0.0; 4],
+                        mask: [0.0; 4],
+                        border: 0.0,
+                    },
+                ),
+                DrawItem::RoundedRect { rect, color, radius, border } => push(
+                    &mut out,
+                    &mut commands,
+                    Binding::Atlas,
+                    Instance {
+                        center: [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0],
+                        size: [rect.width, rect.height],
+                        uv: [0.0; 4],
+                        color: linear(color),
+                        mode: MODE_FILL,
+                        angle: 0.0,
+                        radius,
+                        border,
+                        mask: [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0, rect.width / 2.0, rect.height / 2.0],
                     },
                 ),
                 DrawItem::Glyph { key, x, y, color } => {
@@ -476,11 +501,13 @@ impl Renderer {
                             color: linear(color),
                             mode: MODE_GLYPH,
                             angle: 0.0,
-                            _pad: [0; 2],
+                            radius: [0.0; 4],
+                        mask: [0.0; 4],
+                        border: 0.0,
                         },
                     );
                 }
-                DrawItem::Image { image, center_x, center_y, width, height, rotation, alpha } => {
+                DrawItem::Image { image, center_x, center_y, width, height, rotation, alpha, mask } => {
                     // まだ上がっていない画像は描かない (読み込みが終われば次のフレームで出る)。
                     if !self.images.contains_key(&image) {
                         continue;
@@ -496,7 +523,12 @@ impl Renderer {
                             color: [1.0, 1.0, 1.0, alpha],
                             mode: MODE_IMAGE,
                             angle: rotation,
-                            _pad: [0; 2],
+                            radius: mask.map_or([0.0; 4], |m| m.radius),
+                            mask: mask.map_or([0.0; 4], |m| {
+                                let r = m.rect;
+                                [r.x + r.width / 2.0, r.y + r.height / 2.0, r.width / 2.0, r.height / 2.0]
+                            }),
+                        border: 0.0,
                         },
                     );
                 }

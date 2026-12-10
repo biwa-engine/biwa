@@ -12,6 +12,7 @@
 //! 文字数は `char` (Unicode のスカラー値) で数える。TypeScript 版は UTF-16 の単位で数えている
 //! (サロゲートペアの途中で切れうる)。
 
+use crate::font::SharedFontStack;
 use crate::geometry::Color;
 
 /// 断片の大きさの単位。
@@ -41,6 +42,8 @@ pub struct Fragment {
     /// 100〜900。
     pub weight: u16,
     pub color: Color,
+    /// フォントの候補の列。`None` なら MessageArea の `text_font` を受け継ぐ。
+    pub font: Option<SharedFontStack>,
 }
 
 /// 文字送り中の断片。
@@ -187,6 +190,7 @@ mod tests {
             size_value: 2.0,
             weight: 400,
             color: Color::WHITE,
+            font: None,
         }
     }
 

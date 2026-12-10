@@ -308,6 +308,46 @@ units: vw, vh, percent
 
 この2つは排他
 
+### フォント (`text_font`)
+
+`text_font` は `Font` (フォントの候補の列) を取る。子に受け継ぐ。前の候補から順に探し、その候補に無い字は
+次の候補で描く (字ごとの代替)。列の最後にはエンジンの既定 (sans-serif) が付く。
+
+```biwa
+let body = Font::new(FontFamily::from_file("fonts/KiwiMaru-Regular.ttf")).or(FontFamily::serif());
+let code = Font::new(
+  FontFamily::from_file("fonts/CourierPrime-Regular.ttf").with_file("fonts/CourierPrime-Bold.ttf"));
+Window::new(scene_page, pages).text_font(Font::new(FontFamily::sans_serif()))  // ウィンドウ全体
+MessageArea::new().text_font(body)                                              // 本文
+Box::new().text("x = 1").text_font(code)                                        // 部分ごと
+```
+
+- 候補の出どころは、Web でもネイティブでも同じに扱えるものだけにしている:
+  - **同梱したフォントファイル** (`FontFamily::from_file`)。パスは `assets/` 基準の相対パス。形式は TrueType (.ttf) と
+    OpenType (.otf)。WOFF / WOFF2 と TrueType Collection (.ttc) は使えない。
+    太さ違いのファイルは `with_file` で同じファミリーに足す。太さ・斜体はファイル自身の値を使う。
+    太さの合うファイルが無ければ近いものを太らせて (疑似ボールド) 描く。
+  - **汎用ファミリー** (`FontFamily::serif()` / `sans_serif()` / `monospace()`。CSS Fonts の汎用ファミリー)。
+    実体は端末のフォントで、どちらのエンジンも OS の和文の書体 (Windows は游ゴシック・游明朝、
+    macOS はヒラギノ) を先に当てる。
+- 端末のフォントを名前で指定すること (CSS の `font-family: "Noto Sans JP"`) と、Google Fonts などの外部の
+  フォントは使えない。前者は端末ごとに見た目が変わり、後者は実行時に外部と通信するためである。
+- エンジンは同梱したフォントを、ファイルの組ごとに衝突しない名前 (`biwa-asset-N`) で登録する
+  (Web は `FontFace`、ネイティブは fontique)。読めないファイルは警告を出して、その候補を飛ばす。
+- 読み込みが終わるまで、そのフォントで描く文字は出さない (CSS の `font-display: block` と同じ。
+  3 秒経っても終わらなければ代わりのフォントで出し、届いたら差し替わる)。Message Window は読み込みを待ってから
+  文字送りを始める。ネイティブは初めて使うときにその場で読むので待たない。
+- Message Window の文字は MessageArea (とその祖先) の `text_font` を受け継ぎ、Content API の `fonted` で部分ごとに変えられる。
+- 部品 (`RadioGroup` / `NumberInput`) も `text_font` を持つ (中の文字すべてに効く)。
+
+エンジンへは、std が候補の列を次の形の文字列にして送る (CSS の文字列ではない。std の `runtime/font.biwa` だけが作る)。
+
+- 候補を `\n` で区切る。前の候補ほど優先。
+- 候補は種類と値を `\t` で区切る:
+  - `files\t<path>\t<path>...`: 同梱したフォントファイルの組 (1 つ以上)
+  - `generic\t<name>`: `serif` / `sans-serif` / `monospace`
+- 空文字列は「指定なし (受け継ぐ)」で、`sys_content_push_text` の `font` でだけ使う。
+
 ## Syscall
 
 ```

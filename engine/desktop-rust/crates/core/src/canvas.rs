@@ -183,6 +183,7 @@ impl Canvas {
                 // y を反転した分、回転の向きも反転させる (biwa の正 = 反時計回り)。
                 rotation: (-self.at(id, Param::Theta)).to_radians() as f32,
                 alpha: alpha as f32,
+                mask: None,
             });
         }
     }

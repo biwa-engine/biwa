@@ -3,8 +3,10 @@
 //! 規則は TypeScript 版と同じである。
 //!
 //! - `Window` は作った時点で画面に出る (ルートに付く)。他の Element は push_child されるまでどこにも繋がらない。
-//! - 親が子をいくつ持てるか: Window / Page / Layers / Horizontal / Vertical / HorizontalGrid は多数、
-//!   Box は 1 つ (積むと前の子は消える)、Image / Canvas / MessageArea は持てない (積んだ子は消える)。
+//! - 親が子をいくつ持てるか: Window / Page / Layers / Box / HorizontalGrid は多数、
+//!   Image / Canvas / MessageArea は持てない (積んだ子は消える)。
+//! - Box は flex の箱 (CSS の `display: flex` の div)。`direction` で横 (row) か縦 (column。既定) に並べ、
+//!   文字を持てば子より前に置く (ABI 8。それまでの Horizontal / Vertical は Box にまとめた)。
 //! - エンジンは Page の切り替えも、押したときに何をするかも知らない (ABI 7)。どの Page を見せるかは std が
 //!   `visibility` property で決め、押されたことはイベント (`docs/events.md`) として std に返す。
 //! - Canvas / MessageArea を 2 か所に置くことはできない。契約違反としてエラーにする。
@@ -15,11 +17,12 @@
 
 use std::collections::HashMap;
 
+use crate::font::{FontStack, SharedFontStack};
 use crate::geometry::{Color, Viewport};
 use crate::image::ImageHandle;
-use crate::layout::{BoxStyle, Flow, LayoutNode, LayoutText, LayoutTree};
+use crate::layout::{Align, BoxStyle, Flow, Justify, LayoutNode, LayoutText, LayoutTree};
 use crate::syscall::UiId;
-use crate::text::{LineHeight, TextSpan, TextStyle};
+use crate::text::{LineHeight, TextAlign, TextSpan, TextStyle};
 
 /// 文字の大きさの既定 (論理ピクセル。ブラウザの既定と同じ)。
 const DEFAULT_TEXT_SIZE: f32 = 16.0;
@@ -30,8 +33,6 @@ pub enum ElementKind {
     Window,
     Page,
     Box,
-    Horizontal,
-    Vertical,
     HorizontalGrid,
     Image,
     Canvas,
@@ -46,8 +47,7 @@ impl ElementKind {
             1 => Self::Page,
             2 => Self::Box,
             // 3 (Link)・11 (ScenePage)・12 (SceneStartButton) は ABI 7 で無くなった (std の部品になった)。
-            4 => Self::Horizontal,
-            5 => Self::Vertical,
+            // 4 (Horizontal)・5 (Vertical) は ABI 8 で Box にまとめた (`direction` property)。
             6 => Self::HorizontalGrid,
             7 => Self::Image,
             8 => Self::Canvas,
@@ -62,18 +62,15 @@ impl ElementKind {
             Self::Window
             | Self::Page
             | Self::Layers
-            | Self::Horizontal
-            | Self::Vertical
+            | Self::Box
             | Self::HorizontalGrid => Capacity::Many,
-            Self::Box => Capacity::Single,
             Self::Image | Self::Canvas | Self::MessageArea => Capacity::None,
         }
     }
 
     fn flow(self) -> Flow {
         match self {
-            Self::Horizontal => Flow::Row,
-            Self::Vertical => Flow::Column,
+            Self::Box => Flow::Column,
             Self::HorizontalGrid => Flow::Grid { columns: 1 },
             Self::Layers => Flow::Stack,
             _ => Flow::Block,
@@ -85,7 +82,6 @@ impl ElementKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Capacity {
     Many,
-    Single,
     None,
 }
 
@@ -110,8 +106,27 @@ mod property {
     pub const TEXT_WEIGHT: i32 = 13;
     pub const TEXT_COLOR: i32 = 14;
     // 15〜17 (Window の ScenePage・ScenePage の出力先) は ABI 7 で無くなった。
-    /// 見えるか (`u1`: 0 = visible、1 = hidden)。hidden は描かず、当たらない (場所は占める)。
+    /// 見えるか (`u1`: 0 = visible、1 = hidden、2 = collapsed)。hidden は描かず当たらないが場所は占める。
+    /// collapsed は場所も取らない (CSS の `display: none`)。
     pub const VISIBILITY: i32 = 18;
+    /// 文字の揃え (`u1`: 0 = left、1 = center、2 = right)。子に受け継ぐ。
+    pub const TEXT_ALIGN: i32 = 19;
+    /// 子の交差軸の揃え (`u1`: 0 = start、1 = center、2 = end、3 = stretch)。Box。
+    pub const ALIGN: i32 = 20;
+    /// 子の主軸の並べ方 (`u1`: 0 = start、1 = center、2 = end、3 = space-between、4 = space-around、5 = space-evenly)。
+    pub const JUSTIFY: i32 = 21;
+    /// 枠線の太さ (大きさ。percent は 0)。
+    pub const BORDER_WIDTH: i32 = 22;
+    /// 枠線の色 (`u1`..`u4` = r, g, b, a)。無ければ文字の色。
+    pub const BORDER_COLOR: i32 = 23;
+    /// 角丸の半径 (大きさ。percent は 0)。`u2` はどの角か (1 = 左上、2 = 右上、4 = 右下、8 = 左下 の和。0 ならすべて)。
+    pub const CORNER_RADIUS: i32 = 24;
+    /// 行の高さ (`f`: 文字の大きさに対する倍率。0 以下なら normal に戻す)。子に受け継ぐ。
+    pub const LINE_HEIGHT: i32 = 25;
+    /// Box の並べる向き (`u1`: 0 = column (縦。既定)、1 = row (横))。
+    pub const DIRECTION: i32 = 26;
+    /// はみ出した文字をどうするか (`u1`: 0 = hidden (切る。既定)、1 = visible)。子に受け継ぐ。
+    pub const TEXT_OVERFLOW: i32 = 27;
 
     // 100 (Page の id)・101 (Link の行き先) は ABI 7 で無くなった。
     pub const TEXT: i32 = 102;
@@ -167,7 +182,11 @@ struct TextProps {
     size: Option<UiSize>,
     weight: Option<u16>,
     color: Option<Color>,
-    family: Option<String>,
+    family: Option<SharedFontStack>,
+    align: Option<TextAlign>,
+    line_height: Option<LineHeight>,
+    /// はみ出した文字を切るか (`text_overflow`)。
+    clip: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -183,7 +202,45 @@ struct Node {
     text_props: TextProps,
     name: Option<String>,
     /// 見えるか (`visibility` property)。
-    visible: bool,
+    visibility: Visibility,
+    border_color: Option<Color>,
+    /// 角丸の半径 (左上・右上・右下・左下)。
+    corner_radius: [Option<UiSize>; 4],
+}
+
+/// 見えるか (`visibility` property)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Visibility {
+    Visible,
+    /// 描かず当たらないが、場所は占める。
+    Hidden,
+    /// 場所も取らない。
+    Collapsed,
+}
+
+/// 行の高さの既定。両エンジンとも、どのフォントでも同じ高さになるよう固定の倍率にしている (CSS の既定の normal ではない)。
+pub const DEFAULT_LINE_HEIGHT: LineHeight = LineHeight::Relative(1.2);
+
+/// 受け継ぐ段落の書式。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Paragraph {
+    align: TextAlign,
+    line_height: LineHeight,
+    clip: bool,
+}
+
+impl Default for Paragraph {
+    fn default() -> Self {
+        Self { align: TextAlign::Left, line_height: DEFAULT_LINE_HEIGHT, clip: true }
+    }
+}
+
+/// 枠線の太さ・角丸は percent を受け付けない (CSS でも枠線の太さに percent は無い)。0 にする。
+fn non_percent(size: UiSize) -> UiSize {
+    match size {
+        UiSize::Percent(_) => UiSize::Vw(0.0),
+        s => s,
+    }
 }
 
 /// UI の契約違反 (std とエンジンの食い違い)。
@@ -203,6 +260,11 @@ pub struct NodeView {
     pub background: Option<Background>,
     /// `Image` Element の画像。
     pub image: Option<ImageHandle>,
+    /// 枠線の太さ・色 (色の既定は文字の色)・角丸の半径。
+    pub border: Option<UiSize>,
+    pub border_color: Color,
+    /// 角丸の半径 (左上・右上・右下・左下)。
+    pub corner_radius: [Option<UiSize>; 4],
 }
 
 /// レイアウト用の木の、ノード 1 つが何を表すか。
@@ -266,7 +328,9 @@ impl UiTree {
                 text: None,
                 text_props: TextProps::default(),
                 name: None,
-                visible: true,
+                visibility: Visibility::Visible,
+                border_color: None,
+                corner_radius: [None; 4],
             },
         );
         if kind == ElementKind::Window {
@@ -304,7 +368,51 @@ impl UiTree {
             property::TEXT_SIZE => node.text_props.size = Some(size()?),
             property::TEXT_WEIGHT => node.text_props.weight = Some(u[0].clamp(1, 1000) as u16),
             property::TEXT_COLOR => node.text_props.color = Some(Color::from_channels(u[0], u[1], u[2], u[3])),
-            property::VISIBILITY => node.visible = u[0] == 0,
+            property::VISIBILITY => {
+                node.visibility = match u[0] {
+                    0 => Visibility::Visible,
+                    1 => Visibility::Hidden,
+                    2 => Visibility::Collapsed,
+                    v => return Err(UiError(format!("unknown visibility {v} on ui element {id}"))),
+                }
+            }
+            property::DIRECTION => {
+                if node.kind != ElementKind::Box {
+                    return Err(UiError(format!("\"direction\" property is only meaningful on Box (ui element {id})")));
+                }
+                node.style.flow = if u[0] == 1 { Flow::Row } else { Flow::Column };
+            }
+            property::TEXT_ALIGN => {
+                node.text_props.align = Some(match u[0] {
+                    1 => TextAlign::Center,
+                    2 => TextAlign::Right,
+                    _ => TextAlign::Left,
+                })
+            }
+            property::ALIGN => {
+                node.style.align =
+                    Some(Align::from_raw(u[0]).ok_or_else(|| UiError(format!("unknown align {} on ui element {id}", u[0])))?)
+            }
+            property::JUSTIFY => {
+                node.style.justify = Some(
+                    Justify::from_raw(u[0]).ok_or_else(|| UiError(format!("unknown justify {} on ui element {id}", u[0])))?,
+                )
+            }
+            property::BORDER_WIDTH => node.style.border = Some(non_percent(size()?)),
+            property::BORDER_COLOR => node.border_color = Some(Color::from_channels(u[0], u[1], u[2], u[3])),
+            property::CORNER_RADIUS => {
+                let r = non_percent(size()?);
+                let corners = if u[1] == 0 { 0b1111 } else { u[1] };
+                for (i, slot) in node.corner_radius.iter_mut().enumerate() {
+                    if corners & (1 << i) != 0 {
+                        *slot = Some(r);
+                    }
+                }
+            }
+            property::TEXT_OVERFLOW => node.text_props.clip = Some(u[0] != 1),
+            property::LINE_HEIGHT => {
+                node.text_props.line_height = Some(if f > 0.0 { LineHeight::Relative(f) } else { LineHeight::Normal })
+            }
             _ => return Err(UiError(format!("unknown or non-numeric ui property: {kind}"))),
         }
         self.generation += 1;
@@ -330,7 +438,9 @@ impl UiTree {
                 }
                 node.text = Some(value);
             }
-            property::TEXT_FONT => node.text_props.family = Some(value),
+            property::TEXT_FONT => {
+                node.text_props.family = FontStack::parse(&value).map_err(UiError)?.map(SharedFontStack::new);
+            }
             property::BACKGROUND_IMAGE => node.background = Some(Background::Image(image(&value).map_err(UiError)?)),
             property::IMAGE => {
                 if node.kind != ElementKind::Image {
@@ -358,12 +468,6 @@ impl UiTree {
         }
         match parent_kind.capacity() {
             Capacity::None => self.destroy(child),
-            Capacity::Single => {
-                for existing in self.node(parent)?.children.clone() {
-                    self.destroy(existing);
-                }
-                self.attach(parent, child);
-            }
             Capacity::Many => self.attach(parent, child),
         }
         self.generation += 1;
@@ -378,7 +482,14 @@ impl UiTree {
     /// 描くのに要る、Element 1 つの情報。
     pub fn node_view(&self, id: UiId) -> Option<NodeView> {
         let n = self.nodes.get(&id)?;
-        Some(NodeView { kind: n.kind, background: n.background, image: n.image })
+        Some(NodeView {
+            kind: n.kind,
+            background: n.background,
+            image: n.image,
+            border: n.style.border,
+            border_color: n.border_color.unwrap_or_else(|| self.text_color(id)),
+            corner_radius: n.corner_radius,
+        })
     }
 
     /// レイアウト用の木にする。返す `Vec` は、木のノードがどの Element (の文字) かの対応 (`tree.nodes` と同じ順)。
@@ -392,7 +503,9 @@ impl UiTree {
         tree.nodes.push(LayoutNode { style: BoxStyle::new(Flow::Block), text: None, children: Vec::new() });
         slots.push(LayoutSlot::Root);
         for window in &self.windows {
-            if let Some(index) = self.push_layout(*window, false, &root_style, viewport, &mut tree, &mut slots) {
+            if let Some(index) =
+                self.push_layout(*window, false, &root_style, Paragraph::default(), viewport, &mut tree, &mut slots)
+            {
                 tree.nodes[0].children.push(index);
             }
         }
@@ -404,30 +517,32 @@ impl UiTree {
         id: UiId,
         stacked: bool,
         inherited: &TextStyle,
+        inherited_paragraph: Paragraph,
         viewport: Viewport,
         tree: &mut LayoutTree,
         slots: &mut Vec<LayoutSlot>,
     ) -> Option<usize> {
         let node = self.nodes.get(&id)?;
         let text_style = self.text_style(node, inherited, viewport);
+        let paragraph = self.paragraph(node, inherited_paragraph);
         let mut style = node.style;
         style.stacked = stacked;
-        style.hidden = !node.visible;
+        style.hidden = node.visibility == Visibility::Collapsed;
+        style.invisible = node.visibility == Visibility::Hidden;
         let index = tree.nodes.len();
         tree.nodes.push(LayoutNode { style, text: None, children: Vec::new() });
         slots.push(LayoutSlot::Element(id));
 
         // 文字は、子より前に置いた文字だけの葉にする (Box では子と分けて持つ)。
         if let Some(text) = &node.text {
-            let center = false;
             let leaf = tree.nodes.len();
+            // はみ出した文字は既定で切る (`text_overflow: hidden`。切るのは文字だけで、子は切らない)。
             tree.nodes.push(LayoutNode {
-                style: BoxStyle::new(Flow::Block),
+                style: BoxStyle { clip: paragraph.clip, ..BoxStyle::new(Flow::Block) },
                 text: Some(LayoutText {
                     spans: vec![TextSpan { text: text.clone(), style: text_style.clone() }],
-                    // CSS の既定 (`line-height: normal`) と同じく、フォント自身の値で決める。
-                    line_height: LineHeight::Normal,
-                    center,
+                    line_height: paragraph.line_height,
+                    align: paragraph.align,
                 }),
                 children: Vec::new(),
             });
@@ -436,11 +551,60 @@ impl UiTree {
         }
         let stack_children = node.kind == ElementKind::Layers;
         for child in &node.children {
-            if let Some(c) = self.push_layout(*child, stack_children, &text_style, viewport, tree, slots) {
+            if let Some(c) = self.push_layout(*child, stack_children, &text_style, paragraph, viewport, tree, slots) {
                 tree.nodes[index].children.push(c);
             }
         }
         Some(index)
+    }
+
+    /// 行の高さ (自分か祖先に設定されたもの。無ければ既定)。MessageArea の文章に使う。
+    pub fn line_height(&self, id: UiId) -> LineHeight {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let Some(n) = self.nodes.get(&c) else { break };
+            if let Some(h) = n.text_props.line_height {
+                return h;
+            }
+            cur = n.parent;
+        }
+        DEFAULT_LINE_HEIGHT
+    }
+
+    /// フォントの候補の列 (自分か祖先に設定されたもの。無ければ `None` = エンジンの既定)。
+    /// Message Window の断片はフォントを指定しなければこれを受け継ぐ。
+    pub fn font(&self, id: UiId) -> Option<SharedFontStack> {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let Some(n) = self.nodes.get(&c) else { break };
+            if let Some(f) = &n.text_props.family {
+                return Some(f.clone());
+            }
+            cur = n.parent;
+        }
+        None
+    }
+
+    /// 文字の色 (自分か祖先に設定されたもの。無ければ黒)。枠線の色の既定 (CSS の currentColor)。
+    fn text_color(&self, id: UiId) -> Color {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let Some(n) = self.nodes.get(&c) else { break };
+            if let Some(color) = n.text_props.color {
+                return color;
+            }
+            cur = n.parent;
+        }
+        Color::BLACK
+    }
+
+    /// 自分の段落の書式 (揃えと行の高さ。設定されていないものは親から受け継ぐ)。
+    fn paragraph(&self, node: &Node, inherited: Paragraph) -> Paragraph {
+        Paragraph {
+            align: node.text_props.align.unwrap_or(inherited.align),
+            line_height: node.text_props.line_height.unwrap_or(inherited.line_height),
+            clip: node.text_props.clip.unwrap_or(inherited.clip),
+        }
     }
 
     /// 自分の文字の書式 (設定されていないものは親から受け継ぐ)。大きさは論理ピクセル。
@@ -551,21 +715,25 @@ mod tests {
     #[test]
     fn removed_kinds_are_rejected() {
         let mut t = UiTree::default();
-        for kind in [3, 11, 12] {
+        for kind in [3, 4, 5, 11, 12] {
             assert!(t.create(100 + kind as u32, kind).is_err(), "kind {kind}");
         }
     }
 
     #[test]
-    fn box_keeps_one_child() {
+    fn box_holds_children_in_a_direction() {
         let mut t = sample();
         t.create(30, 2).unwrap();
         t.create(31, 2).unwrap();
         t.create(32, 2).unwrap();
         t.push_child(30, 31).unwrap();
         t.push_child(30, 32).unwrap();
-        assert_eq!(t.nodes[&30].children, vec![32]);
-        assert_eq!(t.take_destroyed(), vec![31]);
+        assert_eq!(t.nodes[&30].children, vec![31, 32]);
+        assert!(t.take_destroyed().is_empty());
+        assert_eq!(t.nodes[&30].style.flow, Flow::Column);
+        t.set_property(30, property::DIRECTION, [1, 0, 0, 0], [0, 0], 0.0).unwrap();
+        assert_eq!(t.nodes[&30].style.flow, Flow::Row);
+        assert!(t.set_property(5, property::DIRECTION, [1, 0, 0, 0], [0, 0], 0.0).is_err());
     }
 
     #[test]
@@ -581,7 +749,7 @@ mod tests {
     #[test]
     fn canvas_cannot_be_placed_twice() {
         let mut t = sample();
-        t.create(30, 4).unwrap();
+        t.create(30, 2).unwrap();
         assert!(t.push_child(30, 5).is_err());
     }
 
@@ -599,14 +767,64 @@ mod tests {
         assert_eq!((style.size, style.weight, style.color), (20.0, 700, Color::WHITE));
     }
 
+    /// `text_font` は子に受け継ぐ (MessageArea の断片も `font` で引く)。CSS の文字列は受け付けない。
+    #[test]
+    fn text_font_is_inherited() {
+        let mut t = sample();
+        set_str(&mut t, 1, property::TEXT_FONT, "generic\tserif");
+        let serif = FontStack::parse("generic\tserif").unwrap().unwrap();
+        assert_eq!(t.font(6).as_deref(), Some(&serif));
+        set_str(&mut t, 8, property::TEXT, "start");
+        let (tree, slots) = t.layout_tree(Viewport::new(1000.0, 400.0, 1.0));
+        let leaf = slots.iter().position(|s| *s == LayoutSlot::Text(8)).unwrap();
+        assert_eq!(tree.nodes[leaf].text.as_ref().unwrap().spans[0].style.family.as_deref(), Some(&serif));
+        assert!(t.set_string_property(8, property::TEXT_FONT, "\"Noto Sans JP\", serif".into(), &mut no_images).is_err());
+    }
+
+    #[test]
+    fn paragraph_and_box_properties() {
+        let mut t = sample();
+        // 揃えと行の高さは子に受け継ぐ。
+        t.set_property(7, property::TEXT_ALIGN, [1, 0, 0, 0], [0, 0], 0.0).unwrap();
+        t.set_property(7, property::LINE_HEIGHT, [0; 4], [0, 0], 1.2).unwrap();
+        set_str(&mut t, 8, property::TEXT, "start");
+        t.set_property(8, property::BORDER_WIDTH, [0, 0, 0, 0], [0, 0], 1.0).unwrap();
+        t.set_property(8, property::CORNER_RADIUS, [2, 0, 0, 0], [0, 0], 50.0).unwrap();
+        // 右上と左下だけ vh(3)。
+        t.set_property(8, property::CORNER_RADIUS, [1, 2 | 8, 0, 0], [0, 0], 3.0).unwrap();
+        t.set_property(7, property::TEXT_OVERFLOW, [1, 0, 0, 0], [0, 0], 0.0).unwrap();
+        t.set_property(7, property::TEXT_COLOR, [255, 0, 0, 255], [0, 0], 0.0).unwrap();
+        let (tree, slots) = t.layout_tree(Viewport::new(1000.0, 400.0, 1.0));
+        let leaf = slots.iter().position(|s| *s == LayoutSlot::Text(8)).unwrap();
+        let text = tree.nodes[leaf].text.as_ref().unwrap();
+        assert_eq!((text.align, text.line_height), (TextAlign::Center, LineHeight::Relative(1.2)));
+        let view = t.node_view(8).unwrap();
+        assert_eq!(view.border, Some(UiSize::Vw(1.0)));
+        // 枠線の色の既定は文字の色。角丸の percent は 0。
+        assert_eq!(view.border_color, Color::rgba(255, 0, 0, 255));
+        let zero = Some(UiSize::Vw(0.0));
+        let three = Some(UiSize::Vh(3.0));
+        assert_eq!(view.corner_radius, [zero, three, zero, three]);
+        // text_overflow は受け継ぐ。
+        assert!(!tree.nodes[leaf].style.clip);
+        assert!(t.set_property(5, property::ALIGN, [9, 0, 0, 0], [0, 0], 0.0).is_err());
+        t.set_property(5, property::JUSTIFY, [3, 0, 0, 0], [0, 0], 0.0).unwrap();
+    }
+
     #[test]
     fn hidden_elements_are_hidden_in_layout_and_layers_children_are_stacked() {
         let mut t = sample();
         hide(&mut t, 3);
         let (tree, slots) = t.layout_tree(Viewport::new(100.0, 100.0, 1.0));
         let at = |id| slots.iter().position(|s| *s == LayoutSlot::Element(id)).unwrap();
+        // hidden は場所を占める (描かないだけ)。
+        assert!(tree.nodes[at(3)].style.invisible && !tree.nodes[at(3)].style.hidden);
+        assert!(!tree.nodes[at(7)].style.invisible);
+        // collapsed は場所も取らない。
+        t.set_property(3, property::VISIBILITY, [2, 0, 0, 0], [0, 0], 0.0).unwrap();
+        let (tree, slots) = t.layout_tree(Viewport::new(100.0, 100.0, 1.0));
+        let at = |id| slots.iter().position(|s| *s == LayoutSlot::Element(id)).unwrap();
         assert!(tree.nodes[at(3)].style.hidden);
-        assert!(!tree.nodes[at(7)].style.hidden);
         assert!(tree.nodes[at(3)].style.stacked && tree.nodes[at(7)].style.stacked);
         assert!(tree.nodes[at(5)].style.stacked && tree.nodes[at(6)].style.stacked);
         // 見え方を戻す。

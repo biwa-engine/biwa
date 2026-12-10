@@ -4,6 +4,7 @@ This Biwa example project `example` contains various forms of products like:
 - Source code
 - Asset files
   - Images (Illustrations)
+  - Fonts
   - Audio
     - Character voice sounds
     - Background music (BGM)
@@ -64,6 +65,32 @@ credit: VOICEVOX:四国めたん
 
 downloaded from: https://voicevox.hiroshiba.jp/
 
+
+## Asset files - Fonts
+
+### HackGen35
+
+files: assets/fonts/HackGen_v2.10.0/HackGen35-Regular.ttf
+
+title: HackGen35 (Regular)
+
+credit: Copyright (c) 2019, Yuko OTAWARA. with Reserved Font Name "白源", "HackGen"
+
+license: SIL Open Font License, Version 1.1 (the full text is in assets/fonts/HackGen_v2.10.0/LICENSE)
+
+downloaded from: https://github.com/yuru7/HackGen/releases/download/v2.10.0/HackGen_v2.10.0.zip (https://github.com/yuru7/HackGen)
+
+### Kiwi Maru
+
+files: assets/fonts/KiwiMaru/KiwiMaru-Regular.ttf
+
+title: Kiwi Maru (Regular)
+
+credit: Copyright 2020 The Kiwi Maru Project Authors (https://github.com/Kiwi-KawagotoKajiru/Kiwi-Maru)
+
+license: SIL Open Font License, Version 1.1 (the full text is in assets/fonts/KiwiMaru/LICENSE)
+
+downloaded from: https://github.com/google/fonts/tree/main/ofl/kiwimaru (https://fonts.google.com/specimen/Kiwi+Maru)
 
 ## Source Code
 
