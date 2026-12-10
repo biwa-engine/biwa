@@ -10,6 +10,7 @@
 
 import { TextBox } from "../../components/TextBox";
 import { resolveAssetUrl } from "../api/assets";
+import { DEFAULT_FONT_CSS, fontRegistry, parseFontStack, type FontStack } from "./fonts";
 import {
   ElementKind,
   isKnownElementKind,
@@ -46,6 +47,8 @@ interface UiNode {
    * (`textContent` を書くと子が消えるため)。まだ設定されていなければ `null`。
    */
   textEl: HTMLElement | null;
+  /** `text_font` (フォントの候補の列)。子に受け継ぐ (DOM では CSS の継承)。設定されていなければ `null`。 */
+  font: FontStack | null;
   /**
    * 重なりの高さ。親の値を引き継ぎ、`Layers` の子だけは
    * 「Layers の値 + push された順番 (0 始まり)」になる。Layers の子の DOM の `z-index` に使う。
@@ -107,8 +110,11 @@ export class UIObjects {
    * すべての MessageArea に効かせる。毎回 `nodes` を舐めないよう別に持つ。
    */
   private readonly messageAreas = new Set<UiNode>();
+  /** フォントの読み込みを待つために文字を隠している要素。 */
+  private readonly fontHidden = new Set<HTMLElement>();
   constructor(root: HTMLElement) {
     this.root = root;
+    fontRegistry.onChange(() => this.refreshFontGates());
   }
 
   /**
@@ -246,7 +252,9 @@ export class UIObjects {
       return;
     }
 
-    const textBox = kind === ElementKind.MessageArea ? new TextBox() : null;
+    // Message Window の文字は、断片が指定しなければ MessageArea (とその祖先) のフォントを受け継ぐ。
+    const textBox =
+      kind === ElementKind.MessageArea ? new TextBox(() => this.effectiveFont(this.nodes.get(id))) : null;
     const dom = createDom(kind);
     if (textBox !== null) {
       dom.appendChild(textBox.element);
@@ -263,6 +271,7 @@ export class UIObjects {
       baseDisplay: dom.style.display,
       textBox,
       textEl: null,
+      font: null,
       z: 0,
     };
     this.nodes.set(id, node);
@@ -391,6 +400,35 @@ export class UIObjects {
 
   // --- 内部 -----------------------------------------------------------------
 
+  /** 自分か祖先の `text_font`。無ければ `null` (エンジンの既定)。 */
+  private effectiveFont(node: UiNode | undefined): FontStack | null {
+    for (let n = node ?? null; n !== null; n = n.parent) {
+      if (n.font !== null) return n.font;
+    }
+    return null;
+  }
+
+  /**
+   * 読み込み中の同梱したフォントで描かれる文字を隠し、読み込みが終わったものを戻す
+   * (CSS の `font-display: block` と同じ。`engine/ui/fonts.ts`)。
+   * フォント・文字・木の形が変わったときと、読み込みの状態が変わったときに呼ぶ。
+   */
+  private refreshFontGates(): void {
+    if (!fontRegistry.anyPending() && this.fontHidden.size === 0) return;
+    for (const node of this.nodes.values()) {
+      const el = node.textEl;
+      if (el === null) continue;
+      const pending = fontRegistry.isPending(this.effectiveFont(node));
+      if (pending && !this.fontHidden.has(el)) {
+        el.style.visibility = "hidden";
+        this.fontHidden.add(el);
+      } else if (!pending && this.fontHidden.has(el)) {
+        el.style.visibility = "";
+        this.fontHidden.delete(el);
+      }
+    }
+  }
+
   private attach(parent: UiNode, child: UiNode): void {
     if (child.parent !== null) {
       this.detachFromParent(child);
@@ -398,6 +436,8 @@ export class UIObjects {
     parent.children.push(child);
     child.parent = parent;
     parent.dom.appendChild(child.dom);
+    // 受け継ぐフォントが変わる。
+    this.refreshFontGates();
     // 子の部分木はすでに組み上がっている (create → property → push_child の順) ので、
     // 繋がった時点で部分木ごと重なりの高さを決め直す。
     this.assignZ(child, zOfChild(parent, parent.children.length - 1));
@@ -450,6 +490,7 @@ export class UIObjects {
       this.idsByName.delete(node.idKey);
     }
     this.messageAreas.delete(node);
+    if (node.textEl !== null) this.fontHidden.delete(node.textEl);
     this.nodes.delete(node.id);
   }
 
@@ -466,7 +507,9 @@ export class UIObjects {
         this.setText(node, valS);
         return;
       case PropertyKind.TextFont:
-        node.dom.style.fontFamily = valS;
+        node.font = parseFontStack(valS);
+        node.dom.style.fontFamily = node.font === null ? "" : fontRegistry.css(node.font);
+        this.refreshFontGates();
         return;
       case PropertyKind.BackgroundImage:
         node.dom.style.backgroundColor = "";
@@ -509,6 +552,7 @@ export class UIObjects {
       node.textEl.style.minHeight = "0";
       node.textEl.style.minWidth = "0";
       node.dom.prepend(node.textEl);
+      this.refreshFontGates();
     }
     node.textEl.textContent = text;
   }
@@ -552,8 +596,8 @@ function createDom(kind: number): HTMLElement {
         pointerEvents: "none",
         // 行の高さの既定。どのフォントでも同じ高さになるよう固定の倍率にする (ネイティブと同じ。`line_height` で変えられる)。
         lineHeight: "1.2",
-        // 書体の既定 (ネイティブと同じ sans-serif。`text_font` で変えられる)。ブラウザの既定は明朝 (serif) のことが多い。
-        fontFamily: "sans-serif",
+        // 書体の既定 (ネイティブと同じ sans-serif の並び。`text_font` で変えられる)。ブラウザの既定は明朝 (serif) のことが多い。
+        fontFamily: DEFAULT_FONT_CSS,
       });
     case ElementKind.Page:
       // 親いっぱいに広がる。どの Page を見せるかは std が `visibility` で決める。
