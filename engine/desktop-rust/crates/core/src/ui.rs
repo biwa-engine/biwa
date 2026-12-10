@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 
+use crate::font::{FontStack, SharedFontStack};
 use crate::geometry::{Color, Viewport};
 use crate::image::ImageHandle;
 use crate::layout::{Align, BoxStyle, Flow, Justify, LayoutNode, LayoutText, LayoutTree};
@@ -181,7 +182,7 @@ struct TextProps {
     size: Option<UiSize>,
     weight: Option<u16>,
     color: Option<Color>,
-    family: Option<String>,
+    family: Option<SharedFontStack>,
     align: Option<TextAlign>,
     line_height: Option<LineHeight>,
     /// はみ出した文字を切るか (`text_overflow`)。
@@ -437,7 +438,9 @@ impl UiTree {
                 }
                 node.text = Some(value);
             }
-            property::TEXT_FONT => node.text_props.family = Some(value),
+            property::TEXT_FONT => {
+                node.text_props.family = FontStack::parse(&value).map_err(UiError)?.map(SharedFontStack::new);
+            }
             property::BACKGROUND_IMAGE => node.background = Some(Background::Image(image(&value).map_err(UiError)?)),
             property::IMAGE => {
                 if node.kind != ElementKind::Image {
@@ -566,6 +569,20 @@ impl UiTree {
             cur = n.parent;
         }
         DEFAULT_LINE_HEIGHT
+    }
+
+    /// フォントの候補の列 (自分か祖先に設定されたもの。無ければ `None` = エンジンの既定)。
+    /// Message Window の断片はフォントを指定しなければこれを受け継ぐ。
+    pub fn font(&self, id: UiId) -> Option<SharedFontStack> {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let Some(n) = self.nodes.get(&c) else { break };
+            if let Some(f) = &n.text_props.family {
+                return Some(f.clone());
+            }
+            cur = n.parent;
+        }
+        None
     }
 
     /// 文字の色 (自分か祖先に設定されたもの。無ければ黒)。枠線の色の既定 (CSS の currentColor)。
@@ -748,6 +765,20 @@ mod tests {
         let leaf = slots.iter().position(|s| *s == LayoutSlot::Text(8)).unwrap();
         let style = &tree.nodes[leaf].text.as_ref().unwrap().spans[0].style;
         assert_eq!((style.size, style.weight, style.color), (20.0, 700, Color::WHITE));
+    }
+
+    /// `text_font` は子に受け継ぐ (MessageArea の断片も `font` で引く)。CSS の文字列は受け付けない。
+    #[test]
+    fn text_font_is_inherited() {
+        let mut t = sample();
+        set_str(&mut t, 1, property::TEXT_FONT, "generic\tserif");
+        let serif = FontStack::parse("generic\tserif").unwrap().unwrap();
+        assert_eq!(t.font(6).as_deref(), Some(&serif));
+        set_str(&mut t, 8, property::TEXT, "start");
+        let (tree, slots) = t.layout_tree(Viewport::new(1000.0, 400.0, 1.0));
+        let leaf = slots.iter().position(|s| *s == LayoutSlot::Text(8)).unwrap();
+        assert_eq!(tree.nodes[leaf].text.as_ref().unwrap().spans[0].style.family.as_deref(), Some(&serif));
+        assert!(t.set_string_property(8, property::TEXT_FONT, "\"Noto Sans JP\", serif".into(), &mut no_images).is_err());
     }
 
     #[test]

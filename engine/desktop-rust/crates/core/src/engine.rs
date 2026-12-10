@@ -16,6 +16,7 @@ use crate::draw::{DrawItem, DrawList, RoundedMask};
 use crate::geometry::{Color, Rect, Viewport};
 use crate::image::{ImageHandle, ImageRequest, normalize_asset_path};
 use crate::event::{self, CallValue, Event};
+use crate::font::{FontStack, SharedFontStack};
 use crate::layout::{LayoutBox, LayoutTree, Layouter};
 use crate::sound::{AudioCommand, Mixer, SoundHandle, SoundRequest};
 use crate::syscall::{Syscall, UiId};
@@ -136,7 +137,9 @@ impl Engine {
                 g,
                 b,
                 a,
+                font,
             } => {
+                let font = FontStack::parse(&font).map_err(UiError)?.map(SharedFontStack::new);
                 self.content_mut(ui)?.push(Fragment {
                     text,
                     speed,
@@ -144,6 +147,7 @@ impl Engine {
                     size_value,
                     weight: weight.clamp(1, 1000) as u16,
                     color: Color::from_channels(r, g, b, a),
+                    font,
                 });
             }
             Syscall::ContentFlush { ui } => {
@@ -752,11 +756,18 @@ impl Engine {
             c.generation == content.generation() && c.width == area.width.to_bits() && c.scale == s.to_bits()
         });
         if !fresh {
+            // 断片がフォントを指定していなければ MessageArea (とその祖先) のものを受け継ぐ。
+            let inherited = self.ui.font(id);
             let spans: Vec<TextSpan> = content
                 .fragments()
                 .map(|f| TextSpan {
                     text: f.text.clone(),
-                    style: TextStyle { size: font_size(f, viewport) * s, weight: f.weight, color: f.color, family: None },
+                    style: TextStyle {
+                        size: font_size(f, viewport) * s,
+                        weight: f.weight,
+                        color: f.color,
+                        family: f.font.clone().or_else(|| inherited.clone()),
+                    },
                 })
                 .collect();
             let shaped =
@@ -891,6 +902,7 @@ mod tests {
             g: 255,
             b: 255,
             a: 255,
+            font: String::new(),
         })
         .unwrap();
     }

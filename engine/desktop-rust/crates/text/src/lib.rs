@@ -5,35 +5,71 @@
 //!
 //! - 整形: 断片の列を 1 つの段落として parley に渡す。断片の番号は parley の「ブラシ」に持たせ、
 //!   クラスタのバイト位置から「何番目の断片の何文字目か」を引く (文字送りがそれで隠す)。
-//! - フォント: 今はシステムの日本語のゴシック体 ([`DEFAULT_FAMILIES`]) を日本語のロケールで使う
-//!   (ゲームに同梱したフォントの登録は後で。`docs/biwa-distribution-targets.md` のフォントの節)。
+//! - フォント: 断片の候補の列 (`core::font`) を前から探し、無い字は次の候補、最後はシステムの日本語のゴシック体
+//!   ([`default_families`]) で描く。日本語のロケールで整形する。
+//!   - 同梱したフォントファイルは、初めて使われたときに `assets/` から読み、ファイルの組ごとに
+//!     衝突しない名前 (`biwa-asset-N`) で fontique に登録する (端末のフォントと同名でも混ざらない)。
+//!     太さ・斜体はファイル自身の値を fontique が読む。
+//!   - 汎用ファミリーは OS ごとの和文の書体に寄せる ([`generic_families`])。
 //! - 改行: UAX #14 に禁則処理 (`kinsoku.rs`) を重ねる。
 //! - ラスタライズ: swash でアルファだけの画像にする。可変フォントの座標と疑似ボールドは、
 //!   整形したときの情報を鍵ごとに覚えておいて使う。
 
 mod kinsoku;
 
-/// 既定のフォント (CSS の font-family の書き方)。
+/// 既定のフォント (どの候補にも無い字はこれで描く)。`sans-serif` と同じ。
 ///
 /// Windows の sans-serif は Arial で、日本語は DirectWrite の代替 (Yu Gothic UI) になる。
 /// Yu Gothic UI は仮名が詰まった (プロポーショナルな) UI 用の書体で、ノベルの本文には向かないので、
 /// 仮名が全角の幅の書体を先に挙げる (日本語の Windows の Chromium / WebView2 の既定に近い)。
 /// macOS / Linux はシステムの sans-serif の代替 (Hiragino / Noto Sans CJK など) で全角の幅になる。
-#[cfg(windows)]
-const DEFAULT_FAMILIES: &str = "Yu Gothic, Meiryo, sans-serif";
-#[cfg(target_os = "macos")]
-const DEFAULT_FAMILIES: &str = "Hiragino Sans, Hiragino Kaku Gothic ProN, sans-serif";
-#[cfg(not(any(windows, target_os = "macos")))]
-const DEFAULT_FAMILIES: &str = "sans-serif";
+fn default_families() -> Vec<FontFamilyName<'static>> {
+    generic_families(GenericFamily::SansSerif)
+}
+
+/// 汎用ファミリーの実体。OS の汎用ファミリーの前に、その OS の和文の書体を挙げる。
+fn generic_families(generic: GenericFamily) -> Vec<FontFamilyName<'static>> {
+    use FontFamilyName::Generic;
+    let named = |names: &[&'static str]| names.iter().map(|n| FontFamilyName::named(n)).collect::<Vec<_>>();
+    let (names, generic): (Vec<FontFamilyName<'static>>, _) = match generic {
+        GenericFamily::SansSerif => (
+            if cfg!(windows) {
+                named(&["Yu Gothic", "Meiryo"])
+            } else if cfg!(target_os = "macos") {
+                named(&["Hiragino Sans", "Hiragino Kaku Gothic ProN"])
+            } else {
+                Vec::new()
+            },
+            ParleyGeneric::SansSerif,
+        ),
+        GenericFamily::Serif => (
+            if cfg!(windows) {
+                named(&["Yu Mincho", "MS Mincho"])
+            } else if cfg!(target_os = "macos") {
+                named(&["Hiragino Mincho ProN"])
+            } else {
+                Vec::new()
+            },
+            ParleyGeneric::Serif,
+        ),
+        // 和文は列の最後の既定 (ゴシック体) が受け持つ。
+        GenericFamily::Monospace => (Vec::new(), ParleyGeneric::Monospace),
+    };
+    names.into_iter().chain([Generic(generic)]).collect()
+}
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 
+use biwa_player_core::font::{FontCandidate, FontStack, GenericFamily};
 use biwa_player_core::text::{
     GlyphImage, GlyphKey, GlyphRasterizer, ParagraphStyle, ShapedGlyph, ShapedText, TextShaper,
     TextSpan, TextAlign};
+use parley::fontique::{Blob, FontInfoOverride, GenericFamily as ParleyGeneric};
 use parley::{
     Alignment, AlignmentOptions, CHROMIUM_LINE_BREAK_OVERRIDE, FontContext, FontData, FontFamily,
-    FontWeight, Language, Layout, LayoutContext, LineBreakContext,
+    FontFamilyName, FontWeight, Language, Layout, LayoutContext, LineBreakContext,
     LineBreakOverrideFn, LineHeight, PositionedLayoutItem, StyleProperty,
 };
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
@@ -70,6 +106,10 @@ pub struct TextSystem {
     font_ids: HashMap<(u64, u32), u32>,
     variants: HashMap<(u32, u16), Variant>,
     japanese: Language,
+    /// 同梱したフォントを読む場所 (パッケージの `assets/`)。
+    asset_root: Option<PathBuf>,
+    /// 同梱したフォントファイルの組 → 登録した名前。1 つも読めなかった組は `None` (警告は 1 度だけ)。
+    asset_families: HashMap<Vec<String>, Option<String>>,
 }
 
 impl Default for TextSystem {
@@ -89,7 +129,60 @@ impl TextSystem {
             font_ids: HashMap::new(),
             variants: HashMap::new(),
             japanese: Language::parse("ja").expect("`ja` is a valid language tag"),
+            asset_root: None,
+            asset_families: HashMap::new(),
         }
+    }
+
+    /// 同梱したフォントを読む場所 (パッケージの `assets/`)。無ければ同梱したフォントは使えず、次の候補に落ちる。
+    pub fn set_asset_root(&mut self, root: Option<PathBuf>) {
+        self.asset_root = root;
+    }
+
+    /// 候補の列を parley の family の列にする。最後にエンジンの既定を付ける。
+    fn families(&mut self, stack: Option<&FontStack>) -> FontFamily<'static> {
+        let mut names = Vec::new();
+        for candidate in stack.map_or(&[][..], |s| &s.candidates[..]) {
+            match candidate {
+                FontCandidate::Files(paths) => {
+                    if let Some(name) = self.asset_family(paths) {
+                        names.push(FontFamilyName::Named(name.into()));
+                    }
+                }
+                FontCandidate::Generic(generic) => names.extend(generic_families(*generic)),
+            }
+        }
+        names.extend(default_families());
+        FontFamily::List(names.into())
+    }
+
+    /// 同梱したフォントファイルの組を登録し、その名前を返す (登録済みならそれを返す)。
+    fn asset_family(&mut self, paths: &[String]) -> Option<String> {
+        if let Some(name) = self.asset_families.get(paths) {
+            return name.clone();
+        }
+        let name = format!("biwa-asset-{}", self.asset_families.len());
+        let mut registered = false;
+        for path in paths {
+            let Some(root) = &self.asset_root else {
+                eprintln!("[biwa] no assets directory; the font \"{path}\" is not used");
+                continue;
+            };
+            match std::fs::read(root.join(path)) {
+                Ok(bytes) => {
+                    let info = FontInfoOverride { family_name: Some(&name), ..Default::default() };
+                    if self.fonts.collection.register_fonts(Blob::new(Arc::new(bytes)), Some(info)).is_empty() {
+                        eprintln!("[biwa] not a TrueType / OpenType font: \"{path}\"");
+                    } else {
+                        registered = true;
+                    }
+                }
+                Err(e) => eprintln!("[biwa] failed to read the font \"{path}\": {e}"),
+            }
+        }
+        let name = registered.then_some(name);
+        self.asset_families.insert(paths.to_vec(), name.clone());
+        name
     }
 
     fn font_id(&mut self, font: &FontData) -> u32 {
@@ -124,11 +217,16 @@ impl TextShaper for TextSystem {
             start = end;
         }
 
+        // フォントの候補の列は builder を作る前に解く (同梱したフォントの登録で `self.fonts` を使うため)。
+        let default_family = self.families(None);
+        let span_families: Vec<Option<FontFamily<'static>>> =
+            spans.iter().map(|s| s.style.family.as_deref().map(|stack| self.families(Some(stack)))).collect();
+
         let layout: Layout<SpanTag> = {
             // 大きさは物理ピクセルで受け取っているので、parley の側の倍率は 1。
             let mut builder = self.layouts.ranged_builder(&mut self.fonts, &text, 1.0, true);
             builder.set_line_break_override(Some(LINE_BREAKS));
-            builder.push_default(StyleProperty::FontFamily(FontFamily::Source(DEFAULT_FAMILIES.into())));
+            builder.push_default(StyleProperty::FontFamily(default_family));
             builder.push_default(StyleProperty::Locale(Some(self.japanese.clone())));
             // 段落の文字の大きさ。これを渡さないと parley の既定 (16 物理ピクセル) になり、
             // 縮めて描くと行の高さがそこで止まって縮まなくなる。
@@ -144,10 +242,8 @@ impl TextShaper for TextSystem {
                     StyleProperty::FontWeight(FontWeight::new(f32::from(span.style.weight))),
                     range.clone(),
                 );
-                if let Some(family) = &span.style.family {
-                    // CSS の font-family と同じ書き方 (候補をカンマで並べる)。見つからなければ既定のフォントに落ちる。
-                    let source = format!("{family}, {DEFAULT_FAMILIES}");
-                    builder.push(StyleProperty::FontFamily(FontFamily::Source(source.into())), range.clone());
+                if let Some(family) = &span_families[i] {
+                    builder.push(StyleProperty::FontFamily(family.clone()), range.clone());
                 }
             }
             builder.build(&text)
@@ -378,4 +474,56 @@ mod tests {
         assert_eq!(image.alpha.len(), (image.width * image.height) as usize);
         assert!(image.alpha.iter().any(|a| *a > 128));
     }
+
+    /// テスト用に同梱したフォント (Courier Prime。SIL OFL。`tests/fonts/OFL.txt`)。
+    fn with_test_fonts() -> TextSystem {
+        let mut t = TextSystem::new();
+        t.set_asset_root(Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests")));
+        t
+    }
+
+    fn styled(text: &str, weight: u16, font: &str) -> TextSpan {
+        let family = FontStack::parse(font).unwrap().map(Arc::new);
+        TextSpan { text: text.into(), style: TextStyle { size: 20.0, weight, color: Color::WHITE, family } }
+    }
+
+    const COURIER: &str = "files\tfonts/CourierPrime-Regular.ttf\tfonts/CourierPrime-Bold.ttf";
+
+    fn advances(shaped: &ShapedText) -> Vec<f32> {
+        shaped.glyphs.windows(2).map(|w| w[1].x - w[0].x).collect()
+    }
+
+    /// 同梱したフォントで整形される (Courier Prime は等幅なので `i` も `W` も同じ送り幅になる)。
+    #[test]
+    fn shapes_with_a_bundled_font() {
+        let mut t = with_test_fonts();
+        let bundled = t.shape(&[styled("iiWW", 400, COURIER)], paragraph(1000.0));
+        let a = advances(&bundled);
+        assert!(a.iter().all(|x| (x - a[0]).abs() < 0.01), "not monospaced: {a:?}");
+        let system = t.shape(&[span("iiWW", 20.0)], paragraph(1000.0));
+        assert_ne!(bundled.glyphs[0].key.font, system.glyphs[0].key.font);
+    }
+
+    /// 太さ違いのファイルを同じファミリーに入れると、要求した太さのファイルが選ばれる (疑似ボールドにならない)。
+    #[test]
+    fn picks_the_bold_file_for_bold_text() {
+        let mut t = with_test_fonts();
+        let shaped = t.shape(&[styled("a", 400, COURIER), styled("a", 700, COURIER)], paragraph(1000.0));
+        let (regular, bold) = (shaped.glyphs[0].key, shaped.glyphs[1].key);
+        assert_ne!(regular.font, bold.font);
+        assert!(!t.variants[&(bold.font, 700)].embolden);
+    }
+
+    /// 同梱したフォントに無い字 (仮名) は次の候補、最後は既定のフォントで描く。読めないファイルは飛ばす。
+    #[test]
+    fn falls_back_per_character_and_skips_missing_files() {
+        let mut t = with_test_fonts();
+        let shaped = t.shape(&[styled("aあ", 400, COURIER)], paragraph(1000.0));
+        assert_eq!(shaped.glyphs.len(), 2);
+        assert_ne!(shaped.glyphs[0].key.font, shaped.glyphs[1].key.font);
+
+        let missing = t.shape(&[styled("a", 400, "files\tfonts/missing.ttf\ngeneric\tserif")], paragraph(1000.0));
+        assert_eq!(missing.glyphs.len(), 1);
+    }
+
 }

@@ -7,6 +7,7 @@
 //! 座標と大きさはすべて**物理ピクセル**である (HiDPI でも文字をぼかさないため)。
 //! 論理ピクセルからの換算はエンジンが済ませてから渡す。
 
+use crate::font::SharedFontStack;
 use crate::geometry::Color;
 
 /// 断片の書式。
@@ -17,8 +18,8 @@ pub struct TextStyle {
     /// 100〜900。
     pub weight: u16,
     pub color: Color,
-    /// フォント名 (CSS の font-family と同じく、カンマ区切りで候補を並べてよい)。`None` はシステムの sans-serif。
-    pub family: Option<String>,
+    /// フォントの候補の列。`None` はエンジンの既定 (sans-serif)。どの候補にも無い字も既定で描く。
+    pub family: Option<SharedFontStack>,
 }
 
 /// 書式付きの断片。
