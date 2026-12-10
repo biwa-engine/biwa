@@ -4,6 +4,7 @@ This Biwa example project `example` contains various forms of products like:
 - Source code
 - Asset files
   - Images (Illustrations)
+  - Fonts
   - Audio
     - Character voice sounds
     - Background music (BGM)
@@ -64,6 +65,20 @@ credit: VOICEVOX:四国めたん
 
 downloaded from: https://voicevox.hiroshiba.jp/
 
+
+## Asset files - Fonts
+
+### Kiwi Maru
+
+files: assets/fonts/KiwiMaru-Regular.ttf
+
+title: Kiwi Maru (Regular)
+
+credit: Copyright 2020 The Kiwi Maru Project Authors (https://github.com/Kiwi-KawagotoKajiru/Kiwi-Maru)
+
+license: SIL Open Font License, Version 1.1 (the full text is in assets/fonts/OFL.txt)
+
+downloaded from: https://github.com/google/fonts/tree/main/ofl/kiwimaru (https://fonts.google.com/specimen/Kiwi+Maru)
 
 ## Source Code
 

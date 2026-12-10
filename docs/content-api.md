@@ -264,6 +264,7 @@ sys_content_push_text(
   size_value: f32,  // 単位に対する値
   weight: u32,      // 100 ~ 900
   r: u32, g: u32, b: u32, a: u32,  // 各 0 ~ 255
+  font: String,     // フォントの候補の列 (`ui-api.md` のフォント)。空なら MessageArea の `text_font` を受け継ぐ
 );
 // italic などの装飾はまだ運ばない (「装飾をどう運ぶか」を参照)。
 //
@@ -983,6 +984,10 @@ fn scale_size(content: Content, mul: Float) -> Content {
 | 太さ   | `weighted(c, TextWeight)` | `bold` / `light`                      |
 | 大きさ | `sized(c, Float)`       | `big` (2 倍) / `small` (0.5 倍)        |
 | 速度   | `paced(c, Float)`       | `fast` (2 倍) / `slow` (0.5 倍)        |
+| フォント | `fonted(c, Font)`     | (無し)                                 |
+
+`fonted` を付けない部分は MessageArea (とその祖先、Window まで) の `text_font` を受け継ぐ
+(`ui-api.md` のフォント)。入れ子にすると色・太さと同じく外側が勝つ。
 
 使う側が `import std::game::content::red;` のように取り込む。
 埋め込み式は普通の式なので、名前解決も普通に働く。

@@ -14,6 +14,8 @@ import std::game::sound::SoundLoopRange;
 import std::game::image::Image;
 import std::game::color::Color;
 import std::game::color::Alpha;
+import std::game::font::Font;
+import std::game::font::FontFamily;
 import std::game::ui::UiElement;
 import std::game::ui::Window;
 import std::game::ui::Page;
@@ -62,6 +64,7 @@ import std::game::content::orange;
 import std::game::content::bold;
 import std::game::content::big;
 import std::game::content::slow;
+import std::game::content::fonted;
 
 [[serialize]]
 struct MyGameState {}
@@ -405,7 +408,9 @@ fn main() {
         padding_bottom(vh(1.0)).
         padding_left(vw(2.5)).
         padding_right(vw(2.5)).
-        background_color(Color::new(0, 0, 0, 191));
+        background_color(Color::new(0, 0, 0, 191)).
+        // 本文はゲームに同梱したフォント (Kiwi Maru) で出す。無い字は既定のゴシック体に落ちる。
+        text_font(Font::new(FontFamily::from_file("fonts/KiwiMaru-Regular.ttf")));
     // 右上のメニューのボタン。
     let menu_button = Box::new().
         width(vw(12.0)).
@@ -449,6 +454,8 @@ fn main() {
     // Window の寿命のものなので、`Game` は `WindowHandle` 経由でこれを共有する。
     Window::new(scene_page, Vec::new()).
         config(Config::new(DeveloperConfig::default())).
+        // UI 全体のフォント (書体は選定中なので、今は汎用の sans-serif)。
+        text_font(Font::new(FontFamily::sans_serif())).
         push(main_page).
         push(config_page).
         push(load_page).
@@ -522,6 +529,7 @@ scene prologue(g: MyGame) -> MyGame {{
     こんにちは。
     私は$red(bold("言葉 琵琶"))(ことのは びわ)。
     $big(slow(slow("ゆっくり大きく")))話すこともできます。 >>
+    $fonted("この部分", Font::new(FontFamily::serif()))だけ書体を変えることもできます。 >>
     #biwa.voice("sounds/voice/biwa/biwa-002-source-code-is.wav")
     ソースコードはこんな感じかな:
 

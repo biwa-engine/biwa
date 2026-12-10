@@ -86,8 +86,11 @@ Linux (WebKitGTK 2.52) ではゲームが動くことを確認済み。Windows /
 
 ### フォント
 
-- 配布物には同梱し、`FontFace` で登録する。Google Fonts は dev と Web 配信の便宜に留める。
-- 文字送りの前に読み込みを待つ (`document.fonts.load`)。
+- 配布物には同梱し、Web は `FontFace`、ネイティブは fontique に登録する。形式は TrueType / OpenType (`ui-api.md` のフォント)。
+- フォントの出どころは同梱したファイルと汎用ファミリー (serif / sans-serif / monospace) だけにした。
+  端末のフォントを名前で指定することと、Google Fonts などを実行時に読むことはしない (見た目が端末で変わる・外部と通信する)。
+  Google Fonts から取ってきて `assets/` に置く CLI の機能は後で考える。
+- 読み込みが終わるまでそのフォントの文字を出さず、文字送りも始めない (Web。ネイティブは同期的に読む)。
 - **コンパイラは scene の地の文をすべて知っている** ので、ビルド時に使う文字だけへフォントを subset できる
   (日本語フォントの数 MB → 数百 KB)。
   プレイヤー名など実行時に決まる文字のために、補助として全体 (または JIS 第 1 水準) を持つ二段構えにする。
@@ -103,7 +106,7 @@ Linux (WebKitGTK 2.52) ではゲームが動くことを確認済み。Windows /
 - それまでは、**ネイティブの余地を残すために今からできること** を守る:
   - syscall の ABI を base_engine に閉じ込める (std の整理で進めた方向)。
   - エンジンの UI を「DOM の便利さ」に頼りすぎない仕様にしておく。
-    例: UI の property を CSS の生の文字列で受けない (`text_font` が `font-family` にそのまま入る件)。
+    例: UI の property を CSS の生の文字列で受けない (`text_font` が `font-family` にそのまま入っていた件は、候補の列の型にして解消した)。
   - メディアの API を Web 固有の概念 (DOM 要素など) で定義しない。
 
 ## 進め方
