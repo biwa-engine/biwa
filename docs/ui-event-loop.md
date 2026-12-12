@@ -65,6 +65,10 @@ fn start_game(window: WindowHandle, save: Option[SaveData]) {
 - ゲームの中の待ち (`>>`・選択・演出の終わり) も UI のイベントを配る。Page を重ねている間は、ゲームの入力 (進む・バックログなど) と
   オートの時間切れを使わない。押したときの動きを持つ要素へのクリックは「進む」に使わない。
 - セーブは `window.save_slots()` (`save-data.md`)。
+- `window.previous_page() -> Option[PageRef]`: 今見せている画面の 1 つ前の画面。`PageRef::Page(name)` か
+  `PageRef::Scene` (ゲームの画面)。起動して最初の画面なら `None`。`on_load` の中で、どこから来たかで動きを変えるのに使う
+  (例はタイトル側の Page を行き来する間 BGM を流し続ける)。ゲームの手前に Page を重ねると前は `Scene` になり、
+  重ねていた Page が隠れる (ゲームに戻る・ゲームが終わる) と、ゲームの画面に移ったと数える。
 
 ## 入力 UI
 

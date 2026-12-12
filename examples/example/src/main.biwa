@@ -21,6 +21,7 @@ import std::game::ui::UiElement;
 import std::game::ui::Window;
 import std::game::ui::Page;
 import std::game::ui::ScenePage;
+import std::game::ui::PageRef;
 import std::game::ui::Box;
 import std::game::ui::Link;
 import std::game::ui::Vertical;
@@ -213,6 +214,18 @@ fn load_slot(window: WindowHandle, slot: String) {
 // 唯一の entrypoint
 // アプリ起動時に一番最初に呼び出される
 // ウィンドウ生成を記述するべき
+// タイトル側の Page で流す BGM。ゲームが流していた BGM があれば止めて、初めから流す。
+fn play_title_bgm(window: WindowHandle) {
+    let bgm = window.sound().buses().bgm();
+    bgm.stop_all(ms(0));
+    let _playing = bgm.play(
+        Sound::new("sounds/bgm/Free_BGM_Tr13.mp3",
+            Volume::db(-4.0),
+            SoundPosition::center(),
+            SoundLoopRange::whole()),
+        SoundPlayback::forever());
+}
+
 fn main() {
     // let title_box = Box::new().
     //     width(vw(80.0)).
@@ -292,24 +305,18 @@ fn main() {
         into();
     let main_page = Page::new("main", Vec::of(main_menu)).
         on_load(fn (window: WindowHandle) {
-            // TODO: fn WindowHandle.last_page() -> Option[String]
-            //   が導入されたらscene以外のPageで1つのBGMを流す
-            // window.
-            //     sound().
-            //     buses().
-            //     bgm().
-            //     stop_all(ms(0));
-            // window.
-            //     sound().
-            //     buses().
-            //     bgm().
-            //     play(
-            //         Sound::new("sounds/bgm/Free_BGM_Tr13.mp3",
-            //         Volume::db(-4.0),
-            //         SoundPosition::center(),
-            //         SoundLoopRange::whole()),
-            //         SoundPlayback::forever(),
-            //     );
+            // タイトル側の Page (main・config・load) を行き来する間は、同じ BGM を途切れずに流し続ける。
+            // 前が Page ならもう流れているので何もしない。起動した直後 (前が無い) か、
+            // ゲームから戻った (前がゲームの画面) ときだけ流し始める。
+            match window.previous_page() {
+                Some(previous) => {
+                    match previous {
+                        PageRef::Page(_) => {},
+                        PageRef::Scene => { play_title_bgm(window); },
+                    }
+                },
+                None => { play_title_bgm(window); },
+            }
         });
   
     // config ページ
@@ -487,13 +494,9 @@ fn main() {
         scene_message_area.message_area_id(),
         Vec::of(scene_page_body),
     ).on_load(fn (window: WindowHandle, save: Option[SaveData]) {
-        // TODO:
-        // window.
-        //     sound().
-        //     buses().
-        //     bgm().
-        //     stop_all(ms(0));
-        
+        // タイトルの BGM を止める (ゲームの BGM は scene が流す)。
+        window.sound().buses().bgm().stop_all(ms(0));
+
         // ゲームの画面を見せたときに呼ばれる。
         // ここでゲームを始め、終わったらタイトルに戻る。
         match save {
