@@ -211,9 +211,6 @@ fn load_slot(window: WindowHandle, slot: String) {
     }
 }
 
-// 唯一の entrypoint
-// アプリ起動時に一番最初に呼び出される
-// ウィンドウ生成を記述するべき
 // タイトル側の Page で流す BGM。ゲームが流していた BGM があれば止めて、初めから流す。
 fn play_title_bgm(window: WindowHandle) {
     let bgm = window.sound().buses().bgm();
@@ -226,6 +223,9 @@ fn play_title_bgm(window: WindowHandle) {
         SoundPlayback::forever());
 }
 
+// 唯一の entrypoint
+// アプリ起動時に一番最初に呼び出される
+// ウィンドウ生成を記述するべき
 fn main() {
     // let title_box = Box::new().
     //     width(vw(80.0)).
@@ -308,14 +308,23 @@ fn main() {
             // タイトル側の Page (main・config・load) を行き来する間は、同じ BGM を途切れずに流し続ける。
             // 前が Page ならもう流れているので何もしない。起動した直後 (前が無い) か、
             // ゲームから戻った (前がゲームの画面) ときだけ流し始める。
-            match window.previous_page() {
+            if match window.previous_page() {
                 Some(previous) => {
                     match previous {
-                        PageRef::Page(_) => {},
-                        PageRef::Scene => { play_title_bgm(window); },
+                        PageRef::Page(_) => FALSE,
+                        PageRef::Scene => TRUE,
                     }
                 },
-                None => { play_title_bgm(window); },
+                None => TRUE,
+            } {
+                let bgm = window.sound().buses().bgm();
+                bgm.stop_all(ms(0));
+                let _playing = bgm.play(
+                    Sound::new("sounds/bgm/FreeBGM_The_setting_sun.mp3",
+                        Volume::db(0.0),
+                        SoundPosition::center(),
+                        SoundLoopRange::whole()),
+                    SoundPlayback::forever());
             }
         });
   
@@ -695,7 +704,7 @@ scene ending(g: MyGame) -> MyGame {{
     Credit:
     - キャラクターイラスト: 立ち絵素材　女性20（パーカーワンピ） / わたおきば($aqua("https://wataokiba.net/"))
     - 背景イラスト: 田舎道２（日中） / みんちりえ（ $aqua("https://min-chi.material.jp/") ）
-    - BGM: フリーＢＧＭ 「新たな一日」,「夕焼けが染まる頃」 / d-elf.com
+    - BGM: フリーＢＧＭ 「新たな一日」,「夕焼けが染まる頃」,「夕日の向こうに」 / d-elf.com
     - キャラクターボイス: VOICEVOX:四国めたん
     - フォント: HackGen35(白源/HackGen) / Yuko OTAWARA, KiwiMaru / The Kiwi Maru Project
     >>
