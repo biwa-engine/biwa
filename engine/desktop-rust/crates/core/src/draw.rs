@@ -11,6 +11,8 @@ use crate::text::GlyphKey;
 pub enum DrawItem {
     /// 塗りつぶした矩形。
     Rect { rect: Rect, color: Color },
+    /// 角を丸めた矩形 (`radius` は左上・右上・右下・左下の半径。物理ピクセル)。`border` が 0 なら塗りつぶし、正ならその太さの枠だけを描く。
+    RoundedRect { rect: Rect, color: Color, radius: [f32; 4], border: f32 },
     /// グリフ。`x` / `y` はベースライン上の位置。
     Glyph { key: GlyphKey, x: f32, y: f32, color: Color },
     /// 画像。中心と大きさで置き、中心のまわりに回す。画像がまだ無ければ描かない。
@@ -24,9 +26,18 @@ pub enum DrawItem {
         rotation: f32,
         /// 0〜1。
         alpha: f32,
+        /// 角丸の枠 (この外は描かない)。UI の背景画像を角丸の箱で切るのに使う。
+        mask: Option<RoundedMask>,
     },
     /// これ以降に描くものを `Some` の範囲の中だけに切る (`None` で切らない)。
     Clip(Option<Rect>),
+}
+
+/// 角丸の矩形の枠 (物理ピクセル)。`radius` は左上・右上・右下・左下の半径。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoundedMask {
+    pub rect: Rect,
+    pub radius: [f32; 4],
 }
 
 /// 1 フレームぶんの描画の指示。

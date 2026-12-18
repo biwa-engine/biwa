@@ -29,6 +29,8 @@ pub enum Syscall {
         g: i32,
         b: i32,
         a: i32,
+        /// フォントの候補の列 ([`crate::font`] の形式)。空なら MessageArea の `text_font` を受け継ぐ。
+        font: String,
     },
     /// 積まれた content を出し始める。
     ContentFlush { ui: UiId },

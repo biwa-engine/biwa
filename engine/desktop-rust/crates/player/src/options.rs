@@ -175,7 +175,9 @@ impl Gesture {
             Gesture::Wheel(n) => engine.wheel(n, 0),
             Gesture::ClickElement(name) => {
                 if !engine.click_element(0, &name) {
-                    eprintln!("[biwa] --inputs: no ui element has the id `{name}`");
+                    // 何も起こらないと待ちが終わらないので、代わりに Enter を押す。
+                    eprintln!("[biwa] --inputs: no ui element has the id `{name}`; pressing Enter instead");
+                    Gesture::Key(0x28).apply(engine);
                 }
             }
             Gesture::Close => engine.close_requested(),

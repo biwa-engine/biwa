@@ -24,6 +24,12 @@ struct Instance {
     @location(4) mode: u32,
     // 回転 (ラジアン、画面の上で時計回りが正)。
     @location(5) angle: f32,
+    // 角丸の半径と枠の太さ (物理ピクセル)。塗りの矩形だけが使う。枠が 0 なら塗りつぶし。
+    // 左上・右上・右下・左下の半径。
+    @location(6) radius: vec4<f32>,
+    @location(7) border: f32,
+    // 角丸の枠の中心と半分の大きさ (cx, cy, hw, hh。center と同じ座標)。
+    @location(8) mask: vec4<f32>,
 };
 
 struct VertexOut {
@@ -31,6 +37,11 @@ struct VertexOut {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) @interpolate(flat) mode: u32,
+    // 角丸の枠の中心からの位置 (物理ピクセル)。
+    @location(3) local: vec2<f32>,
+    @location(4) @interpolate(flat) half: vec2<f32>,
+    @location(5) @interpolate(flat) radius: vec4<f32>,
+    @location(6) @interpolate(flat) border: f32,
 };
 
 @vertex
@@ -45,7 +56,8 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOut {
     let local = (corner - vec2(0.5, 0.5)) * instance.size;
     let c = cos(instance.angle);
     let s = sin(instance.angle);
-    let pixel = globals.origin + instance.center + vec2(c * local.x - s * local.y, s * local.x + c * local.y);
+    let placed = instance.center + vec2(c * local.x - s * local.y, s * local.x + c * local.y);
+    let pixel = globals.origin + placed;
     let ndc = vec2(pixel.x / globals.size.x * 2.0 - 1.0, 1.0 - pixel.y / globals.size.y * 2.0);
 
     var out: VertexOut;
@@ -53,18 +65,45 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOut {
     out.uv = mix(instance.uv.xy, instance.uv.zw, corner);
     out.color = instance.color;
     out.mode = instance.mode;
+    out.local = placed - instance.mask.xy;
+    out.half = instance.mask.zw;
+    out.radius = instance.radius;
+    out.border = instance.border;
     return out;
+}
+
+// 中心が原点、半分の大きさ `half`、角の半径 `r` の矩形までの符号付き距離。
+fn rounded_box(p: vec2<f32>, half: vec2<f32>, r: f32) -> f32 {
+    let rr = min(r, min(half.x, half.y));
+    let q = abs(p) - half + vec2(rr);
+    return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rr;
 }
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // サンプリングは分岐の外で行う (一様でない制御の中でのサンプリングは許されない)。
     let texel = textureSample(tex, tex_sampler, in.uv);
+    // 角丸の枠の中の割合 (枠を使わなければ 1)。
+    var mask = 1.0;
+    if in.mode != 1u && (any(in.radius > vec4(0.0)) || in.border > 0.0) {
+        // 角丸の矩形の符号付き距離 (内側が負)。境目の 1 ピクセルでなめらかにする。
+        // 点のある象限の角の半径を使う (y は下が正: 上半分が y < 0)。
+        var r = in.radius.x;
+        if in.local.x >= 0.0 && in.local.y < 0.0 { r = in.radius.y; }
+        if in.local.x >= 0.0 && in.local.y >= 0.0 { r = in.radius.z; }
+        if in.local.x < 0.0 && in.local.y >= 0.0 { r = in.radius.w; }
+        let outer = rounded_box(in.local, in.half, r);
+        mask = clamp(0.5 - outer, 0.0, 1.0);
+        if in.border > 0.0 {
+            let inner = rounded_box(in.local, in.half - vec2(in.border), max(r - in.border, 0.0));
+            mask = mask * clamp(0.5 + inner, 0.0, 1.0);
+        }
+    }
     if in.mode == 2u {
-        let a = texel.a * in.color.a;
+        let a = texel.a * in.color.a * mask;
         return vec4(texel.rgb * a, a);
     }
-    var coverage = 1.0;
+    var coverage = mask;
     if in.mode == 1u {
         coverage = texel.r;
     }

@@ -87,6 +87,8 @@ fn red[C: Into[Content]](content: C) -> Content {
 基本的にはコンパイラのための Content API に近いが、よりプリミティブである。
 特に、pushはメディアの種類ごとに syscall が異なるのは避けられない。
 
+(当初の案。いまの形は `content-api.md` の「エンジンの syscall」。`font` はフォントの候補の列になった)
+
 ```
 fn sys_content_push_text(
   message: String,

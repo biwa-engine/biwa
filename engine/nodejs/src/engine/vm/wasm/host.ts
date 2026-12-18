@@ -84,6 +84,7 @@ function createHandlers(): Record<string, SyscallHandler> {
       g: number,
       b: number,
       a: number,
+      font: string,
     ) =>
       pushContentText(
         uiId,
@@ -96,6 +97,7 @@ function createHandlers(): Record<string, SyscallHandler> {
         g,
         b,
         a,
+        font,
       ),
 
     sys_content_flush: (uiId: number) => flushContent(uiId),

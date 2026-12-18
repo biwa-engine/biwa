@@ -443,10 +443,13 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
          r: i32,
          g: i32,
          b: i32,
-         a: i32|
+         a: i32,
+         font_ptr: i32,
+         font_len: i32|
          -> Result<()> {
             traced(&mut caller, |caller| {
                 let text = read_str(caller, text_ptr, text_len)?;
+                let font = read_str(caller, font_ptr, font_len)?;
                 caller.data_mut().cast(Syscall::ContentPushText {
                     ui: ui as u32,
                     text,
@@ -458,6 +461,7 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
                     g,
                     b,
                     a,
+                    font,
                 });
                 Ok(())
             })

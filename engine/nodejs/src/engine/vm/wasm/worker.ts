@@ -249,17 +249,23 @@ function syscall(
   if (FS_SYSCALLS.has(name)) {
     return fsSyscall(name, channel, memory);
   }
-  const at = STRING_ARGS[name];
+  const positions = STRING_ARGS[name];
   const inner = kindedSyscall(name, kind, channel) as (...args: unknown[]) => unknown;
-  if (at === undefined) {
+  if (positions === undefined) {
     return inner as WebAssembly.ImportValue;
   }
+  // 後ろから置き換える (前の対を先に縮めると、後ろの位置がずれる)。
+  const descending = [...positions].sort((a, b) => b - a);
   // 文字列の `(ptr, byte_len)` を、呼ばれたその場で JS の文字列にする (`STRING_ARGS`)。
   return ((...args: unknown[]): unknown => {
-    const ptr = args[at] as number;
-    const len = args[at + 1] as number;
-    const text = decoder.decode(memory().subarray(ptr, ptr + len));
-    return inner(...args.slice(0, at), text, ...args.slice(at + 2));
+    let out = args;
+    for (const at of descending) {
+      const ptr = out[at] as number;
+      const len = out[at + 1] as number;
+      const text = decoder.decode(memory().subarray(ptr, ptr + len));
+      out = [...out.slice(0, at), text, ...out.slice(at + 2)];
+    }
+    return inner(...out);
   }) as WebAssembly.ImportValue;
 }
 

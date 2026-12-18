@@ -8,7 +8,12 @@
  *
  * 描き始める時機は std が決める。`push()` は積むだけで何も起きず、
  * `flush()` で初めて文字送りが始まる。`clear()` も std からしか呼ばれない。
+ *
+ * 同梱したフォントの読み込みが終わるまでは、文字を描かず文字送りも始めない
+ * (`engine/ui/fonts.ts`。3 秒経てば代わりのフォントで出す)。
  */
+
+import { fontRegistry, type FontStack } from "../engine/ui/fonts";
 
 /** 1 つの content。値はすべて解決済みの絶対値である。 */
 export interface TextFragment {
@@ -26,6 +31,8 @@ export interface TextFragment {
   g: number;
   b: number;
   a: number;
+  /** フォントの候補の列。`null` なら MessageArea の `text_font` を受け継ぐ。 */
+  font: FontStack | null;
 }
 
 /**
@@ -63,6 +70,9 @@ export class TextBox {
   private cursor = 0;
   private carry = 0;
 
+  /** 読み込みを待っているフォントの組の数。0 でなければ文字を隠し、送りを進めない。 */
+  private waitingFonts = 0;
+
   /**
    * 親 (UI Element `MessageArea` の DOM) の内側 (padding の内側) を埋める。
    *
@@ -70,14 +80,17 @@ export class TextBox {
    * background_color ...) が決める。TextBox 自身は枠の見た目を持たない。
    * 絶対配置にしないのは、親の padding を効かせるためである。
    */
-  constructor() {
+  /** MessageArea (とその祖先) の `text_font`。 */
+  private readonly inheritedFont: () => FontStack | null;
+
+  constructor(inheritedFont: () => FontStack | null = () => null) {
+    this.inheritedFont = inheritedFont;
     this.element = document.createElement("div");
     this.element.style.cssText = `
       width: 100%;
       height: 100%;
       color: #fff;
       font-size: 18px;
-      line-height: 1.8;
       box-sizing: border-box;
       overflow-y: auto;
     `;
@@ -100,10 +113,19 @@ export class TextBox {
    * 続きとしてそのまま繋がる。
    */
   flush(): void {
+    const stacks = [this.inheritedFont(), ...this.pending.map((f) => f.font)];
     for (const fragment of this.pending) {
       this.revealing.push(mount(this.textEl, fragment));
     }
     this.pending = [];
+    if (stacks.some((s) => fontRegistry.isPending(s))) {
+      this.waitingFonts += 1;
+      this.textEl.style.visibility = "hidden";
+      void fontRegistry.ready(stacks).then(() => {
+        this.waitingFonts -= 1;
+        if (this.waitingFonts === 0) this.textEl.style.visibility = "";
+      });
+    }
   }
 
   /** 枠を空にする。積んだだけでまだ出していないものも捨てる。 */
@@ -153,6 +175,8 @@ export class TextBox {
    * 1 箇所に集めておくためである。
    */
   update(deltaMs: number): void {
+    // フォントが届くまで送りを始めない (届いてから最初の文字が出る)。
+    if (this.waitingFonts > 0) return;
     let seconds = deltaMs / 1000;
 
     while (this.cursor < this.revealing.length) {
@@ -215,6 +239,7 @@ function mount(parent: HTMLElement, fragment: TextFragment): RevealedFragment {
 
   span.style.fontSize = `${fragment.sizeValue}${unit}`;
   span.style.fontWeight = String(fragment.weight);
+  if (fragment.font !== null) span.style.fontFamily = fontRegistry.css(fragment.font);
   span.style.color =
     `rgba(${fragment.r}, ${fragment.g}, ${fragment.b}, ${fragment.a / 255})`;
 

@@ -157,7 +157,8 @@ export const ALLOC_SPACE: Record<string, string> = {
 };
 
 /**
- * 文字列を取る syscall で、`(ptr, byte_len)` の対が始まる引数の位置 (0 始まり)。
+ * 文字列を取る syscall で、`(ptr, byte_len)` の対が始まる引数の位置 (0 始まり。wasm から見た並びでの位置)。
+ * 文字列を 2 つ以上取るものは、その位置をすべて挙げる。
  *
  * 文字列は wasm の線形メモリ上の UTF-8 で、`[ptr, ptr + byte_len)` にある。
  * 静的なもの (リテラル) は静的プール `[0, __biwa_static_end)`、動的なものはスクラッチ領域にあり、
@@ -167,12 +168,13 @@ export const ALLOC_SPACE: Record<string, string> = {
  *
  * 型で見分けないのは、i32 の並びのどこが文字列かを wasm の型からは判別できないからである。
  */
-export const STRING_ARGS: Record<string, number> = {
-  sys_content_push_text: 1,
-  sys_canvas_object_create: 1,
-  sys_ui_set_property_with_string: 5,
-  sys_sound_object_create: 0,
-  sys_sound_preload: 0,
+export const STRING_ARGS: Record<string, readonly number[]> = {
+  // text と font。
+  sys_content_push_text: [1, 11],
+  sys_canvas_object_create: [1],
+  sys_ui_set_property_with_string: [5],
+  sys_sound_object_create: [0],
+  sys_sound_preload: [0],
 };
 
 

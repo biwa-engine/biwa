@@ -166,6 +166,8 @@ impl Player {
             renderer.clear_images();
         }
 
+        // 同梱したフォントは、初めて使われたときに text が `assets/` から読む (登録したものは次のゲームでも使い回す)。
+        self.text.set_asset_root(self.game.assets.clone());
         self.images = self.game.assets.clone().and_then(|dir| {
             let waker = self.waker.clone();
             ImageLoader::new(dir, move || waker.wake())

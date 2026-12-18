@@ -406,7 +406,7 @@ fn do_tree(&mut self, bb: BasicBlock) -> Vec<Structured> {
 
 - 数値 (`sys_ui_set_property`): `TextSize=12` (unit+value, Width と同じ形),
   `TextWeight=13` (100〜900, val_u1 のみ), `TextColor=14` (r,g,b,a)
-- 文字列 (`sys_ui_set_property_with_string`): `Text=102`, `TextFont=103`,
+- 文字列 (`sys_ui_set_property_with_string`): `Text=102`, `TextFont=103` (ABI 8 からフォントの候補の列。`ui-api.md` のフォント),
   `BackgroundImage=104`, `Image=105`
 - Element kind: `Image=7`
 

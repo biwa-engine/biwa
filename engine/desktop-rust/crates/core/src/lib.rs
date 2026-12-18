@@ -11,6 +11,7 @@
 //! - [`ui`]: UI Element の木 (Page の切り替え・Link・SceneStartButton・文字の書式の継承)
 //! - [`layout`]: UI のレイアウトのインターフェース
 //! - [`text`]: 文字の整形とラスタライズのインターフェース
+//! - [`font`]: フォントの候補の列 (`text_font`)
 //! - [`draw`]: 描画の指示
 
 pub mod automation;
@@ -21,6 +22,7 @@ pub mod engine;
 pub mod geometry;
 pub mod image;
 pub mod event;
+pub mod font;
 pub mod sound;
 pub mod layout;
 pub mod syscall;

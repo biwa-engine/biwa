@@ -10,6 +10,7 @@
 
 import { TextBox } from "../../components/TextBox";
 import { resolveAssetUrl } from "../api/assets";
+import { DEFAULT_FONT_CSS, fontRegistry, parseFontStack, type FontStack } from "./fonts";
 import {
   ElementKind,
   isKnownElementKind,
@@ -32,8 +33,10 @@ interface UiNode {
    * 上書き・削除のときに古いキーを引くのに使う。
    */
   idKey: string | null;
-  /** `visibility: hidden` か。hidden の部分木は見えず、当たらない (場所は占める)。 */
+  /** `visibility` が visible でないか。hidden / collapsed の部分木は見えず、当たらない。 */
   hidden: boolean;
+  /** 作ったときの `display` (collapsed をやめたときに戻す)。 */
+  readonly baseDisplay: string;
   /**
    * `MessageArea` が持つ Message Window の実体。それ以外では `null`。
    * Content API はこれに出力する。
@@ -44,6 +47,8 @@ interface UiNode {
    * (`textContent` を書くと子が消えるため)。まだ設定されていなければ `null`。
    */
   textEl: HTMLElement | null;
+  /** `text_font` (フォントの候補の列)。子に受け継ぐ (DOM では CSS の継承)。設定されていなければ `null`。 */
+  font: FontStack | null;
   /**
    * 重なりの高さ。親の値を引き継ぎ、`Layers` の子だけは
    * 「Layers の値 + push された順番 (0 始まり)」になる。Layers の子の DOM の `z-index` に使う。
@@ -73,12 +78,9 @@ function childCapacity(kind: number): ChildCapacity {
     case ElementKind.Window:
     case ElementKind.Page:
     case ElementKind.Layers:
-    case ElementKind.Horizontal:
-    case ElementKind.Vertical:
+    case ElementKind.Box:
     case ElementKind.HorizontalGrid:
       return "many";
-    case ElementKind.Box:
-      return "single";
     default:
       // Image / Canvas / MessageArea や、まだ知らない kind はここに来る。子は持てない。
       return "none";
@@ -108,8 +110,11 @@ export class UIObjects {
    * すべての MessageArea に効かせる。毎回 `nodes` を舐めないよう別に持つ。
    */
   private readonly messageAreas = new Set<UiNode>();
+  /** フォントの読み込みを待つために文字を隠している要素。 */
+  private readonly fontHidden = new Set<HTMLElement>();
   constructor(root: HTMLElement) {
     this.root = root;
+    fontRegistry.onChange(() => this.refreshFontGates());
   }
 
   /**
@@ -154,27 +159,24 @@ export class UIObjects {
   }
 
   /**
-   * 画面の (`clientX`, `clientY`) にある、一番深い (そのうち一番手前の) UI Element の ui_id。無ければ `null`。
+   * 画面の (`clientX`, `clientY`) にある、一番手前に描かれた見えている Element の ui_id。無ければ `null`。
    *
+   * 描く順 (親の後に子、先に積んだ子の後に後から積んだ子) で最後に当たったものを選ぶ。ネイティブの当たり判定と同じ。
    * Element は `pointer-events: none` のものもあるので、`elementFromPoint` ではなく範囲で調べる。
    * `visibility: hidden` の部分木は当たらない。
    */
   hitTest(clientX: number, clientY: number): number | null {
     let best: UiNode | null = null;
-    let bestDepth = -1;
-    const visit = (node: UiNode, depth: number): void => {
+    const visit = (node: UiNode): void => {
       if (node.hidden) return;
       const r = node.dom.getBoundingClientRect();
       const inside = clientX >= r.left && clientX < r.right && clientY >= r.top && clientY < r.bottom;
-      // 子が親の外にはみ出すこともあるので、外でも子は見る。後に積んだ子ほど手前。
-      if (inside && depth >= bestDepth && node.kind !== ElementKind.Window) {
-        best = node;
-        bestDepth = depth;
-      }
-      for (const child of node.children) visit(child, depth + 1);
+      // 子が親の外にはみ出すこともあるので、外でも子は見る。
+      if (inside && node.kind !== ElementKind.Window) best = node;
+      for (const child of node.children) visit(child);
     };
     for (const node of this.nodes.values()) {
-      if (node.kind === ElementKind.Window) visit(node, 0);
+      if (node.kind === ElementKind.Window) visit(node);
     }
     return best === null ? null : (best as UiNode).id;
   }
@@ -250,7 +252,9 @@ export class UIObjects {
       return;
     }
 
-    const textBox = kind === ElementKind.MessageArea ? new TextBox() : null;
+    // Message Window の文字は、断片が指定しなければ MessageArea (とその祖先) のフォントを受け継ぐ。
+    const textBox =
+      kind === ElementKind.MessageArea ? new TextBox(() => this.effectiveFont(this.nodes.get(id))) : null;
     const dom = createDom(kind);
     if (textBox !== null) {
       dom.appendChild(textBox.element);
@@ -264,8 +268,10 @@ export class UIObjects {
       children: [],
       idKey: null,
       hidden: false,
+      baseDisplay: dom.style.display,
       textBox,
       textEl: null,
+      font: null,
       z: 0,
     };
     this.nodes.set(id, node);
@@ -301,9 +307,11 @@ export class UIObjects {
     }
 
     if (kind === PropertyKind.Visibility) {
-      // 子は `visibility` を受け継ぐ (子に `visible` を明示しない限り)。
+      // 子は `visibility` を受け継ぐ (子に `visible` を明示しない限り)。collapsed は場所も取らない。
       node.hidden = valU1 !== 0;
-      node.dom.style.visibility = node.hidden ? "hidden" : "";
+      node.dom.style.visibility = valU1 === 1 ? "hidden" : "";
+      // collapsed をやめたら、作ったときの `display` (`createDom`) に戻す。
+      node.dom.style.display = valU1 === 2 ? "none" : node.baseDisplay;
       return;
     }
 
@@ -392,6 +400,35 @@ export class UIObjects {
 
   // --- 内部 -----------------------------------------------------------------
 
+  /** 自分か祖先の `text_font`。無ければ `null` (エンジンの既定)。 */
+  private effectiveFont(node: UiNode | undefined): FontStack | null {
+    for (let n = node ?? null; n !== null; n = n.parent) {
+      if (n.font !== null) return n.font;
+    }
+    return null;
+  }
+
+  /**
+   * 読み込み中の同梱したフォントで描かれる文字を隠し、読み込みが終わったものを戻す
+   * (CSS の `font-display: block` と同じ。`engine/ui/fonts.ts`)。
+   * フォント・文字・木の形が変わったときと、読み込みの状態が変わったときに呼ぶ。
+   */
+  private refreshFontGates(): void {
+    if (!fontRegistry.anyPending() && this.fontHidden.size === 0) return;
+    for (const node of this.nodes.values()) {
+      const el = node.textEl;
+      if (el === null) continue;
+      const pending = fontRegistry.isPending(this.effectiveFont(node));
+      if (pending && !this.fontHidden.has(el)) {
+        el.style.visibility = "hidden";
+        this.fontHidden.add(el);
+      } else if (!pending && this.fontHidden.has(el)) {
+        el.style.visibility = "";
+        this.fontHidden.delete(el);
+      }
+    }
+  }
+
   private attach(parent: UiNode, child: UiNode): void {
     if (child.parent !== null) {
       this.detachFromParent(child);
@@ -399,6 +436,8 @@ export class UIObjects {
     parent.children.push(child);
     child.parent = parent;
     parent.dom.appendChild(child.dom);
+    // 受け継ぐフォントが変わる。
+    this.refreshFontGates();
     // 子の部分木はすでに組み上がっている (create → property → push_child の順) ので、
     // 繋がった時点で部分木ごと重なりの高さを決め直す。
     this.assignZ(child, zOfChild(parent, parent.children.length - 1));
@@ -427,12 +466,13 @@ export class UIObjects {
    * 普通の親の中では高さ指定の無い Element は中身の高さになる。
    * 「Layers の親の中にいるのと同じ配置」にするため、縦は `start` にする
    * (横は普通の親の中と同じく幅いっぱいに伸びる)。
+   * ただし Page (親いっぱいに広がる要素) は縦も伸ばす (`start` にすると中身の高さになり、背景が途中で切れる)。
    */
   private assignZ(node: UiNode, z: number): void {
     node.z = z;
     if (node.parent?.kind === ElementKind.Layers) {
       node.dom.style.gridArea = "1 / 1";
-      node.dom.style.alignSelf = "start";
+      node.dom.style.alignSelf = node.kind === ElementKind.Page ? "" : "start";
       node.dom.style.zIndex = String(z);
     }
     node.children.forEach((child, index) => {
@@ -450,6 +490,7 @@ export class UIObjects {
       this.idsByName.delete(node.idKey);
     }
     this.messageAreas.delete(node);
+    if (node.textEl !== null) this.fontHidden.delete(node.textEl);
     this.nodes.delete(node.id);
   }
 
@@ -466,7 +507,9 @@ export class UIObjects {
         this.setText(node, valS);
         return;
       case PropertyKind.TextFont:
-        node.dom.style.fontFamily = valS;
+        node.font = parseFontStack(valS);
+        node.dom.style.fontFamily = node.font === null ? "" : fontRegistry.css(node.font);
+        this.refreshFontGates();
         return;
       case PropertyKind.BackgroundImage:
         node.dom.style.backgroundColor = "";
@@ -504,7 +547,12 @@ export class UIObjects {
     }
     if (node.textEl === null) {
       node.textEl = document.createElement("span");
+      // はみ出した文字は既定で切る (`text_overflow`。切るのは文字だけで、子は切らない)。flex の中で小さくなれる。
+      node.textEl.style.overflow = "var(--biwa-text-overflow, hidden)";
+      node.textEl.style.minHeight = "0";
+      node.textEl.style.minWidth = "0";
       node.dom.prepend(node.textEl);
+      this.refreshFontGates();
     }
     node.textEl.textContent = text;
   }
@@ -546,6 +594,10 @@ function createDom(kind: number): HTMLElement {
         inset: "0",
         // クリックは DOM では受けない。押された位置の要素は `hitTest` が決める (`api/event.ts`)。
         pointerEvents: "none",
+        // 行の高さの既定。どのフォントでも同じ高さになるよう固定の倍率にする (ネイティブと同じ。`line_height` で変えられる)。
+        lineHeight: "1.2",
+        // 書体の既定 (ネイティブと同じ sans-serif の並び。`text_font` で変えられる)。ブラウザの既定は明朝 (serif) のことが多い。
+        fontFamily: DEFAULT_FONT_CSS,
       });
     case ElementKind.Page:
       // 親いっぱいに広がる。どの Page を見せるかは std が `visibility` で決める。
@@ -554,16 +606,9 @@ function createDom(kind: number): HTMLElement {
         inset: "0",
       });
     case ElementKind.Box:
+      // flex の箱。並べる向きは `Direction` (既定は縦)。
       return styled(document.createElement("div"), {
         position: "relative",
-      });
-    case ElementKind.Horizontal:
-      return styled(document.createElement("div"), {
-        display: "flex",
-        flexDirection: "row",
-      });
-    case ElementKind.Vertical:
-      return styled(document.createElement("div"), {
         display: "flex",
         flexDirection: "column",
       });
@@ -684,6 +729,57 @@ function applyNumericProperty(
     case PropertyKind.TextColor:
       node.dom.style.color = `rgba(${valU1}, ${valU2}, ${valU3}, ${valU4 / 255})`;
       return;
+    case PropertyKind.TextAlign:
+      node.dom.style.textAlign = valU1 === 1 ? "center" : valU1 === 2 ? "right" : "left";
+      return;
+    case PropertyKind.Align: {
+      const value = ALIGN_VALUES[valU1];
+      if (!isFlexContainer(node) || value === undefined) {
+        console.error(`[biwa] "align" ${valU1} is not meaningful on ui element ${node.id}`);
+        return;
+      }
+      node.dom.style.alignItems = value;
+      return;
+    }
+    case PropertyKind.Justify: {
+      const value = JUSTIFY_VALUES[valU1];
+      if (!isFlexContainer(node) || value === undefined) {
+        console.error(`[biwa] "justify" ${valU1} is not meaningful on ui element ${node.id}`);
+        return;
+      }
+      node.dom.style.justifyContent = value;
+      return;
+    }
+    case PropertyKind.BorderWidth:
+      node.dom.style.borderStyle = "solid";
+      node.dom.style.borderWidth = nonPercentSizeToCss(valU1, valF);
+      return;
+    case PropertyKind.BorderColor:
+      node.dom.style.borderColor = `rgba(${valU1}, ${valU2}, ${valU3}, ${valU4 / 255})`;
+      return;
+    case PropertyKind.CornerRadius: {
+      const radius = nonPercentSizeToCss(valU1, valF);
+      const corners = valU2 === 0 ? 0b1111 : valU2;
+      if (corners & 1) node.dom.style.borderTopLeftRadius = radius;
+      if (corners & 2) node.dom.style.borderTopRightRadius = radius;
+      if (corners & 4) node.dom.style.borderBottomRightRadius = radius;
+      if (corners & 8) node.dom.style.borderBottomLeftRadius = radius;
+      return;
+    }
+    case PropertyKind.Direction:
+      if (node.kind !== ElementKind.Box) {
+        console.error(`[biwa] "direction" property is only meaningful on Box (ui element ${node.id})`);
+        return;
+      }
+      node.dom.style.flexDirection = valU1 === 1 ? "row" : "column";
+      return;
+    case PropertyKind.TextOverflow:
+      // 子に受け継がせるため、CSS のカスタムプロパティに置く (文字の要素がそれを読む。`setText`)。
+      node.dom.style.setProperty("--biwa-text-overflow", valU1 === 1 ? "visible" : "hidden");
+      return;
+    case PropertyKind.LineHeight:
+      node.dom.style.lineHeight = valF > 0 ? String(valF) : "normal";
+      return;
     default:
       // `isKnownNumericProperty` を先に通しているので、ここには来ない想定。
       console.error(`[biwa] unhandled numeric ui property: ${kind}`);
@@ -693,6 +789,20 @@ function applyNumericProperty(
   // 符号付きの位置指定などを足すときのために syscall のシグネチャには残してある。
   void valI1;
   void valI2;
+}
+
+/** `align` の値 (`align-items`)。 */
+const ALIGN_VALUES = ["flex-start", "center", "flex-end", "stretch"];
+/** `justify` の値 (`justify-content`)。 */
+const JUSTIFY_VALUES = ["flex-start", "center", "flex-end", "space-between", "space-around", "space-evenly"];
+
+function isFlexContainer(node: UiNode): boolean {
+  return node.kind === ElementKind.Box;
+}
+
+/** 枠線の太さ・角丸。percent は受け付けない (0 にする。ネイティブと同じ)。 */
+function nonPercentSizeToCss(unit: number, value: number): string {
+  return unit === Unit.Percent ? "0" : sizeToCss(unit, value);
 }
 
 function sizeToCss(unit: number, value: number): string {
