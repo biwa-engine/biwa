@@ -56,6 +56,8 @@ impl Hash for Ty {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TyKind {
     Int,
+    /// 符号なし 32 bit 整数。wasm では `Int` と同じ `i32` で、演算の命令 (`div_u` など) だけが違う。
+    Uint,
     Float,
     Bool,
 
@@ -204,6 +206,7 @@ impl TyKind {
     pub fn is_duplicated_for_impl_genarg(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Int, Self::Int) => true,
+            (Self::Uint, Self::Uint) => true,
             (Self::Float, Self::Float) => true,
             (Self::Bool, Self::Bool) => true,
             (Self::Void, Self::Void) => true,
@@ -278,6 +281,7 @@ impl TyKind {
                     .collect(),
             }),
             Self::Int
+            | Self::Uint
             | Self::Float
             | Self::Bool
             | Self::Void
@@ -314,9 +318,13 @@ impl TyKind {
                     .map(|aty| aty.embody_by_loc_gen_ty_id(assigns))
                     .collect(),
             }),
-            Self::Int | Self::Float | Self::Bool | Self::Void | Self::Infer(_) | Self::Gen(_) => {
-                self
-            }
+            Self::Int
+            | Self::Uint
+            | Self::Float
+            | Self::Bool
+            | Self::Void
+            | Self::Infer(_)
+            | Self::Gen(_) => self,
         }
     }
 
@@ -324,6 +332,7 @@ impl TyKind {
         match self {
             Self::Defined(defined_ty) => Some(defined_ty.def_id),
             Self::Int => Some(TyDefId::INT_TY_DEF_ID),
+            Self::Uint => Some(TyDefId::UINT_TY_DEF_ID),
             Self::Float => Some(TyDefId::FLOAT_TY_DEF_ID),
             Self::Bool => Some(TyDefId::BOOL_TY_DEF_ID),
             Self::Void => Some(TyDefId::VOID_TY_DEF_ID),
@@ -374,5 +383,9 @@ impl FnSignature {
 impl TyVar {
     pub fn new(id: usize) -> Self {
         Self(id)
+    }
+
+    pub fn value(&self) -> usize {
+        self.0
     }
 }

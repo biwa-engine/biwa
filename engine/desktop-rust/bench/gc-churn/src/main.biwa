@@ -59,7 +59,7 @@ fn churn_structs(n: Int) -> Int {
 }
 
 // struct を Vec に積み続ける (生き残る値が増えていく)。
-fn keep_structs(n: Int) -> Int {
+fn keep_structs(n: Int) -> Uint {
   let v = Vec::new();
   let i = 0;
   while i < n {

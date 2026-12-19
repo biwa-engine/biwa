@@ -14,6 +14,13 @@ pub enum Rvalue {
 
     UnaryOp(UnOp, Operand),
 
+    /// 数値の型の変換 (`x as T`)。変換元の型は被演算子の型で決まる。
+    ///
+    /// いまは `Int` / `Uint` / `Float` どうしだけ。意味は Rust の `as` と同じで、
+    /// 整数どうしはビット列をそのまま、浮動小数点から整数へは 0 方向への切り捨てで飽和する
+    /// (`NaN` は 0)。
+    Cast(Operand, biwac_hir::Ty),
+
     /// struct literal と enum のバリアント構築。
     ///
     /// フィールドは名前と値の組で持つ。
@@ -62,6 +69,8 @@ impl Operand {
 #[derive(Debug, Clone)]
 pub enum Const {
     Int(i64),
+    /// `Uint` の値。整数リテラルの型が `Uint` に決まったもの。
+    Uint(u64),
     Float(f64),
     Bool(bool),
 
@@ -90,11 +99,20 @@ pub enum BinOp {
     Le,
     Gt,
     Ge,
+    BitAnd,
+    BitOr,
+    BitXor,
+    /// 左シフト。シフト量は下位 5 bit を使う (wasm と同じ)。
+    Shl,
+    /// 右シフト。左辺が `Int` なら算術シフト、`Uint` なら論理シフト。
+    Shr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnOp {
     Neg,
+    /// `Bool` の論理否定。
+    Not,
 }
 
 /// 文字列リテラルの番号。

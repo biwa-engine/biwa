@@ -60,9 +60,9 @@ impl<'src> NovelSourceStream<'src> {
                                 let expr = self.consume_expression()?;
 
                                 if let NCodeTokenOption::Some(t) = self.peek_token()?.cloned()
-                                    && let NCodeTkKind::MarkAssign = t.kind
+                                    && let Some(op) = assign_operator(&t.kind)
                                 {
-                                    // <primary> "=" <expression>
+                                    // <primary> ( "=" | <compound-assign> ) <expression>
                                     self.next_token()?;
 
                                     if let Exprs::Primary(dst) = expr {
@@ -76,6 +76,7 @@ impl<'src> NovelSourceStream<'src> {
                                             stmts: vec![NovelStmt::Assign(AssignStmt {
                                                 span: Span::merge(&dst.span(), &src.span()),
                                                 dst,
+                                                op,
                                                 src,
                                             })],
                                         })
@@ -130,4 +131,24 @@ impl<'src> NovelSourceStream<'src> {
             NCodeTokenOption::None { .. } => Ok(()),
         }
     }
+}
+
+/// 代入の記号なら、その演算子 (`=` は `None`、`+=` は `Some(Add)` など)。
+fn assign_operator(kind: &NCodeTkKind) -> Option<Option<biwac_ast::BinOperator>> {
+    use NCodeTkKind as K;
+    use biwac_ast::BinOperator as B;
+    Some(match kind {
+        K::MarkAssign => None,
+        K::MarkPlusAssign => Some(B::Add),
+        K::MarkMinusAssign => Some(B::Sub),
+        K::MarkAsteriskAssign => Some(B::Mul),
+        K::MarkSlashAssign => Some(B::Div),
+        K::MarkPercentAssign => Some(B::Mod),
+        K::MarkAmpersandAssign => Some(B::BitAnd),
+        K::MarkPipeAssign => Some(B::BitOr),
+        K::MarkCaretAssign => Some(B::BitXor),
+        K::MarkShlAssign => Some(B::Shl),
+        K::MarkShrAssign => Some(B::Shr),
+        _ => return None,
+    })
 }

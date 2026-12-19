@@ -438,7 +438,7 @@ impl<'a> Emitter<'a> {
 
     fn wasm_ty(&self, ty: &Ty) -> Result<String, WasmError> {
         Ok(match &ty.kind {
-            TyKind::Int | TyKind::Bool => "i32".to_string(),
+            TyKind::Int | TyKind::Uint | TyKind::Bool => "i32".to_string(),
             TyKind::Float => "f32".to_string(),
             TyKind::Defined(dt) => {
                 let key = TyInstanceKey {
@@ -1064,14 +1064,25 @@ impl<'a> Emitter<'a> {
                     let _ = writeln!(out, "{pad}i32.sub");
                 }
             }
+            // `Bool` は 0 / 1 の `i32` なので、0 との比較が否定になる。
+            Rvalue::UnaryOp(UnOp::Not, op) => {
+                self.emit_operand(out, op, body, depth)?;
+                let _ = writeln!(out, "{pad}i32.eqz");
+            }
             Rvalue::BinaryOp(op, l, r) => {
-                let is_float = matches!(
-                    self.operand_ty(l, body).map(|t| t.kind.clone()),
-                    Some(TyKind::Float)
-                );
+                // 演算の種類は左辺の型で決まる (シフトの右辺は左辺と型が違いうる)。
+                let kind = NumKind::of(self.operand_ty(l, body).map(|t| t.kind));
                 self.emit_operand(out, l, body, depth)?;
                 self.emit_operand(out, r, body, depth)?;
-                let _ = writeln!(out, "{pad}{}", bin_op(*op, is_float));
+                let _ = writeln!(out, "{pad}{}", bin_op(*op, kind));
+            }
+            Rvalue::Cast(op, to) => {
+                let from = NumKind::of(self.operand_ty(op, body).map(|t| t.kind));
+                let to = NumKind::of(Some(to.kind.clone()));
+                self.emit_operand(out, op, body, depth)?;
+                if let Some(instr) = cast_instr(from, to) {
+                    let _ = writeln!(out, "{pad}{instr}");
+                }
             }
             Rvalue::Aggregate(kind, members) => {
                 // struct.new はフィールドの宣言順に積む。
@@ -1214,6 +1225,9 @@ impl<'a> Emitter<'a> {
                 Some(PlaceElem::Downcast(_)) => return None,
             }),
             Operand::Const(Const::Int(_)) => Some(Ty::new(TyKind::Int, biwac_span::Span::dummy())),
+            Operand::Const(Const::Uint(_)) => {
+                Some(Ty::new(TyKind::Uint, biwac_span::Span::dummy()))
+            }
             Operand::Const(Const::Float(_)) => {
                 Some(Ty::new(TyKind::Float, biwac_span::Span::dummy()))
             }
@@ -1265,6 +1279,11 @@ impl<'a> Emitter<'a> {
                 Const::Int(v) => {
                     let _ = writeln!(out, "{pad}i32.const {v}");
                 }
+                // 32 bit に収まる値を、ビット列はそのままに符号つきで書く
+                // (wasm の `i32` には符号の区別が無い)。
+                Const::Uint(v) => {
+                    let _ = writeln!(out, "{pad}i32.const {}", *v as u32 as i32);
+                }
                 Const::Float(v) => {
                     let _ = writeln!(out, "{pad}f32.const {v}");
                 }
@@ -1303,35 +1322,84 @@ impl<'a> Emitter<'a> {
     }
 }
 
-fn bin_op(op: BinOp, is_float: bool) -> &'static str {
-    if is_float {
-        match op {
+/// 数値の演算で命令を選ぶための型の種類。`Bool` は `Int` と同じ命令で扱う。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumKind {
+    Int,
+    Uint,
+    Float,
+}
+
+impl NumKind {
+    fn of(kind: Option<TyKind>) -> Self {
+        match kind {
+            Some(TyKind::Float) => Self::Float,
+            Some(TyKind::Uint) => Self::Uint,
+            _ => Self::Int,
+        }
+    }
+}
+
+/// `as` の命令。整数どうしはビット列をそのまま使うので命令は無い。
+///
+/// 浮動小数点から整数へは Rust と同じく飽和させる (`trunc_sat`。範囲外は端に張り付き、`NaN` は 0)。
+fn cast_instr(from: NumKind, to: NumKind) -> Option<&'static str> {
+    match (from, to) {
+        (NumKind::Int, NumKind::Float) => Some("f32.convert_i32_s"),
+        (NumKind::Uint, NumKind::Float) => Some("f32.convert_i32_u"),
+        (NumKind::Float, NumKind::Int) => Some("i32.trunc_sat_f32_s"),
+        (NumKind::Float, NumKind::Uint) => Some("i32.trunc_sat_f32_u"),
+        (NumKind::Int | NumKind::Uint, NumKind::Int | NumKind::Uint)
+        | (NumKind::Float, NumKind::Float) => None,
+    }
+}
+
+fn bin_op(op: BinOp, kind: NumKind) -> &'static str {
+    match kind {
+        NumKind::Float => match op {
             BinOp::Add => "f32.add",
             BinOp::Sub => "f32.sub",
             BinOp::Mul => "f32.mul",
             BinOp::Div => "f32.div",
-            // 浮動小数点に剰余は無い。型検査が通っていれば現れない。
-            BinOp::Rem => "f32.div",
             BinOp::Eq => "f32.eq",
             BinOp::Ne => "f32.ne",
             BinOp::Lt => "f32.lt",
             BinOp::Le => "f32.le",
             BinOp::Gt => "f32.gt",
             BinOp::Ge => "f32.ge",
-        }
-    } else {
-        match op {
-            BinOp::Add => "i32.add",
-            BinOp::Sub => "i32.sub",
-            BinOp::Mul => "i32.mul",
-            BinOp::Div => "i32.div_s",
-            BinOp::Rem => "i32.rem_s",
-            BinOp::Eq => "i32.eq",
-            BinOp::Ne => "i32.ne",
-            BinOp::Lt => "i32.lt_s",
-            BinOp::Le => "i32.le_s",
-            BinOp::Gt => "i32.gt_s",
-            BinOp::Ge => "i32.ge_s",
+            // 浮動小数点に剰余とビット演算は無い。型検査が弾いている。
+            BinOp::Rem | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                unreachable!("compiler bug: `{op:?}` on `Float` passed the type check")
+            }
+        },
+        NumKind::Int | NumKind::Uint => {
+            let unsigned = kind == NumKind::Uint;
+            match op {
+                BinOp::Add => "i32.add",
+                BinOp::Sub => "i32.sub",
+                BinOp::Mul => "i32.mul",
+                BinOp::Eq => "i32.eq",
+                BinOp::Ne => "i32.ne",
+                BinOp::BitAnd => "i32.and",
+                BinOp::BitOr => "i32.or",
+                BinOp::BitXor => "i32.xor",
+                BinOp::Shl => "i32.shl",
+                BinOp::Div if unsigned => "i32.div_u",
+                BinOp::Div => "i32.div_s",
+                BinOp::Rem if unsigned => "i32.rem_u",
+                BinOp::Rem => "i32.rem_s",
+                BinOp::Lt if unsigned => "i32.lt_u",
+                BinOp::Lt => "i32.lt_s",
+                BinOp::Le if unsigned => "i32.le_u",
+                BinOp::Le => "i32.le_s",
+                BinOp::Gt if unsigned => "i32.gt_u",
+                BinOp::Gt => "i32.gt_s",
+                BinOp::Ge if unsigned => "i32.ge_u",
+                BinOp::Ge => "i32.ge_s",
+                // `Int` は算術シフト、`Uint` は論理シフト。
+                BinOp::Shr if unsigned => "i32.shr_u",
+                BinOp::Shr => "i32.shr_s",
+            }
         }
     }
 }
@@ -1406,7 +1474,7 @@ fn for_each_fn_def(body: &Body, mut f: impl FnMut(biwac_span::ValDefId, &biwac_m
         for stmt in &block.stmts {
             let StatementKind::Assign(_, rvalue) = &stmt.kind;
             match rvalue {
-                Rvalue::Use(op) | Rvalue::UnaryOp(_, op) => visit(op),
+                Rvalue::Use(op) | Rvalue::UnaryOp(_, op) | Rvalue::Cast(op, _) => visit(op),
                 Rvalue::BinaryOp(_, l, r) => {
                     visit(l);
                     visit(r);

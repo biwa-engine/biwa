@@ -255,6 +255,10 @@ fn expand_expr(expr: &mut Expr, aliases: &HashMap<TyDefId, TypeAliasDef>) {
             expand_expr(&mut b.left, aliases);
             expand_expr(&mut b.right, aliases);
         }
+        ExprVal::Cast(c) => {
+            expand_expr(&mut c.expr, aliases);
+            c.ty = expand_ty(c.ty.clone(), aliases);
+        }
     }
 }
 

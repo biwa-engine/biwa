@@ -31,6 +31,8 @@ pub struct ReturnStmt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssignStmt {
     pub dst: Primary,
+    /// 複合代入 (`dst op= src`) なら、その演算子。`=` なら `None`。
+    pub op: Option<crate::BinOperator>,
     pub src: Exprs,
     pub span: Span,
 }

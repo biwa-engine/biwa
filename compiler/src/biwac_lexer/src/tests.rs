@@ -167,3 +167,67 @@ fn string_literal_escapes() {
         Err(TokenizeError::UnknownEscape { found: 'u', .. })
     ));
 }
+
+/// 記号は最長一致で切る (`>>=` を `>>` と `=` に、`-->` を `-` と `->` に切らない)。
+#[test]
+fn operator_marks_take_the_longest_match() {
+    let modu = ModId::new_in_self(0);
+    let mut interner = IdentInterner::new();
+
+    let src = "! && || & | ^ << >> += -= *= /= %= &= |= ^= <<= >>= --> -> - > >= = == != as";
+    let kinds: Vec<TkKind> = crate::lex(&mut interner, modu, src)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            TkKind::MarkNot,
+            TkKind::MarkAndAnd,
+            TkKind::MarkOrOr,
+            TkKind::MarkAmpersand,
+            TkKind::MarkPipe,
+            TkKind::MarkCaret,
+            TkKind::MarkShl,
+            TkKind::MarkShr,
+            TkKind::MarkPlusAssign,
+            TkKind::MarkMinusAssign,
+            TkKind::MarkAsteriskAssign,
+            TkKind::MarkSlashAssign,
+            TkKind::MarkPercentAssign,
+            TkKind::MarkAmpersandAssign,
+            TkKind::MarkPipeAssign,
+            TkKind::MarkCaretAssign,
+            TkKind::MarkShlAssign,
+            TkKind::MarkShrAssign,
+            TkKind::MarkSceneArrow,
+            TkKind::MarkArrow,
+            TkKind::MarkMinus,
+            TkKind::MarkGreater,
+            TkKind::MarkGrtEq,
+            TkKind::MarkAssign,
+            TkKind::MarkEqual,
+            TkKind::MarkNotEq,
+            TkKind::KwAs,
+        ]
+    );
+
+    // 空白を挟まなくても同じ。`!` は識別子に食われない。
+    let kinds: Vec<TkKind> = crate::lex(&mut interner, modu, "!a&&b>>=c")
+        .unwrap()
+        .into_iter()
+        .map(|t| t.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            TkKind::MarkNot,
+            TkKind::Ident(interner.get_or_insert("a")),
+            TkKind::MarkAndAnd,
+            TkKind::Ident(interner.get_or_insert("b")),
+            TkKind::MarkShrAssign,
+            TkKind::Ident(interner.get_or_insert("c")),
+        ]
+    );
+}

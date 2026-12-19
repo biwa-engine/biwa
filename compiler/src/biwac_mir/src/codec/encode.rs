@@ -15,6 +15,7 @@ use crate::{
 #[derive(PartialEq, Eq, Hash)]
 enum TyEntry {
     Int,
+    Uint,
     Float,
     Bool,
     Void,
@@ -266,7 +267,12 @@ fn collect_ty_packages(ty: &Ty, ctx: &EncodeCtx, out: &mut BTreeSet<u32>) {
             }
             collect_ty_packages(&f.rty, ctx, out);
         }
-        TyKind::Int | TyKind::Float | TyKind::Bool | TyKind::Void | TyKind::Infer(_) => {}
+        TyKind::Int
+        | TyKind::Uint
+        | TyKind::Float
+        | TyKind::Bool
+        | TyKind::Void
+        | TyKind::Infer(_) => {}
     }
 }
 
@@ -292,7 +298,9 @@ fn collect_operand_packages(op: &Operand, ctx: &EncodeCtx, out: &mut BTreeSet<u3
 
 fn collect_rvalue_packages(rvalue: &Rvalue, ctx: &EncodeCtx, out: &mut BTreeSet<u32>) {
     match rvalue {
-        Rvalue::Use(op) | Rvalue::UnaryOp(_, op) => collect_operand_packages(op, ctx, out),
+        Rvalue::Use(op) | Rvalue::UnaryOp(_, op) | Rvalue::Cast(op, _) => {
+            collect_operand_packages(op, ctx, out)
+        }
         Rvalue::BinaryOp(_, l, r) => {
             collect_operand_packages(l, ctx, out);
             collect_operand_packages(r, ctx, out);
@@ -415,6 +423,7 @@ impl Encoder<'_> {
     fn intern_ty(&mut self, ty: &Ty) -> usize {
         let entry = match &ty.kind {
             TyKind::Int => TyEntry::Int,
+            TyKind::Uint => TyEntry::Uint,
             TyKind::Float => TyEntry::Float,
             TyKind::Bool => TyEntry::Bool,
             TyKind::Void => TyEntry::Void,
@@ -491,6 +500,7 @@ impl Encoder<'_> {
     fn render_ty_entry(&self, entry: &TyEntry) -> String {
         match entry {
             TyEntry::Int => "int".to_string(),
+            TyEntry::Uint => "uint".to_string(),
             TyEntry::Float => "float".to_string(),
             TyEntry::Bool => "bool".to_string(),
             TyEntry::Void => "void".to_string(),
@@ -547,6 +557,7 @@ impl Encoder<'_> {
             Operand::Place(p) => self.render_place(p),
             Operand::Const(c) => match c {
                 Const::Int(v) => format!("int:{v}"),
+                Const::Uint(v) => format!("uint:{v}"),
                 Const::Float(v) => format!("float:{v:?}"),
                 Const::Bool(v) => format!("bool:{v}"),
                 Const::Void => "void".to_string(),
@@ -633,6 +644,11 @@ impl Encoder<'_> {
                 let r = self.render_operand(r);
                 format!("{} {l} {r}", bin_op(*op))
             }
+            Rvalue::Cast(o, ty) => {
+                let o = self.render_operand(o);
+                let ty = self.intern_ty(ty);
+                format!("cast {o} {ty}")
+            }
             Rvalue::Aggregate(kind, members) => {
                 let def_id = kind.def_id();
                 let (pkg, sym) = self.ty_sym(&def_id);
@@ -712,6 +728,7 @@ impl Encoder<'_> {
 fn clone_ty_entry(entry: &TyEntry) -> TyEntry {
     match entry {
         TyEntry::Int => TyEntry::Int,
+        TyEntry::Uint => TyEntry::Uint,
         TyEntry::Float => TyEntry::Float,
         TyEntry::Bool => TyEntry::Bool,
         TyEntry::Void => TyEntry::Void,
@@ -750,11 +767,17 @@ pub(super) fn bin_op(op: BinOp) -> &'static str {
         BinOp::Le => "le",
         BinOp::Gt => "gt",
         BinOp::Ge => "ge",
+        BinOp::BitAnd => "and",
+        BinOp::BitOr => "or",
+        BinOp::BitXor => "xor",
+        BinOp::Shl => "shl",
+        BinOp::Shr => "shr",
     }
 }
 
 pub(super) fn un_op(op: UnOp) -> &'static str {
     match op {
         UnOp::Neg => "neg",
+        UnOp::Not => "not",
     }
 }

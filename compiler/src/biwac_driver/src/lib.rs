@@ -1094,7 +1094,8 @@ mod tests {
             | "fn_value_eq"
             | "fn_value_not_a_method"
             | "fn_lib"
-            | "fn_value_capture" => &["std"],
+            | "fn_value_capture"
+            | "operators" => &["std"],
             "fn_user" | "fn_user_scene" => &["std", "fn_lib"],
             "vis_dep_user" | "vis_dep_field_user" | "vis_dep_method_user" => &["vis_dep"],
             "imp_dep" => &["vis_dep"],
@@ -1573,7 +1574,7 @@ mod tests {
 
     fn is_concrete(ty: &biwac_hir::Ty) -> bool {
         match &ty.kind {
-            TyKind::Int | TyKind::Float | TyKind::Bool | TyKind::Void => true,
+            TyKind::Int | TyKind::Uint | TyKind::Float | TyKind::Bool | TyKind::Void => true,
             TyKind::Gen(_) | TyKind::LocGen(_) | TyKind::Infer(_) => false,
             TyKind::Defined(dt) => dt.genargs.iter().all(is_concrete),
             TyKind::Fn(f) => f.args.iter().all(is_concrete) && is_concrete(&f.rty),
@@ -2177,6 +2178,178 @@ mod tests {
         assert!(wat.contains("(elem declare func"), "{wat}");
         // 関数型のメンバは型付き関数参照のフィールドになる。
         assert!(wat.contains("(field $run (mut (ref null $__fn."), "{wat}");
+    }
+
+    /// 演算子 (論理・ビット・複合代入)、`as`、`Uint` (`~/memo/biwa-operators.md`)。
+    ///
+    /// wasm を作れること (検証を通ること) と、型ごとに命令を選び分けていることを見る。
+    /// 各関数の値は fixture のコメントにあり、ホストから呼んで確かめてある
+    /// (wasm を実行する仕組みがテストに無いので、ここでは命令までを見る)。
+    #[test]
+    fn operators_wasm_output() {
+        ensure_fixture_deps("operators");
+        let root = Path::new("../../assets/tests/operators");
+        with_build_lock(|_| {
+            compile(
+                root.to_path_buf(),
+                BuildOptions {
+                    force_rebuild: true,
+                    emit_mir: false,
+                    target: biwac_base::Target::Wasm,
+                },
+            )
+            .expect("wasm build of operators failed");
+        });
+
+        let dir = root
+            .join(biwac_base::BIWA_BUILD_DIRECTORY_NAME)
+            .join(biwac_base::Target::Wasm.build_subdir());
+        let wat = std::fs::read_to_string(dir.join("operators.wat")).expect(".wat was not written");
+        for instr in [
+            // `!`
+            "i32.eqz",
+            // ビット演算とシフト (`Int` は算術、`Uint` は論理の右シフト)
+            "i32.and",
+            "i32.or",
+            "i32.xor",
+            "i32.shl",
+            "i32.shr_s",
+            "i32.shr_u",
+            // `Uint` の割り算・剰余・比較
+            "i32.div_u",
+            "i32.rem_u",
+            "i32.gt_u",
+            // `as`
+            "i32.trunc_sat_f32_s",
+            "i32.trunc_sat_f32_u",
+            "f32.convert_i32_s",
+            "f32.convert_i32_u",
+        ] {
+            assert!(wat.contains(instr), "`{instr}` is not emitted:\n{wat}");
+        }
+    }
+
+    /// その場で作った 1 ファイルのパッケージ (依存は std だけ) をビルドする。
+    ///
+    /// 型エラーになるはずの小さなコードを、フィクスチャを増やさずに確かめるのに使う。
+    fn compile_snippet(name: &str, src: &str) -> Result<(), ()> {
+        let root = std::env::temp_dir()
+            .join(format!("biwac-snippet-{}", std::process::id()))
+            .join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join(biwac_base::METADATA_FILE_NAME),
+            format!(
+                r#"{{ "name": "{name}", "version": "0.1.0", "description": "snippet",
+                     "dependencies": [ {{ "name": "std", "version": {{ "min": "0.1.0", "max": "0.2.0" }} }} ] }}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(root.join("src").join("main.biwa"), src).unwrap();
+
+        let deps_dir = biwac_base::dependencies_dir(&root);
+        std::fs::create_dir_all(&deps_dir).unwrap();
+        let std_dir = Path::new("../../assets/tests/std").canonicalize().unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&std_dir, deps_dir.join("std")).unwrap();
+        #[cfg(not(unix))]
+        std::os::windows::fs::symlink_dir(&std_dir, deps_dir.join("std")).unwrap();
+
+        let result = with_build_lock(|_| {
+            compile(
+                root.clone(),
+                BuildOptions {
+                    force_rebuild: true,
+                    emit_mir: false,
+                    target: biwac_base::Target::Wasm,
+                },
+            )
+        });
+        let _ = std::fs::remove_dir_all(&root);
+        result
+    }
+
+    /// `main` だけを持つパッケージに `body` の関数を足したソース。
+    fn snippet_with(body: &str) -> String {
+        format!(
+            "import std::game::window::Window;\nfn main() {{ Window::new().show(); }}\n{body}\n"
+        )
+    }
+
+    #[test]
+    fn operator_type_errors() {
+        // (名前, 本体, 通るか)
+        let cases = [
+            // `Float` の剰余は無い (wasm にも命令が無い)。
+            ("float_rem", "fn f() -> Float { 1.5 % 1.0 }", false),
+            ("int_rem", "fn f() -> Int { 7 % 2 }", true),
+            // `Uint` に単項 `-` は使えない (Rust と同じ)。
+            ("uint_neg", "fn f(x: Uint) -> Uint { -x }", false),
+            // `!` は `Bool` だけ (整数のビット反転には使わない)。
+            ("not_int", "fn f() -> Int { !1 }", false),
+            ("not_bool", "fn f() -> Bool { !TRUE }", true),
+            // `&&` `||` は `Bool` だけ。
+            ("and_int", "fn f() -> Int { 1 && 2 }", false),
+            // ビット演算は整数だけ (`Bool` の短絡しない論理演算は入れていない)。
+            ("bitand_bool", "fn f() -> Bool { TRUE & FALSE }", false),
+            ("bitand_float", "fn f() -> Float { 1.0 & 2.0 }", false),
+            ("shl_float", "fn f() -> Float { 1.0 << 2 }", false),
+            ("shift_amount_float", "fn f() -> Int { 1 << 2.0 }", false),
+            // 左右の型は揃える (シフトを除く)。
+            (
+                "int_plus_uint",
+                "fn f(a: Int, b: Uint) -> Int { a + b }",
+                false,
+            ),
+            (
+                "int_shl_uint",
+                "fn f(a: Int, b: Uint) -> Int { a << b }",
+                true,
+            ),
+            // `as` は `Int` / `Uint` / `Float` どうしだけ。
+            ("cast_bool", "fn f() -> Int { TRUE as Int }", false),
+            ("cast_to_bool", "fn f() -> Bool { 1 as Bool }", false),
+            (
+                "cast_ok",
+                "fn f(a: Float) -> Uint { (a as Int) as Uint }",
+                true,
+            ),
+            // 整数リテラルは `Int` か `Uint` にしかならない。
+            (
+                "literal_as_bool",
+                "fn f() -> Bool { let b: Bool = 1; b }",
+                false,
+            ),
+            ("literal_as_float", "fn f() -> Float { 1 }", false),
+            (
+                "literal_as_uint",
+                "fn f() -> Uint { let u: Uint = 1; u + 2 }",
+                true,
+            ),
+            // 複合代入も演算子と同じ規則。
+            (
+                "compound_mixed",
+                "fn f(b: Uint) -> Int { let a = 1; a += b; a }",
+                false,
+            ),
+            (
+                "compound_shift_mixed",
+                "fn f(b: Uint) -> Int { let a = 1; a <<= b; a }",
+                true,
+            ),
+            (
+                "compound_float_rem",
+                "fn f() -> Float { let a = 1.5; a %= 1.0; a }",
+                false,
+            ),
+            // 比較は連鎖できない (構文エラー)。
+            ("chained", "fn f() -> Bool { 1 < 2 < 3 }", false),
+        ];
+        for (name, body, ok) in cases {
+            let result = compile_snippet(name, &snippet_with(body));
+            assert_eq!(result.is_ok(), ok, "{name}: `{body}`");
+        }
     }
 
     /// 関数型がパッケージをまたげること (ステップ 6)。

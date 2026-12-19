@@ -335,8 +335,22 @@ impl<'a> BodyBuilder<'a> {
             }
 
             Stmt::Assign(a) => {
-                let (bb, dest) = self.lower_assign_dst(bb, &a.dst, &a.src);
-                self.lower_expr_into(bb, dest, &a.src)
+                let (bb, dest) = self.lower_assign_dst(bb, &a.dst, a.dst_id);
+                match a.op {
+                    None => self.lower_expr_into(bb, dest, &a.src),
+                    // `dst op= src` は `dst = dst op src`。
+                    // 左辺の場所 (メンバの手前の式) は上で 1 度だけ評価してある。
+                    Some(op) => {
+                        let (bb, src) = self.lower_operand(bb, &a.src);
+                        self.push_assign(
+                            bb,
+                            dest.clone(),
+                            Rvalue::BinaryOp(bin_op(op), Operand::Place(dest), src),
+                            a.span.clone(),
+                        );
+                        bb
+                    }
+                }
             }
 
             Stmt::Return(r) => {
@@ -446,13 +460,12 @@ impl<'a> BodyBuilder<'a> {
 
     /// 代入文の左辺を場所にする。
     ///
-    /// 左辺には [`ExprId`] が振られていないので、
-    /// メンバの型は右辺の型から取る (単一化済みで一致する)。
+    /// 左辺は式ではないが、型推論が `dst_id` に型を記録している。
     fn lower_assign_dst(
         &mut self,
         bb: BasicBlock,
         dst: &Primary,
-        src: &Expr,
+        dst_id: ExprId,
     ) -> (BasicBlock, Place) {
         match dst {
             Primary::Variable(v) => match v.id {
@@ -463,7 +476,9 @@ impl<'a> BodyBuilder<'a> {
             },
             Primary::MemberAccess(m) => {
                 let (bb, base) = self.lower_place(bb, &m.left);
-                let ty = self.expr_ty(src);
+                let ty = self.expr_tys.get(&dst_id).cloned().unwrap_or_else(|| {
+                    panic!("compiler bug: type of an assignment destination {dst_id:?} is missing")
+                });
                 (bb, base.field(m.member.id, ty))
             }
             _ => panic!("compiler bug: assignment destination must be a variable or a member"),
@@ -513,7 +528,7 @@ impl<'a> BodyBuilder<'a> {
         if let ExprVal::Primary(primary) = &expr.expr {
             match primary {
                 Primary::Literal(l) => {
-                    if let Some(c) = self.lower_const(l) {
+                    if let Some(c) = self.lower_const(l, expr) {
                         return (bb, Operand::Const(c));
                     }
                 }
@@ -584,9 +599,15 @@ impl<'a> BodyBuilder<'a> {
 
     /// リテラルのうち、そのまま定数になるもの。
     /// struct literal は集約なので定数にならない。
-    fn lower_const(&mut self, literal: &Literal) -> Option<Const> {
+    ///
+    /// 整数リテラルは型推論が決めた型 (`Int` / `Uint`) の定数にする。
+    /// バックエンドは定数の種類から符号つきの命令か符号なしの命令かを選ぶ。
+    fn lower_const(&mut self, literal: &Literal, expr: &Expr) -> Option<Const> {
         match literal {
-            Literal::Integer(i) => Some(Const::Int(i.val as i64)),
+            Literal::Integer(i) => Some(match self.expr_ty(expr).kind {
+                TyKind::Uint => Const::Uint(i.val),
+                _ => Const::Int(i.val as i64),
+            }),
             Literal::Float(f) => Some(Const::Float(f.val)),
             Literal::Bool(b) => Some(Const::Bool(b.val)),
             Literal::String(s) => Some(Const::Str(self.strings.intern(&s.val))),
@@ -602,9 +623,15 @@ impl<'a> BodyBuilder<'a> {
                 let (bb, operand) = self.lower_operand(bb, &u.right);
                 let op = match u.op {
                     UnOperator::Neg => UnOp::Neg,
+                    UnOperator::Not => UnOp::Not,
                 };
                 self.push_assign(bb, dest, Rvalue::UnaryOp(op, operand), span);
                 bb
+            }
+
+            // 短絡評価。右辺は分岐の片側でだけ評価する。
+            ExprVal::Binary(b) if matches!(b.op, BinOperator::And | BinOperator::Or) => {
+                self.lower_short_circuit_into(bb, dest, b.op, &b.left, &b.right, span)
             }
 
             ExprVal::Binary(b) => {
@@ -615,8 +642,70 @@ impl<'a> BodyBuilder<'a> {
                 bb
             }
 
+            ExprVal::Cast(c) => {
+                let (bb, operand) = self.lower_operand(bb, &c.expr);
+                self.push_assign(bb, dest, Rvalue::Cast(operand, c.ty.clone()), span);
+                bb
+            }
+
             ExprVal::Primary(primary) => self.lower_primary_into(bb, dest, expr, primary),
         }
+    }
+
+    /// `a && b` / `a || b` を分岐にする。
+    ///
+    /// ```text
+    /// bb:     a を評価して分岐
+    ///   && : 真 -> rhs_bb, 偽 -> short_bb
+    ///   || : 真 -> short_bb, 偽 -> rhs_bb
+    /// rhs_bb:   dest = b       -> join
+    /// short_bb: dest = 偽 (&&) / 真 (||) -> join
+    /// ```
+    fn lower_short_circuit_into(
+        &mut self,
+        bb: BasicBlock,
+        dest: Place,
+        op: BinOperator,
+        left: &Expr,
+        right: &Expr,
+        span: Span,
+    ) -> BasicBlock {
+        let (bb, cond) = self.lower_operand(bb, left);
+
+        let rhs_bb = self.new_block();
+        let short_bb = self.new_block();
+        let join_bb = self.new_block();
+
+        let (targets, short_value) = match op {
+            BinOperator::And => (SwitchTargets::if_bool(rhs_bb, short_bb), false),
+            BinOperator::Or => (SwitchTargets::if_bool(short_bb, rhs_bb), true),
+            _ => unreachable!("compiler bug: `{op}` does not short-circuit"),
+        };
+        self.terminate(
+            bb,
+            TerminatorKind::SwitchInt {
+                discr: cond,
+                targets,
+            },
+            left.span(),
+        );
+
+        let rhs_end = self.lower_expr_into(rhs_bb, dest.clone(), right);
+        self.terminate(
+            rhs_end,
+            TerminatorKind::Goto { target: join_bb },
+            right.span(),
+        );
+
+        self.push_assign(
+            short_bb,
+            dest,
+            Rvalue::Use(Operand::Const(Const::Bool(short_value))),
+            span.clone(),
+        );
+        self.terminate(short_bb, TerminatorKind::Goto { target: join_bb }, span);
+
+        join_bb
     }
 
     fn lower_primary_into(
@@ -650,7 +739,7 @@ impl<'a> BodyBuilder<'a> {
 
             Primary::Literal(l) => {
                 let c = self
-                    .lower_const(l)
+                    .lower_const(l, expr)
                     .expect("compiler bug: struct literal is handled above");
                 self.push_assign(bb, dest, Rvalue::Use(Operand::Const(c)), span);
                 bb
@@ -1054,6 +1143,14 @@ fn bin_op(op: BinOperator) -> BinOp {
         BinOperator::Le => BinOp::Le,
         BinOperator::Eq => BinOp::Eq,
         BinOperator::Ne => BinOp::Ne,
+        BinOperator::BitAnd => BinOp::BitAnd,
+        BinOperator::BitOr => BinOp::BitOr,
+        BinOperator::BitXor => BinOp::BitXor,
+        BinOperator::Shl => BinOp::Shl,
+        BinOperator::Shr => BinOp::Shr,
+        BinOperator::And | BinOperator::Or => {
+            unreachable!("compiler bug: `&&` / `||` are lowered to branches")
+        }
         BinOperator::SceneChain => {
             unreachable!("compiler bug: `-->` must be rewritten to `scene_chain` by biwac_scene")
         }

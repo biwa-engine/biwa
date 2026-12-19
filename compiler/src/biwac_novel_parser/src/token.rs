@@ -34,6 +34,7 @@ pub enum NCodeTkKind {
     KwInt,                 // Int (reserved word of type)
     KwFloat,               // Float (reserved word of type)
     KwBool,                // Bool (reserved word of type)
+    KwAs,                  // as
     MarkLPare,             // (
     MarkRPare,             // )
     MarkLBrace,            // {
@@ -54,6 +55,22 @@ pub enum NCodeTkKind {
     MarkNotEq,             // !=
     MarkAssign,            // =
     MarkNot,               // !
+    MarkOrOr,              // ||
+    MarkPipe,              // |
+    MarkCaret,             // ^
+    MarkAndAnd,            // &&
+    MarkShl,               // <<
+    MarkShr,               // >>
+    MarkPlusAssign,        // +=
+    MarkMinusAssign,       // -=
+    MarkAsteriskAssign,    // *=
+    MarkSlashAssign,       // /=
+    MarkPercentAssign,     // %=
+    MarkAmpersandAssign,   // &=
+    MarkPipeAssign,        // |=
+    MarkCaretAssign,       // ^=
+    MarkShlAssign,         // <<=
+    MarkShrAssign,         // >>=
     MarkComma,             // ,
     MarkDot,               // .
     MarkArrow,             // ->
@@ -65,51 +82,68 @@ pub enum NCodeTkKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NCodeTkKindName {
-    Ident,           // <identifier>
-    LiteralInteger,  // integer literal
-    LiteralFloat,    // float literal
-    LiteralString,   // string literal
-    KwTrue,          // bool literal `TRUE`
-    KwFalse,         // bool literal `FALSE`
-    KwPackage,       // package
-    KwSuper,         // super
-    KwLet,           // let
-    KwFn,            // fn
-    KwIf,            // if
-    KwElse,          // else
-    KwWhile,         // while
-    KwEndScene,      // endscene
-    KwUint,          // Uint (reserved word of type)
-    KwInt,           // Int (reserved word of type)
-    KwFloat,         // Float (reserved word of type)
-    KwBool,          // Bool (reserved word of type)
-    MarkLPare,       // (
-    MarkRPare,       // )
-    MarkLBrace,      // {
-    MarkRBrace,      // }
-    MarkLBracket,    // [
-    MarkRBracket,    // ]
-    MarkPlus,        // +
-    MarkMinus,       // -
-    MarkAsterisk,    // *
-    MarkSlash,       // /
-    MarkPercent,     // %
-    MarkAmpersand,   // &
-    MarkLesser,      // <
-    MarkGreater,     // >
-    MarkLesEq,       // <=
-    MarkGrtEq,       // >=
-    MarkEqual,       // ==
-    MarkNotEq,       // !=
-    MarkAssign,      // =
-    MarkNot,         // !
-    MarkComma,       // ,
-    MarkDot,         // .
-    MarkArrow,       // ->
-    MarkSceneArrow,  // -->
-    MarkColon,       // :
-    MarkSemiColon,   // ;
-    MarkDoubleColon, // ::
+    Ident,               // <identifier>
+    LiteralInteger,      // integer literal
+    LiteralFloat,        // float literal
+    LiteralString,       // string literal
+    KwTrue,              // bool literal `TRUE`
+    KwFalse,             // bool literal `FALSE`
+    KwPackage,           // package
+    KwSuper,             // super
+    KwLet,               // let
+    KwFn,                // fn
+    KwIf,                // if
+    KwElse,              // else
+    KwWhile,             // while
+    KwEndScene,          // endscene
+    KwUint,              // Uint (reserved word of type)
+    KwInt,               // Int (reserved word of type)
+    KwFloat,             // Float (reserved word of type)
+    KwBool,              // Bool (reserved word of type)
+    KwAs,                // as
+    MarkLPare,           // (
+    MarkRPare,           // )
+    MarkLBrace,          // {
+    MarkRBrace,          // }
+    MarkLBracket,        // [
+    MarkRBracket,        // ]
+    MarkPlus,            // +
+    MarkMinus,           // -
+    MarkAsterisk,        // *
+    MarkSlash,           // /
+    MarkPercent,         // %
+    MarkAmpersand,       // &
+    MarkLesser,          // <
+    MarkGreater,         // >
+    MarkLesEq,           // <=
+    MarkGrtEq,           // >=
+    MarkEqual,           // ==
+    MarkNotEq,           // !=
+    MarkAssign,          // =
+    MarkNot,             // !
+    MarkOrOr,            // ||
+    MarkPipe,            // |
+    MarkCaret,           // ^
+    MarkAndAnd,          // &&
+    MarkShl,             // <<
+    MarkShr,             // >>
+    MarkPlusAssign,      // +=
+    MarkMinusAssign,     // -=
+    MarkAsteriskAssign,  // *=
+    MarkSlashAssign,     // /=
+    MarkPercentAssign,   // %=
+    MarkAmpersandAssign, // &=
+    MarkPipeAssign,      // |=
+    MarkCaretAssign,     // ^=
+    MarkShlAssign,       // <<=
+    MarkShrAssign,       // >>=
+    MarkComma,           // ,
+    MarkDot,             // .
+    MarkArrow,           // ->
+    MarkSceneArrow,      // -->
+    MarkColon,           // :
+    MarkSemiColon,       // ;
+    MarkDoubleColon,     // ::
 }
 
 const BIWAC_NOVEL_INDENT_STEP_DEPTH: usize = 4;
@@ -382,148 +416,56 @@ impl<'src> NovelSourceStream<'src> {
             let mut remain_chars = remain_str.chars().peekable();
 
             // SAFETY: 現在の位置が行内であることを検査済み
-            let (kind, token_len) = match remain_chars.next().unwrap() {
-                '(' => (NCodeTkKind::MarkLPare, 1),
-                ')' => (NCodeTkKind::MarkRPare, 1),
-                '{' => (NCodeTkKind::MarkLBrace, 1),
-                '}' => (NCodeTkKind::MarkRBrace, 1),
-                '[' => (NCodeTkKind::MarkLBracket, 1),
-                ']' => (NCodeTkKind::MarkRBracket, 1),
-                '+' => (NCodeTkKind::MarkPlus, 1),
-                '*' => (NCodeTkKind::MarkAsterisk, 1),
-                '/' => (NCodeTkKind::MarkSlash, 1),
-                '%' => (NCodeTkKind::MarkPercent, 1),
-                '&' => (NCodeTkKind::MarkAmpersand, 1),
-                ';' => (NCodeTkKind::MarkSemiColon, 1),
-                ',' => (NCodeTkKind::MarkComma, 1),
-                '.' => (NCodeTkKind::MarkDot, 1),
-                '-' if remain_str.starts_with("-->") => (NCodeTkKind::MarkSceneArrow, 3),
-                '-' => match remain_chars.peek() {
-                    Some('>') => {
-                        remain_chars.next();
-                        (NCodeTkKind::MarkArrow, 2)
-                    }
-                    _ => (NCodeTkKind::MarkMinus, 1),
-                },
-                ':' => match remain_chars.peek() {
-                    Some(':') => {
-                        remain_chars.next();
-                        (NCodeTkKind::MarkDoubleColon, 2)
-                    }
-                    _ => (NCodeTkKind::MarkColon, 1),
-                },
-                '<' => match remain_chars.peek() {
-                    Some('=') => {
-                        remain_chars.next();
-                        (NCodeTkKind::MarkLesEq, 2)
-                    }
-                    _ => (NCodeTkKind::MarkLesser, 1),
-                },
-                '>' => match remain_chars.peek() {
-                    Some('=') => {
-                        remain_chars.next();
-                        (NCodeTkKind::MarkGrtEq, 2)
-                    }
-                    _ => (NCodeTkKind::MarkGreater, 1),
-                },
-                '=' => match remain_chars.peek() {
-                    Some('=') => {
-                        remain_chars.next();
-                        (NCodeTkKind::MarkEqual, 2)
-                    }
-                    _ => (NCodeTkKind::MarkAssign, 1),
-                },
-                '!' => match remain_chars.peek() {
-                    Some('=') => {
-                        remain_chars.next();
-                        (NCodeTkKind::MarkNotEq, 2)
-                    }
-                    _ => (NCodeTkKind::MarkNot, 1),
-                },
+            let (kind, token_len) = if let Some(mark) = match_mark(remain_str) {
+                mark
+            } else {
+                match remain_chars.next().unwrap() {
+                    // `"` 始まりなら、行内で閉じる文字列リテラルでなければならない。
+                    //
+                    // エスケープの対応表は `biwac_base` にあり、
+                    // 通常コード側の字句解析 (biwac_lexer) と共有している。
+                    // 同じ文字列が両方で同じ意味にならなければならない。
+                    '"' => {
+                        let body_begin = peeking_begin_idx + 1;
+                        let Some(body_len) = biwac_base::string_body_end(&self.src[body_begin..])
+                        else {
+                            return Err(NovelParseError::StringLiteralNotClosed {
+                                span: self.span_from(peeking_begin_idx, 1),
+                            });
+                        };
 
-                // `"` 始まりなら、行内で閉じる文字列リテラルでなければならない。
-                //
-                // エスケープの対応表は `biwac_base` にあり、
-                // 通常コード側の字句解析 (biwac_lexer) と共有している。
-                // 同じ文字列が両方で同じ意味にならなければならない。
-                '"' => {
-                    let body_begin = peeking_begin_idx + 1;
-                    let Some(body_len) = biwac_base::string_body_end(&self.src[body_begin..])
-                    else {
-                        return Err(NovelParseError::StringLiteralNotClosed {
-                            span: self.span_from(peeking_begin_idx, 1),
-                        });
-                    };
-
-                    let body = &self.src[body_begin..body_begin + body_len];
-                    let val = biwac_base::unescape(body).map_err(|e| match e {
-                        biwac_base::EscapeError::Unknown { offset, found } => {
-                            NovelParseError::UnknownEscape {
-                                found,
-                                span: self.span_from(body_begin + offset, 2),
+                        let body = &self.src[body_begin..body_begin + body_len];
+                        let val = biwac_base::unescape(body).map_err(|e| match e {
+                            biwac_base::EscapeError::Unknown { offset, found } => {
+                                NovelParseError::UnknownEscape {
+                                    found,
+                                    span: self.span_from(body_begin + offset, 2),
+                                }
                             }
-                        }
-                        biwac_base::EscapeError::Trailing { offset } => {
-                            NovelParseError::UnknownEscape {
-                                found: '"',
-                                span: self.span_from(body_begin + offset, 1),
+                            biwac_base::EscapeError::Trailing { offset } => {
+                                NovelParseError::UnknownEscape {
+                                    found: '"',
+                                    span: self.span_from(body_begin + offset, 1),
+                                }
                             }
-                        }
-                    })?;
+                        })?;
 
-                    // 開き `"` + 中身 + 閉じ `"`。
-                    let token_len = body_len + 2;
-                    // 中身は自前で読んだので、イテレータもそこまで進める。
-                    for _ in self.src[peeking_begin_idx..peeking_begin_idx + token_len]
-                        .chars()
-                        .skip(1)
-                    {
-                        remain_chars.next();
-                    }
-
-                    (NCodeTkKind::LiteralString(val), token_len)
-                }
-
-                // 数字始まりなら、数値リテラルでなければならない
-                '0'..='9' => {
-                    let mut token_len = 1;
-                    while let Some(c) = remain_chars.peek() {
-                        match char_kind(*c) {
-                            CharKind::Numeric => {
-                                token_len += 1;
-                                remain_chars.next();
-                            }
-                            CharKind::Mark | CharKind::WhiteSpace => {
-                                break;
-                            }
-                            // CharKind::Alpha | CharKind::UnderScore | CharKind::Others
-                            x => {
-                                return Err(NovelParseError::InvalidChar {
-                                    expecteds: vec![
-                                        CharKind::Numeric,
-                                        CharKind::Mark,
-                                        CharKind::WhiteSpace,
-                                    ],
-                                    found: x,
-                                    span: self.span_from(peeking_begin_idx + token_len, 1),
-                                });
-                            }
-                        }
-                    }
-
-                    // `1.5` のように `.` の直後に数字が続けば浮動小数リテラル
-                    // (通常のコードの字句解析 (biwac_lexer) と同じ規則)。
-                    // `.` の後が数字でなければ、`.` はメソッド呼び出しなどの区切りとして残す。
-                    let after_int = &remain_str[token_len..];
-                    let is_float = after_int.starts_with('.')
-                        && after_int[1..]
+                        // 開き `"` + 中身 + 閉じ `"`。
+                        let token_len = body_len + 2;
+                        // 中身は自前で読んだので、イテレータもそこまで進める。
+                        for _ in self.src[peeking_begin_idx..peeking_begin_idx + token_len]
                             .chars()
-                            .next()
-                            .is_some_and(|c| c.is_ascii_digit());
-                    if is_float {
-                        // `.` と、続く数字を読む。
-                        remain_chars.next();
-                        token_len += 1;
+                            .skip(1)
+                        {
+                            remain_chars.next();
+                        }
+
+                        (NCodeTkKind::LiteralString(val), token_len)
+                    }
+
+                    // 数字始まりなら、数値リテラルでなければならない
+                    '0'..='9' => {
+                        let mut token_len = 1;
                         while let Some(c) = remain_chars.peek() {
                             match char_kind(*c) {
                                 CharKind::Numeric => {
@@ -533,6 +475,7 @@ impl<'src> NovelSourceStream<'src> {
                                 CharKind::Mark | CharKind::WhiteSpace => {
                                     break;
                                 }
+                                // CharKind::Alpha | CharKind::UnderScore | CharKind::Others
                                 x => {
                                     return Err(NovelParseError::InvalidChar {
                                         expecteds: vec![
@@ -546,86 +489,124 @@ impl<'src> NovelSourceStream<'src> {
                                 }
                             }
                         }
-                        (
-                            NCodeTkKind::LiteralFloat(
-                                remain_str[..token_len]
-                                    .parse()
-                                    .expect("must be parsed as f64"),
-                            ),
-                            token_len,
-                        )
-                    } else {
-                        (
-                            NCodeTkKind::LiteralInteger(
-                                remain_str[..token_len]
-                                    .parse()
-                                    .expect("must be parsed as usize"),
-                            ),
-                            token_len,
-                        )
-                    }
-                }
 
-                // アルファベット等始まりは、識別子または予約語である
-                'a'..='z' | 'A'..='Z' | '_' => {
-                    let mut token_len = 1;
-                    while let Some(c) = remain_chars.peek() {
-                        match char_kind(*c) {
-                            CharKind::Alpha | CharKind::Numeric | CharKind::UnderScore => {
-                                token_len += 1;
-                                remain_chars.next();
+                        // `1.5` のように `.` の直後に数字が続けば浮動小数リテラル
+                        // (通常のコードの字句解析 (biwac_lexer) と同じ規則)。
+                        // `.` の後が数字でなければ、`.` はメソッド呼び出しなどの区切りとして残す。
+                        let after_int = &remain_str[token_len..];
+                        let is_float = after_int.starts_with('.')
+                            && after_int[1..]
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_ascii_digit());
+                        if is_float {
+                            // `.` と、続く数字を読む。
+                            remain_chars.next();
+                            token_len += 1;
+                            while let Some(c) = remain_chars.peek() {
+                                match char_kind(*c) {
+                                    CharKind::Numeric => {
+                                        token_len += 1;
+                                        remain_chars.next();
+                                    }
+                                    CharKind::Mark | CharKind::WhiteSpace => {
+                                        break;
+                                    }
+                                    x => {
+                                        return Err(NovelParseError::InvalidChar {
+                                            expecteds: vec![
+                                                CharKind::Numeric,
+                                                CharKind::Mark,
+                                                CharKind::WhiteSpace,
+                                            ],
+                                            found: x,
+                                            span: self.span_from(peeking_begin_idx + token_len, 1),
+                                        });
+                                    }
+                                }
                             }
-                            CharKind::Mark | CharKind::WhiteSpace => {
-                                break;
-                            }
-                            CharKind::Others => {
-                                return Err(NovelParseError::InvalidChar {
-                                    expecteds: vec![
-                                        CharKind::Alpha,
-                                        CharKind::Numeric,
-                                        CharKind::UnderScore,
-                                        CharKind::Mark,
-                                        CharKind::WhiteSpace,
-                                    ],
-                                    found: CharKind::Others,
-                                    span: self.span_from(peeking_begin_idx + token_len, 1),
-                                });
-                            }
+                            (
+                                NCodeTkKind::LiteralFloat(
+                                    remain_str[..token_len]
+                                        .parse()
+                                        .expect("must be parsed as f64"),
+                                ),
+                                token_len,
+                            )
+                        } else {
+                            (
+                                NCodeTkKind::LiteralInteger(
+                                    remain_str[..token_len]
+                                        .parse()
+                                        .expect("must be parsed as usize"),
+                                ),
+                                token_len,
+                            )
                         }
                     }
 
-                    match &remain_str[..token_len] {
-                        "TRUE" => (NCodeTkKind::KwTrue, 4),
-                        "FALSE" => (NCodeTkKind::KwFalse, 5),
-                        "package" => (NCodeTkKind::KwPackage, 7),
-                        "super" => (NCodeTkKind::KwSuper, 5),
-                        "let" => (NCodeTkKind::KwLet, 3),
-                        "fn" => (NCodeTkKind::KwFn, 2),
-                        "if" => (NCodeTkKind::KwIf, 2),
-                        "else" => (NCodeTkKind::KwElse, 4),
-                        "while" => (NCodeTkKind::KwWhile, 5),
-                        "endscene" => (NCodeTkKind::KwEndScene, 8),
-                        "Uint" => (NCodeTkKind::KwUint, 4),
-                        "Int" => (NCodeTkKind::KwInt, 3),
-                        "Float" => (NCodeTkKind::KwFloat, 5),
-                        "Bool" => (NCodeTkKind::KwBool, 4),
-                        x => (NCodeTkKind::Ident(x.to_string()), x.chars().count()),
-                    }
-                }
+                    // アルファベット等始まりは、識別子または予約語である
+                    'a'..='z' | 'A'..='Z' | '_' => {
+                        let mut token_len = 1;
+                        while let Some(c) = remain_chars.peek() {
+                            match char_kind(*c) {
+                                CharKind::Alpha | CharKind::Numeric | CharKind::UnderScore => {
+                                    token_len += 1;
+                                    remain_chars.next();
+                                }
+                                CharKind::Mark | CharKind::WhiteSpace => {
+                                    break;
+                                }
+                                CharKind::Others => {
+                                    return Err(NovelParseError::InvalidChar {
+                                        expecteds: vec![
+                                            CharKind::Alpha,
+                                            CharKind::Numeric,
+                                            CharKind::UnderScore,
+                                            CharKind::Mark,
+                                            CharKind::WhiteSpace,
+                                        ],
+                                        found: CharKind::Others,
+                                        span: self.span_from(peeking_begin_idx + token_len, 1),
+                                    });
+                                }
+                            }
+                        }
 
-                c => {
-                    // trim 済みのため空白は来ないはず
-                    return Err(NovelParseError::InvalidChar {
-                        expecteds: vec![
-                            CharKind::Alpha,
-                            CharKind::Numeric,
-                            CharKind::UnderScore,
-                            CharKind::Mark,
-                            CharKind::WhiteSpace,
-                        ],
-                        found: char_kind(c),
-                        span: self.span_from(peeking_begin_idx, 1),
-                    });
+                        match &remain_str[..token_len] {
+                            "TRUE" => (NCodeTkKind::KwTrue, 4),
+                            "FALSE" => (NCodeTkKind::KwFalse, 5),
+                            "package" => (NCodeTkKind::KwPackage, 7),
+                            "super" => (NCodeTkKind::KwSuper, 5),
+                            "let" => (NCodeTkKind::KwLet, 3),
+                            "fn" => (NCodeTkKind::KwFn, 2),
+                            "if" => (NCodeTkKind::KwIf, 2),
+                            "else" => (NCodeTkKind::KwElse, 4),
+                            "while" => (NCodeTkKind::KwWhile, 5),
+                            "endscene" => (NCodeTkKind::KwEndScene, 8),
+                            "Uint" => (NCodeTkKind::KwUint, 4),
+                            "Int" => (NCodeTkKind::KwInt, 3),
+                            "Float" => (NCodeTkKind::KwFloat, 5),
+                            "Bool" => (NCodeTkKind::KwBool, 4),
+                            "as" => (NCodeTkKind::KwAs, 2),
+                            x => (NCodeTkKind::Ident(x.to_string()), x.chars().count()),
+                        }
+                    }
+
+                    c => {
+                        // trim 済みのため空白は来ないはず
+                        return Err(NovelParseError::InvalidChar {
+                            expecteds: vec![
+                                CharKind::Alpha,
+                                CharKind::Numeric,
+                                CharKind::UnderScore,
+                                CharKind::Mark,
+                                CharKind::WhiteSpace,
+                            ],
+                            found: char_kind(c),
+                            span: self.span_from(peeking_begin_idx, 1),
+                        });
+                    }
                 }
             };
 
@@ -701,13 +682,14 @@ impl NCodeTkKind {
             Self::KwInt => NCodeTkKindName::KwInt,    // Int (reserved word of type)
             Self::KwFloat => NCodeTkKindName::KwFloat, // Float (reserved word of type)
             Self::KwBool => NCodeTkKindName::KwBool,  // Bool (reserved word of type)
+            Self::KwAs => NCodeTkKindName::KwAs,
             Self::MarkLPare => NCodeTkKindName::MarkLPare, // (
             Self::MarkRPare => NCodeTkKindName::MarkRPare, // )
             Self::MarkLBrace => NCodeTkKindName::MarkLBrace, // {
             Self::MarkRBrace => NCodeTkKindName::MarkRBrace, // }
             Self::MarkLBracket => NCodeTkKindName::MarkLBracket, // [
             Self::MarkRBracket => NCodeTkKindName::MarkRBracket, // ]
-            Self::MarkPlus => NCodeTkKindName::MarkPlus, // +
+            Self::MarkPlus => NCodeTkKindName::MarkPlus,   // +
             Self::MarkMinus => NCodeTkKindName::MarkMinus, // -
             Self::MarkAsterisk => NCodeTkKindName::MarkAsterisk, // *
             Self::MarkSlash => NCodeTkKindName::MarkSlash, // /
@@ -720,9 +702,25 @@ impl NCodeTkKind {
             Self::MarkEqual => NCodeTkKindName::MarkEqual, // ==
             Self::MarkNotEq => NCodeTkKindName::MarkNotEq, // !=
             Self::MarkAssign => NCodeTkKindName::MarkAssign, // =
-            Self::MarkNot => NCodeTkKindName::MarkNot, // !
+            Self::MarkNot => NCodeTkKindName::MarkNot,     // !
+            Self::MarkOrOr => NCodeTkKindName::MarkOrOr,
+            Self::MarkPipe => NCodeTkKindName::MarkPipe,
+            Self::MarkCaret => NCodeTkKindName::MarkCaret,
+            Self::MarkAndAnd => NCodeTkKindName::MarkAndAnd,
+            Self::MarkShl => NCodeTkKindName::MarkShl,
+            Self::MarkShr => NCodeTkKindName::MarkShr,
+            Self::MarkPlusAssign => NCodeTkKindName::MarkPlusAssign,
+            Self::MarkMinusAssign => NCodeTkKindName::MarkMinusAssign,
+            Self::MarkAsteriskAssign => NCodeTkKindName::MarkAsteriskAssign,
+            Self::MarkSlashAssign => NCodeTkKindName::MarkSlashAssign,
+            Self::MarkPercentAssign => NCodeTkKindName::MarkPercentAssign,
+            Self::MarkAmpersandAssign => NCodeTkKindName::MarkAmpersandAssign,
+            Self::MarkPipeAssign => NCodeTkKindName::MarkPipeAssign,
+            Self::MarkCaretAssign => NCodeTkKindName::MarkCaretAssign,
+            Self::MarkShlAssign => NCodeTkKindName::MarkShlAssign,
+            Self::MarkShrAssign => NCodeTkKindName::MarkShrAssign,
             Self::MarkComma => NCodeTkKindName::MarkComma, // ,
-            Self::MarkDot => NCodeTkKindName::MarkDot, // .
+            Self::MarkDot => NCodeTkKindName::MarkDot,     // .
             Self::MarkArrow => NCodeTkKindName::MarkArrow, // ->
             Self::MarkSceneArrow => NCodeTkKindName::MarkSceneArrow, // -->
             Self::MarkColon => NCodeTkKindName::MarkColon, // :
@@ -894,6 +892,7 @@ impl NCodeTkKindName {
             Self::KwInt => "Int",
             Self::KwFloat => "Float",
             Self::KwBool => "Bool",
+            Self::KwAs => "as",
             Self::MarkLPare => "(",
             Self::MarkRPare => ")",
             Self::MarkLBrace => "{",
@@ -914,6 +913,22 @@ impl NCodeTkKindName {
             Self::MarkNotEq => "!=",
             Self::MarkAssign => "=",
             Self::MarkNot => "!",
+            Self::MarkOrOr => "||",
+            Self::MarkPipe => "|",
+            Self::MarkCaret => "^",
+            Self::MarkAndAnd => "&&",
+            Self::MarkShl => "<<",
+            Self::MarkShr => ">>",
+            Self::MarkPlusAssign => "+=",
+            Self::MarkMinusAssign => "-=",
+            Self::MarkAsteriskAssign => "*=",
+            Self::MarkSlashAssign => "/=",
+            Self::MarkPercentAssign => "%=",
+            Self::MarkAmpersandAssign => "&=",
+            Self::MarkPipeAssign => "|=",
+            Self::MarkCaretAssign => "^=",
+            Self::MarkShlAssign => "<<=",
+            Self::MarkShrAssign => ">>=",
             Self::MarkComma => ",",
             Self::MarkDot => ".",
             Self::MarkArrow => "->",
@@ -929,4 +944,62 @@ impl Display for NCodeTkKindName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "`{}`", self.pattern())
     }
+}
+
+/// 記号の表。**長いものから順に**並べる (最長一致)。
+///
+/// 通常コードの字句解析 (`biwac_lexer`) と同じ記号を同じ意味に読む。
+/// 地の文の待ち `>>` はここを通らない (地の文の行は式として字句解析しない)。
+const MARKS: &[(&str, NCodeTkKind)] = &[
+    ("-->", NCodeTkKind::MarkSceneArrow),
+    ("<<=", NCodeTkKind::MarkShlAssign),
+    (">>=", NCodeTkKind::MarkShrAssign),
+    ("<=", NCodeTkKind::MarkLesEq),
+    (">=", NCodeTkKind::MarkGrtEq),
+    ("==", NCodeTkKind::MarkEqual),
+    ("!=", NCodeTkKind::MarkNotEq),
+    ("->", NCodeTkKind::MarkArrow),
+    ("::", NCodeTkKind::MarkDoubleColon),
+    ("&&", NCodeTkKind::MarkAndAnd),
+    ("||", NCodeTkKind::MarkOrOr),
+    ("<<", NCodeTkKind::MarkShl),
+    (">>", NCodeTkKind::MarkShr),
+    ("+=", NCodeTkKind::MarkPlusAssign),
+    ("-=", NCodeTkKind::MarkMinusAssign),
+    ("*=", NCodeTkKind::MarkAsteriskAssign),
+    ("/=", NCodeTkKind::MarkSlashAssign),
+    ("%=", NCodeTkKind::MarkPercentAssign),
+    ("&=", NCodeTkKind::MarkAmpersandAssign),
+    ("|=", NCodeTkKind::MarkPipeAssign),
+    ("^=", NCodeTkKind::MarkCaretAssign),
+    ("(", NCodeTkKind::MarkLPare),
+    (")", NCodeTkKind::MarkRPare),
+    ("{", NCodeTkKind::MarkLBrace),
+    ("}", NCodeTkKind::MarkRBrace),
+    ("[", NCodeTkKind::MarkLBracket),
+    ("]", NCodeTkKind::MarkRBracket),
+    ("+", NCodeTkKind::MarkPlus),
+    ("-", NCodeTkKind::MarkMinus),
+    ("*", NCodeTkKind::MarkAsterisk),
+    ("/", NCodeTkKind::MarkSlash),
+    ("%", NCodeTkKind::MarkPercent),
+    ("&", NCodeTkKind::MarkAmpersand),
+    ("|", NCodeTkKind::MarkPipe),
+    ("^", NCodeTkKind::MarkCaret),
+    ("!", NCodeTkKind::MarkNot),
+    ("<", NCodeTkKind::MarkLesser),
+    (">", NCodeTkKind::MarkGreater),
+    ("=", NCodeTkKind::MarkAssign),
+    (";", NCodeTkKind::MarkSemiColon),
+    (",", NCodeTkKind::MarkComma),
+    (".", NCodeTkKind::MarkDot),
+    (":", NCodeTkKind::MarkColon),
+];
+
+/// `rest` の先頭にある記号と、そのバイト数。
+fn match_mark(rest: &str) -> Option<(NCodeTkKind, usize)> {
+    MARKS
+        .iter()
+        .find(|(mark, _)| rest.starts_with(mark))
+        .map(|(mark, kind)| (kind.clone(), mark.len()))
 }

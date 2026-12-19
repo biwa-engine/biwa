@@ -269,7 +269,9 @@ impl<'a> Mangler<'a> {
             TyKind::Infer(_) => {
                 panic!("compiler bug: failed to infer type appearing in a symbol name")
             }
-            TyKind::Int | TyKind::Float | TyKind::Bool | TyKind::Void => unreachable!(),
+            TyKind::Int | TyKind::Uint | TyKind::Float | TyKind::Bool | TyKind::Void => {
+                unreachable!()
+            }
         }
     }
 
@@ -375,6 +377,8 @@ impl PlaceholderNumbering {
 fn prim_tag(kind: &TyKind) -> Option<&'static str> {
     match kind {
         TyKind::Int => Some("i"),
+        // Itanium C++ ABI の `unsigned int` と同じ。
+        TyKind::Uint => Some("j"),
         TyKind::Float => Some("f"),
         TyKind::Bool => Some("b"),
         TyKind::Void => Some("v"),
@@ -386,6 +390,7 @@ fn prim_tag(kind: &TyKind) -> Option<&'static str> {
 fn prim_ty_kind(def_id: &TyDefId) -> Option<TyKind> {
     match *def_id {
         TyDefId::INT_TY_DEF_ID => Some(TyKind::Int),
+        TyDefId::UINT_TY_DEF_ID => Some(TyKind::Uint),
         TyDefId::FLOAT_TY_DEF_ID => Some(TyKind::Float),
         TyDefId::BOOL_TY_DEF_ID => Some(TyKind::Bool),
         TyDefId::VOID_TY_DEF_ID => Some(TyKind::Void),

@@ -65,6 +65,7 @@ pub fn lex<'src>(
                         "pub" => TkKind::KwPub,
                         "super" => TkKind::KwSuper,
                         "mod" => TkKind::KwMod,
+                        "as" => TkKind::KwAs,
                         // 数値リテラルは pre_lex が読み切っているので、
                         // ここに来る語は必ず識別子である
                         // (biwa の識別子は数字始まりになりえない)。

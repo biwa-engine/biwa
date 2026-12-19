@@ -188,7 +188,7 @@ fn check_operand(
 fn check_rvalue(rvalue: &Rvalue, local_count: usize, push: &mut impl FnMut(ValidationErrorKind)) {
     match rvalue {
         Rvalue::Use(op) => check_operand(op, local_count, push),
-        Rvalue::UnaryOp(_, op) => check_operand(op, local_count, push),
+        Rvalue::UnaryOp(_, op) | Rvalue::Cast(op, _) => check_operand(op, local_count, push),
         Rvalue::BinaryOp(_, l, r) => {
             check_operand(l, local_count, push);
             check_operand(r, local_count, push);

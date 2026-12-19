@@ -204,6 +204,16 @@ impl<C: LocalResolveCtx> LocalNameResolve<C> for biwac_ast::Exprs {
             biwac_ast::Exprs::Primary(prim) => prim.resolve(ctx),
             biwac_ast::Exprs::Unary(u) => u.resolve(ctx),
             biwac_ast::Exprs::Binary(b) => b.resolve(ctx),
+            biwac_ast::Exprs::Cast(c) => {
+                let mut errors = Vec::new();
+                c.expr.resolve(ctx).handle(&mut errors);
+                ctx.resolve_typ(&c.typ).handle(&mut errors);
+                if errors.is_empty() {
+                    Ok(())
+                } else {
+                    Err(errors)
+                }
+            }
         }
     }
 }

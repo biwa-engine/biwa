@@ -2916,6 +2916,7 @@ impl DepMetadata {
 
         let ty_kind = match kind {
             DiskTyKind::Int => TyKind::Int,
+            DiskTyKind::Uint => TyKind::Uint,
             DiskTyKind::Float => TyKind::Float,
             DiskTyKind::Bool => TyKind::Bool,
             DiskTyKind::Void => TyKind::Void,
@@ -3172,6 +3173,14 @@ fn impl_encode_ty(
             },
             genargs: vec![],
         },
+        TyKind::Uint => DiskTy {
+            hdr: DiskTyHeader {
+                kind: DiskTyKind::Uint as u32,
+                sym_id: DiskSymbolIndex(0),
+                span,
+            },
+            genargs: vec![],
+        },
         TyKind::Float => DiskTy {
             hdr: DiskTyHeader {
                 kind: DiskTyKind::Float as u32,
@@ -3305,6 +3314,8 @@ fn reserved_prim_disk_kind(def_id: biwac_span::TyDefId) -> Option<DiskTyKind> {
 
     if def_id == TyDefId::INT_TY_DEF_ID {
         Some(DiskTyKind::Int)
+    } else if def_id == TyDefId::UINT_TY_DEF_ID {
+        Some(DiskTyKind::Uint)
     } else if def_id == TyDefId::FLOAT_TY_DEF_ID {
         Some(DiskTyKind::Float)
     } else if def_id == TyDefId::BOOL_TY_DEF_ID {
@@ -3349,6 +3360,8 @@ fn impl_self_ty_of(
 
     let kind = if parent_ty_def_id == TyDefId::INT_TY_DEF_ID {
         TyKind::Int
+    } else if parent_ty_def_id == TyDefId::UINT_TY_DEF_ID {
+        TyKind::Uint
     } else if parent_ty_def_id == TyDefId::FLOAT_TY_DEF_ID {
         TyKind::Float
     } else if parent_ty_def_id == TyDefId::BOOL_TY_DEF_ID {

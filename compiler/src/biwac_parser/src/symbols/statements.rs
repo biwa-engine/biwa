@@ -66,9 +66,9 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                     let expr = self.consume_expression()?;
 
                     if let Some(t) = self.peek().copied()
-                        && let TkKind::MarkAssign = t.kind
+                        && let Some(op) = crate::symbols::assign_operator(&t.kind)
                     {
-                        // <primary> "=" <expression> ";"
+                        // <primary> ( "=" | <compound-assign> ) <expression> ";"
                         self.next();
 
                         if let Exprs::Primary(dst) = expr {
@@ -81,6 +81,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                             Ok(ExprOrStmt::Stmt(Stmt::Assign(AssignStmt {
                                 span: Span::merge(&dst.span(), &end),
                                 dst,
+                                op,
                                 src,
                             })))
                         } else {

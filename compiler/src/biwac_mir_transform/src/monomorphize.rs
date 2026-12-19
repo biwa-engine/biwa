@@ -652,6 +652,8 @@ impl<'a> Collector<'a> {
         match rvalue {
             Rvalue::Use(op) => Rvalue::Use(self.subst_operand(op, subst, owner)),
             Rvalue::UnaryOp(op, o) => Rvalue::UnaryOp(*op, self.subst_operand(o, subst, owner)),
+            // 変換先は数値の型に限るので、置き換えるジェネリック型を含まない。
+            Rvalue::Cast(o, ty) => Rvalue::Cast(self.subst_operand(o, subst, owner), ty.clone()),
             Rvalue::BinaryOp(op, l, r) => Rvalue::BinaryOp(
                 *op,
                 self.subst_operand(l, subst, owner),
@@ -842,7 +844,7 @@ impl<'a> Collector<'a> {
 /// ジェネリック型も推論待ちの型も残っていないか。
 fn is_concrete(ty: &Ty) -> bool {
     match &ty.kind {
-        TyKind::Int | TyKind::Float | TyKind::Bool | TyKind::Void => true,
+        TyKind::Int | TyKind::Uint | TyKind::Float | TyKind::Bool | TyKind::Void => true,
         TyKind::Gen(_) | TyKind::LocGen(_) | TyKind::Infer(_) => false,
         TyKind::Defined(dt) => dt.genargs.iter().all(is_concrete),
         TyKind::Fn(f) => f.args.iter().all(is_concrete) && is_concrete(&f.rty),

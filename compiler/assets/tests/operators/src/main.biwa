@@ -1,0 +1,197 @@
+// 演算子 (論理・ビット・複合代入)、`as`、`Uint`。
+//
+// 各関数を `[[host_export]]` で export してあり、生成した wasm をホストから呼ぶと
+// コメントに書いた値になる (`~/memo/biwa-operators.md` の実行確認を参照)。
+// テストは wasm を作れること (検証を通ること) と、出る命令を確かめる。
+
+import std::game::Game;
+import std::game::window::Window;
+
+struct State {}
+
+fn main() {
+  Window::new().show();
+}
+
+// scene の中 (`#` 行と `$` の式) でも同じ演算子が使える。
+// 地の文の行末の `>>` (待ち) と、式の中の右シフト `>>` は紛れない。
+scene ops_scene(g: Game[State]) -> Game[State] {{
+    #let n = 1
+    #n += 2
+    #n <<= 1
+    #let flag = n > 4 && !(n == 7) || FALSE
+    #if flag && n as Uint >= 6 {
+        値は $(n) で、半分は $(n >> 1) です。>>
+    }
+    #endscene g
+}}
+
+// ---- 論理演算 ----
+
+struct Counter {
+  n: Int,
+}
+
+// 呼ばれた回数を数えてから `v` を返す。
+fn bump(c: Counter, v: Bool) -> Bool {
+  c.n += 1;
+  v
+}
+
+// `&&` `||` は短絡評価する。
+// 期待値 210 = 評価した回数 2 × 100 + (b: 2) + (e: 8)
+[[host_export="op_short_circuit"]]
+fn short_circuit() -> Int {
+  let c = Counter { n = 0 };
+  let a = FALSE && bump(c, TRUE); // bump は呼ばれない。FALSE
+  let b = TRUE || bump(c, TRUE);  // bump は呼ばれない。TRUE
+  let d = TRUE && bump(c, FALSE); // 呼ばれる。FALSE
+  let e = FALSE || bump(c, TRUE); // 呼ばれる。TRUE
+  let bits = 0;
+  if a { bits |= 1; }
+  if b { bits |= 2; }
+  if d { bits |= 4; }
+  if e { bits |= 8; }
+  c.n * 100 + bits
+}
+
+// `!` と、`&&` が `||` より強いこと。
+// 期待値 TRUE
+[[host_export="op_logic"]]
+fn logic() -> Bool {
+  let x = 3;
+  !(x < 2) && (x == 3 || x == 4) && !FALSE || FALSE
+}
+
+// ---- ビット演算 ----
+
+// シフト > `&` > `^` > `|` の順に強い: (12 & 10) | ((1 << 4) ^ 3) = 8 | 19。
+// 期待値 27
+[[host_export="op_bits"]]
+fn bits() -> Int {
+  12 & 10 | 1 << 4 ^ 3
+}
+
+// 右シフトは `Int` なら算術、`Uint` なら論理。シフト量は別の整数型でもよく、下位 5 bit を使う。
+// 期待値 -4
+[[host_export="op_shr_int"]]
+fn shr_int() -> Int {
+  -8 >> 1
+}
+
+// 期待値 2147483644 (0xFFFFFFF8 を論理シフト)
+[[host_export="op_shr_uint"]]
+fn shr_uint() -> Uint {
+  let u: Uint = 4294967288;
+  u >> 1
+}
+
+// 期待値 10 = (1 << 3 as Uint) + (1 << 33 は 1 << 1)
+[[host_export="op_shl_mixed"]]
+fn shl_mixed() -> Int {
+  let three: Uint = 3;
+  (1 << three) + (1 << 33)
+}
+
+// ---- Uint ----
+
+// 符号なしの割り算・剰余・比較。
+// 期待値 2147483652 = 4294967295 / 2 (2147483647) + 4294967295 % 10 (5)
+[[host_export="op_uint_div_rem"]]
+fn uint_div_rem() -> Uint {
+  let max: Uint = 4294967295;
+  max / 2 + max % 10
+}
+
+// 期待値 TRUE (符号つきで比べると -1 > 1 で FALSE になってしまう)
+[[host_export="op_uint_cmp"]]
+fn uint_cmp() -> Bool {
+  let max: Uint = 4294967295;
+  max > 1
+}
+
+// 整数リテラルは文脈で `Uint` になる。決まらなければ `Int`。
+// 期待値 7
+[[host_export="op_uint_literal"]]
+fn uint_literal() -> Uint {
+  let u = 3;
+  let v: Uint = u;
+  take_uint(v + 1) + 2
+}
+
+fn take_uint(x: Uint) -> Uint {
+  x + 1
+}
+
+// ---- as ----
+
+// 期待値 -1 (ビット列はそのまま。ホストからは i32 の -1 に見える)
+[[host_export="op_cast_int_to_uint"]]
+fn cast_int_to_uint() -> Uint {
+  -1 as Uint
+}
+
+// 0 方向への切り捨て。範囲外は飽和、NaN は 0。
+// 期待値 3 + (-3) + 2147483647 + 0 + 0 = 2147483647 (Int の足し算が溢れないよう順に足す)
+[[host_export="op_cast_float_to_int"]]
+fn cast_float_to_int() -> Int {
+  let a = 3.9 as Int;
+  let b = (0.0 - 3.9) as Int;
+  let big = (100000.0 * 100000.0) as Int;
+  let nan = (0.0 / 0.0) as Int;
+  let neg_to_uint = (0.0 - 1.0) as Uint;
+  a + b + big + nan + neg_to_uint as Int
+}
+
+// 期待値 3.5
+[[host_export="op_cast_int_to_float"]]
+fn cast_int_to_float() -> Float {
+  7 as Float / 2.0
+}
+
+// 期待値 4294967296.0 (f32 に丸めた 2^32)
+[[host_export="op_cast_uint_to_float"]]
+fn cast_uint_to_float() -> Float {
+  let max: Uint = 4294967295;
+  max as Float
+}
+
+// ---- 複合代入 ----
+
+// 期待値 7
+// 10 → += 5: 15 → -= 3: 12 → *= 4: 48 → /= 3: 16 → %= 7: 2 → <<= 2: 8 → >>= 1: 4
+//    → |= 1: 5 → &= 7: 5 → ^= 2: 7
+[[host_export="op_compound"]]
+fn compound() -> Int {
+  let x = 10;
+  x += 5;
+  x -= 3;
+  x *= 4;
+  x /= 3;
+  x %= 7;
+  x <<= 2;
+  x >>= 1;
+  x |= 1;
+  x &= 7;
+  x ^= 2;
+  x
+}
+
+struct Holder {
+  v: Int,
+}
+
+fn holder_of(c: Counter, h: Holder) -> Holder {
+  c.n += 1;
+  h
+}
+
+// 左辺のメンバの手前の式は 1 回だけ評価する。
+// 期待値 141 = 呼んだ回数 1 × 100 + v (40 + 1)
+[[host_export="op_compound_member"]]
+fn compound_member() -> Int {
+  let c = Counter { n = 0 };
+  let h = Holder { v = 40 };
+  holder_of(c, h).v += 1;
+  c.n * 100 + h.v
+}

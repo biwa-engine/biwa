@@ -112,7 +112,7 @@ impl String {
     let bytes = bytes_new(len);
     let i = 0;
     while i < len {
-      bytes_set(bytes, i, code_at(codes, i));
+      bytes_set(bytes, i, code_at(codes, i) as Uint);
       i = i + 1;
     }
     String { off = 0, byte_len = len, char_len = len, bytes = bytes }
@@ -228,7 +228,7 @@ fn push_zeros(out: Vec[Int], count: Int) {
 fn push_range(out: Vec[Int], digits: Vec[Int], from: Int, to: Int) {
   let i = from;
   while i < to {
-    out.push(code_at(digits, i));
+    out.push(code_at(digits, i as Uint));
     i = i + 1;
   }
 }
@@ -288,7 +288,7 @@ fn positive_to_string(a: Float, negative: Bool) -> String {
       trimming = FALSE;
     }
   }
-  let k = digits.len();
+  let k = digits.len() as Int;
   // 小数点の位置: 値 = 0.d1d2…dk × 10^n。
   let n = q + k;
 

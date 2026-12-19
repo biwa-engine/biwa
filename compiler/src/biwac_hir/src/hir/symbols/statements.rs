@@ -63,6 +63,11 @@ pub struct ReturnStmt {
 #[derive(Debug, Clone)]
 pub struct AssignStmt {
     pub dst: Primary,
+    /// 左辺の式の番号。左辺の型を型推論が記録する先で、MIR 構築が場所の型を引くのに使う
+    /// (複合代入のシフトでは左右の型が違いうるので、右辺の型では代用できない)。
+    pub dst_id: crate::ExprId,
+    /// 複合代入 (`dst op= src`) なら、その演算子。`=` なら `None`。
+    pub op: Option<biwac_ast::BinOperator>,
     pub src: Expr,
     pub span: Span,
 }

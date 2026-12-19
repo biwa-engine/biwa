@@ -11,10 +11,10 @@ pub use crate::hir::{
     symbols::{
         Ident,
         expressions::{
-            BinaryExpr, BlockExpr, Call, CallTarget, Expr, ExprId, ExprVal, FieldBinding, IfExpr,
-            Lambda, LambdaArg, Literal, MatchExpr, MatchExprArm, MemberAccess, MethodTarget,
-            Pattern, PatternFields, Primary, ResolvedVariant, StructLiteral, UnaryExpr, VarIdKind,
-            Variable, VariantCtor, VariantCtorFields, VariantPattern,
+            BinaryExpr, BlockExpr, Call, CallTarget, CastExpr, Expr, ExprId, ExprVal, FieldBinding,
+            IfExpr, Lambda, LambdaArg, Literal, MatchExpr, MatchExprArm, MemberAccess,
+            MethodTarget, Pattern, PatternFields, Primary, ResolvedVariant, StructLiteral,
+            UnaryExpr, VarIdKind, Variable, VariantCtor, VariantCtorFields, VariantPattern,
         },
         globals::{
             AssocValDefKind, DecledArg, EnumDef, FnArgDecl, FnBody, FnDef, FnSignature, GenArgDef,

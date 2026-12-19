@@ -214,7 +214,8 @@ pub(crate) fn lower_assign_stmt(
     let src_node = children.next_node()?;
     let src = lower_expr(mod_id, interner, &src_node, errors)?;
 
-    Some(AssignStmt { dst, src, span })
+    // LSP の構文解析はまだ複合代入 (`+=` など) を読まないので、ここに来るのは `=` だけ。
+    Some(AssignStmt { dst, op: None, src, span })
 }
 
 fn lower_while_stmt(

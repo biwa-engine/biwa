@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use biwac_base::{IdentInterner, InternedIdent, ModId, PackageId};
@@ -580,6 +580,7 @@ impl ModuleTraitEnv<'_, '_> {
         let def_id = match kind {
             TyKind::Defined(dt) => dt.def_id,
             TyKind::Int => TyDefId::INT_TY_DEF_ID,
+            TyKind::Uint => TyDefId::UINT_TY_DEF_ID,
             TyKind::Float => TyDefId::FLOAT_TY_DEF_ID,
             TyKind::Bool => TyDefId::BOOL_TY_DEF_ID,
             TyKind::Void => TyDefId::VOID_TY_DEF_ID,
@@ -652,6 +653,12 @@ pub struct FnTyCtx<'tctx, 'a> {
     /// 本体を推論し終えてからもう一度検査する (`check_deferred_operators`)。
     pub(super) deferred_operators: Vec<DeferredOperator>,
     next_tv: usize,
+    /// 整数リテラルの型として作った型変数 (Rust の `{integer}`)。
+    ///
+    /// `Int` か `Uint` にしか解けない。最後まで決まらなければ `Int` にする
+    /// ([`super::FnTyCtx::default_int_vars`])。型変数どうしを単一化したら、
+    /// 行き先の型変数もこの集合に入れる。
+    pub(super) int_vars: HashSet<TyVar>,
     pub(super) substitutions: HashMap<TyVar, Ty>,
     pub(super) vars: HashMap<VarId, Ty>,
     pub(super) exprs: HashMap<ExprId, Ty>,
@@ -689,6 +696,8 @@ pub(super) struct DeferredOperator {
 pub(super) enum OperatorKind {
     Binary(biwac_ast::BinOperator),
     Unary(biwac_ast::UnOperator),
+    /// `x as T` の変換元。変換先は式 ([`biwac_hir::CastExpr::ty`]) が持っている。
+    CastFrom,
 }
 
 // ある関数に対して型推論をした結果得られる型情報
@@ -712,6 +721,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             obligations: Vec::new(),
             deferred_operators: Vec::new(),
             next_tv: 0,
+            int_vars: HashSet::new(),
             substitutions: HashMap::new(),
             vars: HashMap::new(),
             exprs: HashMap::new(),
@@ -730,6 +740,13 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
     #[inline]
     pub(crate) fn fresh(&mut self) -> TyKind {
         TyKind::Infer(InferTy::Var(self.new_ty_var()))
+    }
+
+    /// 整数リテラルの型にする型変数 (`Int` か `Uint` にしか解けない)。
+    pub(crate) fn fresh_int(&mut self) -> TyKind {
+        let v = self.new_ty_var();
+        self.int_vars.insert(v);
+        TyKind::Infer(InferTy::Var(v))
     }
 
     pub(crate) fn ty_var_of_infer_ty(&mut self, i: InferTy) -> TyVar {

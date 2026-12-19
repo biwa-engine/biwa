@@ -31,3 +31,25 @@ impl<'src, 'i> Parser<'src, 'i> {
         })
     }
 }
+
+/// 代入の記号なら、その演算子 (`=` は `None`、`+=` は `Some(Add)` など)。
+pub(crate) fn assign_operator(
+    kind: &biwac_lexer::TkKind,
+) -> Option<Option<biwac_ast::BinOperator>> {
+    use biwac_ast::BinOperator as B;
+    use biwac_lexer::TkKind as K;
+    Some(match kind {
+        K::MarkAssign => None,
+        K::MarkPlusAssign => Some(B::Add),
+        K::MarkMinusAssign => Some(B::Sub),
+        K::MarkAsteriskAssign => Some(B::Mul),
+        K::MarkSlashAssign => Some(B::Div),
+        K::MarkPercentAssign => Some(B::Mod),
+        K::MarkAmpersandAssign => Some(B::BitAnd),
+        K::MarkPipeAssign => Some(B::BitOr),
+        K::MarkCaretAssign => Some(B::BitXor),
+        K::MarkShlAssign => Some(B::Shl),
+        K::MarkShrAssign => Some(B::Shr),
+        _ => return None,
+    })
+}

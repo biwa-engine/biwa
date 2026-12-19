@@ -52,6 +52,7 @@ pub enum TkKind<'src> {
     KwPub,                 // pub (visibility)
     KwSuper,               // super (parent module in paths, `pub(super)`)
     KwMod,                 // mod (child module declaration)
+    KwAs,                  // as (type cast)
     MarkLPare,             // (
     MarkRPare,             // )
     MarkLBrace,            // {
@@ -65,6 +66,22 @@ pub enum TkKind<'src> {
     MarkPercent,           // %
     MarkAmpersand,         // &
     MarkAndAnd,            // &&
+    MarkNot,               // !
+    MarkOrOr,              // ||
+    MarkPipe,              // |
+    MarkCaret,             // ^
+    MarkShl,               // <<
+    MarkShr,               // >>
+    MarkPlusAssign,        // +=
+    MarkMinusAssign,       // -=
+    MarkAsteriskAssign,    // *=
+    MarkSlashAssign,       // /=
+    MarkPercentAssign,     // %=
+    MarkAmpersandAssign,   // &=
+    MarkPipeAssign,        // |=
+    MarkCaretAssign,       // ^=
+    MarkShlAssign,         // <<=
+    MarkShrAssign,         // >>=
     MarkLesser,            // <
     MarkGreater,           // >
     MarkLesEq,             // <=
@@ -117,6 +134,7 @@ impl TkKind<'_> {
             Self::KwPub => "pub".to_string(),
             Self::KwSuper => "super".to_string(),
             Self::KwMod => "mod".to_string(),
+            Self::KwAs => "as".to_string(),
             Self::MarkLPare => "(".to_string(),
             Self::MarkRPare => ")".to_string(),
             Self::MarkLBrace => "{".to_string(),
@@ -130,6 +148,22 @@ impl TkKind<'_> {
             Self::MarkPercent => "%".to_string(),
             Self::MarkAmpersand => "&".to_string(),
             Self::MarkAndAnd => "&&".to_string(),
+            Self::MarkNot => "!".to_string(),
+            Self::MarkOrOr => "||".to_string(),
+            Self::MarkPipe => "|".to_string(),
+            Self::MarkCaret => "^".to_string(),
+            Self::MarkShl => "<<".to_string(),
+            Self::MarkShr => ">>".to_string(),
+            Self::MarkPlusAssign => "+=".to_string(),
+            Self::MarkMinusAssign => "-=".to_string(),
+            Self::MarkAsteriskAssign => "*=".to_string(),
+            Self::MarkSlashAssign => "/=".to_string(),
+            Self::MarkPercentAssign => "%=".to_string(),
+            Self::MarkAmpersandAssign => "&=".to_string(),
+            Self::MarkPipeAssign => "|=".to_string(),
+            Self::MarkCaretAssign => "^=".to_string(),
+            Self::MarkShlAssign => "<<=".to_string(),
+            Self::MarkShrAssign => ">>=".to_string(),
             Self::MarkLesser => "<".to_string(),
             Self::MarkGreater => ">".to_string(),
             Self::MarkLesEq => "<=".to_string(),
@@ -152,66 +186,83 @@ impl TkKind<'_> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TkKindName {
-    Ident,           // identifier
-    LiteralInteger,  // integer literal
-    LiteralFloat,    // integer float
-    LiteralString,   // string literal
-    KwBoolTrue,      // bool literal `TRUE`
-    KwBoolFalse,     // bool literal `FALSE`
-    KwImport,        // import
-    KwPackage,       // package
-    KwFn,            // fn
-    KwType,          // type
-    KwLet,           // let
-    KwIf,            // if
-    KwElse,          // else
-    KwWhile,         // while
-    KwReturn,        // return
-    KwUint,          // Uint (reserved word of type)
-    KwInt,           // Int (reserved word of type)
-    KwFloat,         // Float (reserved word of type)
-    KwBool,          // Bool (reserved word of type)
-    KwStruct,        // struct (reserved word of type)
-    KwEnum,          // enum (reserved word of type)
-    KwMatch,         // match
-    KwUnderscore,    // _ (wildcard pattern)
-    KwImpl,          // impl (reserved word of implementation for type)
-    KwTrait,         // trait (reserved word of type behavior)
-    KwSelfTyp,       // Self (reserved word of type)
-    KwSelfVar,       // self (reserved word of method value)
-    KwScene,         // scene (reserved word of novel scene)
-    KwPub,           // pub (visibility)
-    KwSuper,         // super (parent module in paths, `pub(super)`)
-    KwMod,           // mod (child module declaration)
-    MarkLPare,       // (
-    MarkRPare,       // )
-    MarkLBrace,      // {
-    MarkRBrace,      // }
-    MarkLBracket,    // [
-    MarkRBracket,    // ]
-    MarkPlus,        // +
-    MarkMinus,       // -
-    MarkAsterisk,    // *
-    MarkSlash,       // /
-    MarkPercent,     // %
-    MarkAmpersand,   // &
-    MarkAndAnd,      // &&
-    MarkLesser,      // <
-    MarkGreater,     // >
-    MarkLesEq,       // <=
-    MarkGrtEq,       // >=
-    MarkEqual,       // ==
-    MarkNotEq,       // !=
-    MarkAssign,      // =
-    MarkComma,       // ,
-    MarkDot,         // .
-    MarkArrow,       // ->
-    MarkSceneArrow,  // -->
-    MarkFatArrow,    // =>
-    MarkColon,       // :
-    MarkSemiColon,   // ;
-    MarkDoubleColon, // ::
-    DslLiteral,      // DSL
+    Ident,               // identifier
+    LiteralInteger,      // integer literal
+    LiteralFloat,        // integer float
+    LiteralString,       // string literal
+    KwBoolTrue,          // bool literal `TRUE`
+    KwBoolFalse,         // bool literal `FALSE`
+    KwImport,            // import
+    KwPackage,           // package
+    KwFn,                // fn
+    KwType,              // type
+    KwLet,               // let
+    KwIf,                // if
+    KwElse,              // else
+    KwWhile,             // while
+    KwReturn,            // return
+    KwUint,              // Uint (reserved word of type)
+    KwInt,               // Int (reserved word of type)
+    KwFloat,             // Float (reserved word of type)
+    KwBool,              // Bool (reserved word of type)
+    KwStruct,            // struct (reserved word of type)
+    KwEnum,              // enum (reserved word of type)
+    KwMatch,             // match
+    KwUnderscore,        // _ (wildcard pattern)
+    KwImpl,              // impl (reserved word of implementation for type)
+    KwTrait,             // trait (reserved word of type behavior)
+    KwSelfTyp,           // Self (reserved word of type)
+    KwSelfVar,           // self (reserved word of method value)
+    KwScene,             // scene (reserved word of novel scene)
+    KwPub,               // pub (visibility)
+    KwSuper,             // super (parent module in paths, `pub(super)`)
+    KwMod,               // mod (child module declaration)
+    KwAs,                // as (type cast)
+    MarkLPare,           // (
+    MarkRPare,           // )
+    MarkLBrace,          // {
+    MarkRBrace,          // }
+    MarkLBracket,        // [
+    MarkRBracket,        // ]
+    MarkPlus,            // +
+    MarkMinus,           // -
+    MarkAsterisk,        // *
+    MarkSlash,           // /
+    MarkPercent,         // %
+    MarkAmpersand,       // &
+    MarkAndAnd,          // &&
+    MarkNot,             // !
+    MarkOrOr,            // ||
+    MarkPipe,            // |
+    MarkCaret,           // ^
+    MarkShl,             // <<
+    MarkShr,             // >>
+    MarkPlusAssign,      // +=
+    MarkMinusAssign,     // -=
+    MarkAsteriskAssign,  // *=
+    MarkSlashAssign,     // /=
+    MarkPercentAssign,   // %=
+    MarkAmpersandAssign, // &=
+    MarkPipeAssign,      // |=
+    MarkCaretAssign,     // ^=
+    MarkShlAssign,       // <<=
+    MarkShrAssign,       // >>=
+    MarkLesser,          // <
+    MarkGreater,         // >
+    MarkLesEq,           // <=
+    MarkGrtEq,           // >=
+    MarkEqual,           // ==
+    MarkNotEq,           // !=
+    MarkAssign,          // =
+    MarkComma,           // ,
+    MarkDot,             // .
+    MarkArrow,           // ->
+    MarkSceneArrow,      // -->
+    MarkFatArrow,        // =>
+    MarkColon,           // :
+    MarkSemiColon,       // ;
+    MarkDoubleColon,     // ::
+    DslLiteral,          // DSL
 }
 
 impl TkKind<'_> {
@@ -241,13 +292,14 @@ impl TkKind<'_> {
             Self::KwMatch => TkKindName::KwMatch, // match
             Self::KwUnderscore => TkKindName::KwUnderscore, // _
             Self::KwImpl => TkKindName::KwImpl,
-            Self::KwTrait => TkKindName::KwTrait,       // trait
-            Self::KwSelfTyp => TkKindName::KwSelfTyp,   // Self (reserved word of type)
-            Self::KwSelfVar => TkKindName::KwSelfVar,   // self (reserved word of method value)
-            Self::KwScene => TkKindName::KwScene,       // scene (reserved word of novel scene)
-            Self::KwPub => TkKindName::KwPub,           // pub
-            Self::KwSuper => TkKindName::KwSuper,       // super
-            Self::KwMod => TkKindName::KwMod,           // mod
+            Self::KwTrait => TkKindName::KwTrait,     // trait
+            Self::KwSelfTyp => TkKindName::KwSelfTyp, // Self (reserved word of type)
+            Self::KwSelfVar => TkKindName::KwSelfVar, // self (reserved word of method value)
+            Self::KwScene => TkKindName::KwScene,     // scene (reserved word of novel scene)
+            Self::KwPub => TkKindName::KwPub,         // pub
+            Self::KwSuper => TkKindName::KwSuper,     // super
+            Self::KwMod => TkKindName::KwMod,         // mod
+            Self::KwAs => TkKindName::KwAs,
             Self::MarkLPare => TkKindName::MarkLPare,   // (
             Self::MarkRPare => TkKindName::MarkRPare,   // )
             Self::MarkLBrace => TkKindName::MarkLBrace, // {
@@ -261,6 +313,22 @@ impl TkKind<'_> {
             Self::MarkPercent => TkKindName::MarkPercent, // %
             Self::MarkAmpersand => TkKindName::MarkAmpersand, // &
             Self::MarkAndAnd => TkKindName::MarkAndAnd, // &&
+            Self::MarkNot => TkKindName::MarkNot,
+            Self::MarkOrOr => TkKindName::MarkOrOr,
+            Self::MarkPipe => TkKindName::MarkPipe,
+            Self::MarkCaret => TkKindName::MarkCaret,
+            Self::MarkShl => TkKindName::MarkShl,
+            Self::MarkShr => TkKindName::MarkShr,
+            Self::MarkPlusAssign => TkKindName::MarkPlusAssign,
+            Self::MarkMinusAssign => TkKindName::MarkMinusAssign,
+            Self::MarkAsteriskAssign => TkKindName::MarkAsteriskAssign,
+            Self::MarkSlashAssign => TkKindName::MarkSlashAssign,
+            Self::MarkPercentAssign => TkKindName::MarkPercentAssign,
+            Self::MarkAmpersandAssign => TkKindName::MarkAmpersandAssign,
+            Self::MarkPipeAssign => TkKindName::MarkPipeAssign,
+            Self::MarkCaretAssign => TkKindName::MarkCaretAssign,
+            Self::MarkShlAssign => TkKindName::MarkShlAssign,
+            Self::MarkShrAssign => TkKindName::MarkShrAssign,
             Self::MarkLesser => TkKindName::MarkLesser, // <
             Self::MarkGreater => TkKindName::MarkGreater, // >
             Self::MarkLesEq => TkKindName::MarkLesEq,   // <=
@@ -315,6 +383,7 @@ impl TkKindName {
             Self::KwPub => "pub".to_string(),
             Self::KwSuper => "super".to_string(),
             Self::KwMod => "mod".to_string(),
+            Self::KwAs => "as".to_string(),
             Self::MarkLPare => "(".to_string(),
             Self::MarkRPare => ")".to_string(),
             Self::MarkLBrace => "{".to_string(),
@@ -328,6 +397,22 @@ impl TkKindName {
             Self::MarkPercent => "%".to_string(),
             Self::MarkAmpersand => "&".to_string(),
             Self::MarkAndAnd => "&&".to_string(),
+            Self::MarkNot => "!".to_string(),
+            Self::MarkOrOr => "||".to_string(),
+            Self::MarkPipe => "|".to_string(),
+            Self::MarkCaret => "^".to_string(),
+            Self::MarkShl => "<<".to_string(),
+            Self::MarkShr => ">>".to_string(),
+            Self::MarkPlusAssign => "+=".to_string(),
+            Self::MarkMinusAssign => "-=".to_string(),
+            Self::MarkAsteriskAssign => "*=".to_string(),
+            Self::MarkSlashAssign => "/=".to_string(),
+            Self::MarkPercentAssign => "%=".to_string(),
+            Self::MarkAmpersandAssign => "&=".to_string(),
+            Self::MarkPipeAssign => "|=".to_string(),
+            Self::MarkCaretAssign => "^=".to_string(),
+            Self::MarkShlAssign => "<<=".to_string(),
+            Self::MarkShrAssign => ">>=".to_string(),
             Self::MarkLesser => "<".to_string(),
             Self::MarkGreater => ">".to_string(),
             Self::MarkLesEq => "<=".to_string(),
