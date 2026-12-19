@@ -358,4 +358,13 @@ lang_item_table!(
     SceneChain, "scene_chain", LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
     // scene の中の `#--> x` の展開先 `fn[S](game: Game[S], next: Scene[S])`。戻らない。
     SceneGoto,  "scene_goto",  LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
+
+    // `Option[T]`。`for` の展開が `iterator_next` の戻り値を `Some` / `None` で分ける。
+    // `Some` はバリアントの名前で引く。
+    Option,     "option",      LangItemKind::Ty, LangItemGenericRequirement::Exact(1);
+    // `for x in e` の展開先 `fn[I: Iterable](iterable: I) -> I::Iter`。
+    IteratorFromIterable, "iterator_from_iterable",
+        LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
+    // `for` の各周回で呼ぶ `fn[I: Iterator](iter: I) -> Option[I::Item]`。
+    IteratorNext, "iterator_next", LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
 );

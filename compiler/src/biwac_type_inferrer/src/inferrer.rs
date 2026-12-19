@@ -2227,12 +2227,26 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             .borrow_mut()
             .depends_on_val(&def_id);
 
-        let callee_sign = self.tctx.get_value_signature(&def_id).unwrap();
-
-        let mut args = args
+        let args = args
             .iter()
             .map(|a| self.infer_expr(a))
             .collect::<TyResult<Vec<_>>>()?;
+        self.infer_static_call_with_tys(def_id, prefix, args, expr_id, span)
+    }
+
+    /// [`Self::infer_static_call`] の、引数の型が先に分かっている版。
+    ///
+    /// 呼び出しの式が無い展開 (`for` の lang item の呼び出し) が使う。
+    fn infer_static_call_with_tys(
+        &mut self,
+        def_id: biwac_span::ValDefId,
+        prefix: StaticPrefix,
+        mut args: Vec<Ty>,
+        expr_id: Option<ExprId>,
+        span: Span,
+    ) -> TyResult<Ty> {
+        let callee_sign = self.tctx.get_value_signature(&def_id).unwrap();
+
         let mut callee_args: Vec<Ty> = callee_sign.args.iter().map(|a| a.ty.clone()).collect();
 
         match prefix {
@@ -2660,9 +2674,96 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
         }
     }
 
-    /// `for x in iterable { .. }` (関連型を入れてから実装する)。
-    fn infer_for(&mut self, _for_stmt: &biwac_hir::ForStmt) -> TyResult<()> {
-        Err(TyError::InsufficientContext)
+    /// `for x in iterable { .. }`。
+    ///
+    /// 展開先の 2 つの lang item の呼び出しを、普通の呼び出しと同じく型付けする
+    /// (制限 `I: Iterable` / `I: Iterator` の宿題とジェネリック引数の記録も同じ)。
+    ///
+    /// ```text
+    /// iter: I::Iter                = iterator_from_iterable(iterable)   (iter_call_id)
+    /// opt:  Option[I::Iter::Item]  = iterator_next(iter)                (next_call_id)
+    /// x:    I::Iter::Item
+    /// ```
+    fn infer_for(&mut self, f: &biwac_hir::ForStmt) -> TyResult<()> {
+        let lang_fn = |this: &Self, item: LangItem| {
+            this.tctx
+                .lang_items
+                .get(&item)
+                .map(biwac_span::ValDefId::new)
+                .ok_or(TyError::MissingLangItem { item })
+        };
+        let iter_fn = lang_fn(self, LangItem::IteratorFromIterable)?;
+        let next_fn = lang_fn(self, LangItem::IteratorNext)?;
+        let option_def_id = self.tctx.require_ty(LangItem::Option)?;
+
+        let iterable_ty = self.infer_expr(&f.iterable)?;
+        let iterable_ty = self.apply_ty(iterable_ty);
+
+        let iter_ty = self.infer_static_call_with_tys(
+            iter_fn,
+            StaticPrefix::None,
+            vec![iterable_ty],
+            Some(f.iter_call_id),
+            f.span.clone(),
+        )?;
+        let iter_ty = self.apply_ty(iter_ty);
+        self.exprs.insert(f.iter_call_id, iter_ty.clone());
+
+        let opt_ty = self.infer_static_call_with_tys(
+            next_fn,
+            StaticPrefix::None,
+            vec![iter_ty],
+            Some(f.next_call_id),
+            f.span.clone(),
+        )?;
+        self.exprs.insert(f.next_call_id, opt_ty.clone());
+
+        // `Option[要素]` の要素がループ変数の型。
+        let item_ty = Ty::new(self.fresh(), f.span.clone());
+        self.unify(
+            Ty::new(
+                TyKind::Defined(DefinedTy {
+                    def_id: option_def_id,
+                    genargs: vec![item_ty.clone()],
+                }),
+                f.span.clone(),
+            ),
+            opt_ty,
+        )?;
+        let item_ty = self.apply_ty(item_ty);
+        self.tctx.hir.deps_recorder.borrow_mut().depends_on_ty(&item_ty);
+        self.vars.insert(f.var, item_ty);
+
+        // `Some` の位置とフィールド名。MIR の構築が判別値の比較と取り出しに使う。
+        let enum_def = self
+            .tctx
+            .get_enum_definition(&option_def_id)
+            .ok_or(TyError::MissingLangItem {
+                item: LangItem::Option,
+            })?;
+        let interner = self.tctx.interner.borrow();
+        let (index, some) = enum_def
+            .variants
+            .iter()
+            .enumerate()
+            .find(|(_, v)| interner.get_str(&v.name.id) == Some("Some"))
+            .ok_or(TyError::MissingLangItem {
+                item: LangItem::Option,
+            })?;
+        let resolved = biwac_hir::ForResolved {
+            iter_fn,
+            next_fn,
+            some: ResolvedVariant {
+                enum_def_id: option_def_id,
+                index: index as u32,
+                field_names: some.fields.iter().map(|(f, _)| f.id).collect(),
+            },
+        };
+        drop(interner);
+        let _ = f.resolved.set(resolved);
+
+        self.infer_block_stmt(&f.stmts)?;
+        Ok(())
     }
 
     fn infer_block_stmt(&mut self, block: &BlockStmt) -> TyResult<Option<Ty>> {

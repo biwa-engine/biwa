@@ -6,6 +6,7 @@
 //  Int や externref は入らないため)。
 //
 // enum なら payload が生の型のまま入るので、その制限は無い。
+[[lang="option"]]
 pub enum Option[T] {
   None,
   Some(T),

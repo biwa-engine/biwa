@@ -2,6 +2,8 @@ import package::option::Option;
 import package::option::Option::Some;
 import package::option::Option::None;
 import package::ops::Eq;
+import package::iter::Iterator;
+import package::iter::Iterable;
 
 // 固定長の配列。
 //
@@ -161,6 +163,45 @@ fn grown_capacity(cap: Uint) -> Uint {
   }
 }
 
+// `for x in vec { .. }` で要素を先頭から順に回す。
+// 回している途中で `vec` に足した要素も (位置がまだ来ていなければ) 回る。
+//
+// Iterates over the elements of a `Vec` from the front.
+pub struct VecIterator[T] {
+  vec: Vec[T],
+  index: Uint,
+}
+
+impl[T] Vec[T]: Iterable {
+  type Iter = VecIterator[T];
+  fn iter(self) -> VecIterator[T] {
+    VecIterator { vec = self, index = 0 }
+  }
+}
+
+impl[T] VecIterator[T]: Iterator {
+  type Item = T;
+  fn next(self) -> Option[T] {
+    let item = self.vec.get(self.index);
+    if item.is_some() {
+      self.index += 1;
+    }
+    item
+  }
+}
+
+// イテレータ自身も `for` で回せる (途中まで回したものの続きを回すなど)。
+impl[T] VecIterator[T]: Iterable {
+  type Iter = VecIterator[T];
+  fn iter(self) -> VecIterator[T] {
+    self
+  }
+}
+
+// キーから値を引く表。キーは `Eq` で**中身で**比べる。
+//
+// 中身はキーと値の 2 本の `Vec` で、探すのは線形である。
+// TODO: `Hash` を入れたらハッシュ表にする。
 // キーから値を引く表。キーは `Eq` で**中身で**比べる。
 //
 // 中身はキーと値の 2 本の `Vec` で、探すのは線形である。
