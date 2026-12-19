@@ -373,6 +373,8 @@ fn parse_trait_def(p: &mut Parser) {
     while !p.at(SyntaxKind::RBrace) && p.current_non_trivia() != SyntaxKind::Eof {
         if kind_after_visibility(p) == SyntaxKind::KwFn {
             parse_trait_item_decl(p);
+        } else if p.current_non_trivia() == SyntaxKind::KwType {
+            parse_trait_assoc_ty_decl(p);
         } else {
             p.start_node(SyntaxKind::Error);
             p.skip_trivia();
@@ -408,6 +410,43 @@ fn parse_trait_item_decl(p: &mut Parser) {
         parse_function_arg_decl(p);
     }
     parse_optional_return_type(p);
+    p.expect(SyntaxKind::Semi);
+    p.finish_node();
+}
+
+/// trait の関連型の宣言 `type Name;` / `type Name: Bound && Bound;`。
+fn parse_trait_assoc_ty_decl(p: &mut Parser) {
+    p.start_node(SyntaxKind::TraitAssocTyDecl);
+    p.skip_trivia();
+    p.expect(SyntaxKind::KwType);
+    p.skip_trivia();
+    p.expect(SyntaxKind::Ident);
+    if p.at(SyntaxKind::Colon) {
+        p.skip_trivia();
+        p.bump();
+        loop {
+            parse_type_repr(p);
+            if p.at(SyntaxKind::AmpAmp) {
+                p.skip_trivia();
+                p.bump();
+            } else {
+                break;
+            }
+        }
+    }
+    p.expect(SyntaxKind::Semi);
+    p.finish_node();
+}
+
+/// trait impl の関連型の定義 `type Name = Type;`。
+fn parse_impl_assoc_ty_def(p: &mut Parser) {
+    p.start_node(SyntaxKind::ImplAssocTyDef);
+    p.skip_trivia();
+    p.expect(SyntaxKind::KwType);
+    p.skip_trivia();
+    p.expect(SyntaxKind::Ident);
+    p.expect(SyntaxKind::Eq);
+    parse_type_repr(p);
     p.expect(SyntaxKind::Semi);
     p.finish_node();
 }
@@ -473,6 +512,8 @@ fn parse_impl_block(p: &mut Parser) {
             } else {
                 parse_function_def(p);
             }
+        } else if p.current_non_trivia() == SyntaxKind::KwType {
+            parse_impl_assoc_ty_def(p);
         } else {
             p.start_node(SyntaxKind::Error);
             p.skip_trivia();
@@ -697,6 +738,8 @@ fn parse_novel_command_line(p: &mut Parser) {
     p.skip_trivia();
     match p.current_non_trivia() {
         SyntaxKind::KwIf => parse_novel_if_stmt(p),
+        SyntaxKind::KwFor => parse_novel_for_stmt(p),
+        SyntaxKind::KwBreak | SyntaxKind::KwContinue => parse_loop_control_stmt(p, false),
         SyntaxKind::KwLet => parse_novel_let_stmt(p),
         SyntaxKind::KwEndScene => parse_novel_end_scene_stmt(p),
         SyntaxKind::SceneArrow => parse_novel_scene_goto_stmt(p),
@@ -713,6 +756,19 @@ fn parse_novel_if_stmt(p: &mut Parser) {
     p.start_node(SyntaxKind::IfStmt);
     p.skip_trivia();
     p.expect(SyntaxKind::KwIf);
+    parse_condition_expression(p);
+    parse_novel_block_stmt(p);
+    p.finish_node();
+}
+
+/// ノベル `#for <ident> in <expr> { .. }`。本体は `#if` と同じくノベル文の並び。
+fn parse_novel_for_stmt(p: &mut Parser) {
+    p.start_node(SyntaxKind::ForStmt);
+    p.skip_trivia();
+    p.expect(SyntaxKind::KwFor);
+    p.skip_trivia();
+    p.expect(SyntaxKind::Ident);
+    p.expect(SyntaxKind::KwIn);
     parse_condition_expression(p);
     parse_novel_block_stmt(p);
     p.finish_node();
@@ -982,6 +1038,7 @@ fn parse_statement_or_expr(p: &mut Parser) {
         SyntaxKind::KwIf => parse_if_stmt(p),
         SyntaxKind::KwWhile => parse_while_stmt(p),
         SyntaxKind::KwFor => parse_for_stmt(p),
+        SyntaxKind::KwBreak | SyntaxKind::KwContinue => parse_loop_control_stmt(p, true),
         SyntaxKind::KwMatch => parse_match_stmt(p),
         SyntaxKind::Eof | SyntaxKind::RBrace => {}
         _ => parse_expr_or_assign_stmt(p),
@@ -1175,6 +1232,22 @@ fn parse_while_stmt(p: &mut Parser) {
     p.expect(SyntaxKind::KwWhile);
     parse_condition_expression(p);
     parse_block(p);
+    p.finish_node();
+}
+
+/// `break;` / `continue;`。ノベルの `#break` / `#continue` は `;` を持たない (`with_semi = false`)。
+fn parse_loop_control_stmt(p: &mut Parser, with_semi: bool) {
+    let kind = if p.current_non_trivia() == SyntaxKind::KwBreak {
+        SyntaxKind::BreakStmt
+    } else {
+        SyntaxKind::ContinueStmt
+    };
+    p.start_node(kind);
+    p.skip_trivia();
+    p.bump();
+    if with_semi {
+        p.expect(SyntaxKind::Semi);
+    }
     p.finish_node();
 }
 

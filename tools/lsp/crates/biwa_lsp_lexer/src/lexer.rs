@@ -72,6 +72,10 @@ enum CodeToken {
     KwFor,
     #[token("in")]
     KwIn,
+    #[token("break")]
+    KwBreak,
+    #[token("continue")]
+    KwContinue,
     #[token("self")]
     KwSelf,
     #[token("Self")]
@@ -254,6 +258,8 @@ fn code_token_to_syntax_kind(t: &CodeToken) -> SyntaxKind {
         CodeToken::KwWhile => SyntaxKind::KwWhile,
         CodeToken::KwFor => SyntaxKind::KwFor,
         CodeToken::KwIn => SyntaxKind::KwIn,
+        CodeToken::KwBreak => SyntaxKind::KwBreak,
+        CodeToken::KwContinue => SyntaxKind::KwContinue,
         CodeToken::KwSelf => SyntaxKind::KwSelf,
         CodeToken::KwSelfType => SyntaxKind::KwSelfType,
         CodeToken::KwReturn => SyntaxKind::KwReturn,

@@ -2,8 +2,8 @@ use std::cell::OnceCell;
 
 use biwa_lsp_lexer::SyntaxKind;
 use biwac_ast::{
-    AssignStmt, BinOperator, BlockExpr, BlockStmt, ExprStmt, Exprs, MatchStmt, MatchStmtArm, Stmt, TypDecl,
-    VarDecl, WhileStmt,
+    AssignStmt, BinOperator, BlockExpr, BlockStmt, ExprStmt, Exprs, MatchStmt, MatchStmtArm, Stmt,
+    TypDecl, VarDecl, WhileStmt,
 };
 use biwac_base::{IdentInterner, ModId};
 use biwac_span::Span;
@@ -21,6 +21,8 @@ fn is_stmt_kind(kind: SyntaxKind) -> bool {
             | SyntaxKind::IfStmt
             | SyntaxKind::WhileStmt
             | SyntaxKind::ForStmt
+            | SyntaxKind::BreakStmt
+            | SyntaxKind::ContinueStmt
             | SyntaxKind::MatchStmt
             | SyntaxKind::ExprStmt
             | SyntaxKind::AssignStmt
@@ -233,6 +235,33 @@ pub(crate) fn lower_assign_stmt(
     Some(AssignStmt { dst, op, src, span })
 }
 
+/// `for <ident> in <expr> { .. }`。
+fn lower_for_stmt(
+    mod_id: ModId,
+    interner: &mut IdentInterner,
+    node: &SyntaxNode,
+    errors: &mut Vec<LowerError>,
+) -> Option<biwac_ast::ForStmt> {
+    let span = node_span(mod_id, node);
+    let mut children = Children::of(node);
+    children.eat_token(SyntaxKind::KwFor);
+    let id_tok = children.eat_token(SyntaxKind::Ident)?;
+    let id = intern_ident_token(mod_id, interner, &id_tok);
+    children.eat_token(SyntaxKind::KwIn);
+    let iterable_node = children.next_node()?;
+    let iterable = lower_expr(mod_id, interner, &iterable_node, errors)?;
+    let block_node = children.eat_node(SyntaxKind::BlockStmt)?;
+    let stmts = lower_block_stmt_strict(mod_id, interner, &block_node, errors);
+
+    Some(biwac_ast::ForStmt {
+        id,
+        var_id: std::cell::OnceCell::new(),
+        iterable,
+        stmts,
+        span,
+    })
+}
+
 fn lower_while_stmt(
     mod_id: ModId,
     interner: &mut IdentInterner,
@@ -365,13 +394,9 @@ pub(crate) fn lower_stmt(
         SyntaxKind::VarDefStmt => lower_var_decl(mod_id, interner, node, errors).map(Stmt::VarDecl),
         SyntaxKind::IfStmt => lower_if_stmt(mod_id, interner, node, errors).map(Stmt::If),
         SyntaxKind::WhileStmt => lower_while_stmt(mod_id, interner, node, errors).map(Stmt::While),
-        SyntaxKind::ForStmt => {
-            errors.push(LowerError::new(
-                "`for` loops have no representation in the compiler AST yet (only `while` exists)",
-                node_span(mod_id, node),
-            ));
-            None
-        }
+        SyntaxKind::ForStmt => lower_for_stmt(mod_id, interner, node, errors).map(Stmt::For),
+        SyntaxKind::BreakStmt => Some(Stmt::Break(node_span(mod_id, node))),
+        SyntaxKind::ContinueStmt => Some(Stmt::Continue(node_span(mod_id, node))),
         SyntaxKind::MatchStmt => lower_match_stmt(mod_id, interner, node, errors).map(Stmt::Match),
         SyntaxKind::ExprStmt => lower_expr_stmt(mod_id, interner, node, errors).map(Stmt::Expr),
         SyntaxKind::AssignStmt => {

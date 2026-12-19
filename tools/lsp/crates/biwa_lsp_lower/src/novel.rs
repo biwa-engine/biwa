@@ -117,6 +117,11 @@ fn lower_novel_command_line(
         SyntaxKind::IfStmt => {
             lower_novel_if_stmt(mod_id, interner, &inner, errors).map(NovelStmt::If)
         }
+        SyntaxKind::ForStmt => {
+            lower_novel_for_stmt(mod_id, interner, &inner, errors).map(NovelStmt::For)
+        }
+        SyntaxKind::BreakStmt => Some(NovelStmt::Break(node_span(mod_id, &inner))),
+        SyntaxKind::ContinueStmt => Some(NovelStmt::Continue(node_span(mod_id, &inner))),
         SyntaxKind::NovelSceneGotoStmt => {
             lower_novel_scene_goto_stmt(mod_id, interner, &inner, errors).map(NovelStmt::SceneGoto)
         }
@@ -132,6 +137,37 @@ fn lower_novel_command_line(
             None
         }
     }
+}
+
+/// ノベル `#for <ident> in <expr> { .. }`。
+fn lower_novel_for_stmt(
+    mod_id: ModId,
+    interner: &mut IdentInterner,
+    node: &SyntaxNode,
+    errors: &mut Vec<LowerError>,
+) -> Option<biwac_ast::NovelForStmt> {
+    let span = node_span(mod_id, node);
+    let mut children = Children::of(node);
+    children.eat_token(SyntaxKind::KwFor);
+    let id_tok = children.eat_token(SyntaxKind::Ident)?;
+    let id = crate::cursor::intern_ident_token(mod_id, interner, &id_tok);
+    children.eat_token(SyntaxKind::KwIn);
+    let iterable_node = children.next_node()?;
+    let iterable = lower_expr(mod_id, interner, &iterable_node, errors)?;
+    let body_node = children.eat_node(SyntaxKind::BlockStmt)?;
+    let body_span = node_span(mod_id, &body_node);
+    let stmts = lower_novel_stmts(mod_id, interner, &body_node, errors);
+
+    Some(biwac_ast::NovelForStmt {
+        id,
+        var_id: std::cell::OnceCell::new(),
+        iterable,
+        body: NovelBlockStmt {
+            stmts,
+            span: body_span,
+        },
+        span,
+    })
 }
 
 fn lower_novel_if_stmt(

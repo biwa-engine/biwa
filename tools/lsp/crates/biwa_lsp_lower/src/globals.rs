@@ -459,9 +459,34 @@ fn lower_trait_def(
 
     children.eat_token(SyntaxKind::LBrace);
     let mut items = Vec::new();
+    let mut assoc_tys = Vec::new();
     loop {
         match children.peek_kind() {
             None | Some(SyntaxKind::RBrace) => break,
+            Some(SyntaxKind::TraitAssocTyDecl) => {
+                let n = children.eat_node(SyntaxKind::TraitAssocTyDecl)?;
+                let mut c = Children::of(&n);
+                c.eat_token(SyntaxKind::KwType);
+                if let Some(id_tok) = c.eat_token(SyntaxKind::Ident) {
+                    let id = intern_ident_token(mod_id, interner, &id_tok);
+                    let mut bounds = Vec::new();
+                    if c.eat_token(SyntaxKind::Colon).is_some() {
+                        while let Some(ty_node) = c.eat_node(SyntaxKind::TypeRepr) {
+                            if let Some(ty) = lower_type_repr(mod_id, interner, &ty_node, errors) {
+                                bounds.push(ty);
+                            }
+                            if c.eat_token(SyntaxKind::AmpAmp).is_none() {
+                                break;
+                            }
+                        }
+                    }
+                    assoc_tys.push(biwac_ast::TraitAssocTyDecl {
+                        id,
+                        bounds,
+                        span: node_span(mod_id, &n),
+                    });
+                }
+            }
             Some(SyntaxKind::TraitItemDecl) => {
                 let n = children.eat_node(SyntaxKind::TraitItemDecl)?;
                 if let Some(item) = lower_trait_item_decl(mod_id, interner, &n, errors) {
@@ -481,6 +506,7 @@ fn lower_trait_def(
         def_id: OnceCell::new(),
         self_gen: OnceCell::new(),
         items,
+        assoc_tys,
         genargs,
         attrs: Attrs::empty(),
         span,
@@ -621,6 +647,7 @@ fn lower_impl_block(
 
     let mut assoc_fns = Vec::new();
     let mut methods = Vec::new();
+    let mut assoc_tys = Vec::new();
 
     loop {
         match children.peek_kind() {
@@ -635,6 +662,24 @@ fn lower_impl_block(
                 let n = children.eat_node(SyntaxKind::MethodDef)?;
                 if let Some(m) = lower_method_def(mod_id, interner, &n, errors) {
                     methods.push(m);
+                }
+            }
+            Some(SyntaxKind::ImplAssocTyDef) => {
+                let n = children.eat_node(SyntaxKind::ImplAssocTyDef)?;
+                let mut c = Children::of(&n);
+                c.eat_token(SyntaxKind::KwType);
+                let id_tok = c.eat_token(SyntaxKind::Ident);
+                c.eat_token(SyntaxKind::Eq);
+                let ty = c
+                    .eat_node(SyntaxKind::TypeRepr)
+                    .and_then(|t| lower_type_repr(mod_id, interner, &t, errors));
+                if let (Some(id_tok), Some(typ)) = (id_tok, ty) {
+                    assoc_tys.push(biwac_ast::ImplAssocTyDef {
+                        id: intern_ident_token(mod_id, interner, &id_tok),
+                        typ,
+                        index: OnceCell::new(),
+                        span: node_span(mod_id, &n),
+                    });
                 }
             }
             _ => {
@@ -655,6 +700,7 @@ fn lower_impl_block(
         genargs_decl,
         self_typ,
         trait_typ,
+        assoc_tys,
         span,
     }))
 }

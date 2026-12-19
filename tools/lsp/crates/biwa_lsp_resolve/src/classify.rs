@@ -133,7 +133,8 @@ fn classify_path(path: &Path, param_ids: &HashSet<VarId>, out: &mut Vec<Classifi
 
 fn classify_typ_repr(t: &TypRepr, out: &mut Vec<Classification>) {
     match &t.val {
-        TypReprVal::Primitive(_) | TypReprVal::SelfTyp => {}
+        // `Self::Item` の名前は関連型で、いまは分類の対象にしない。
+        TypReprVal::Primitive(_) | TypReprVal::SelfTyp | TypReprVal::SelfProj(_) => {}
         TypReprVal::Defined(def_typ) => {
             classify_path(&def_typ.path, &HashSet::new(), out);
             if let Some(genargs) = &def_typ.genargs {
@@ -368,6 +369,11 @@ fn classify_novel_stmt(s: &NovelStmt, param_ids: &HashSet<VarId>, out: &mut Vec<
         }
         NovelStmt::ContentPush(NovelContent::Text { .. }) => {}
         NovelStmt::ContentFlushAndWait(_) => {}
+        NovelStmt::For(f) => {
+            classify_exprs(&f.iterable, param_ids, out);
+            classify_novel_stmts(&f.body.stmts, param_ids, out);
+        }
+        NovelStmt::Break(_) | NovelStmt::Continue(_) => {}
         NovelStmt::NovelEndScene(e) => classify_exprs(&e.expr, param_ids, out),
         NovelStmt::SceneGoto(g) => classify_exprs(&g.expr, param_ids, out),
     }
@@ -412,6 +418,11 @@ fn classify_stmt(s: &Stmt, param_ids: &HashSet<VarId>, out: &mut Vec<Classificat
             classify_exprs(&w.cond, param_ids, out);
             classify_block_stmt(&w.stmts, param_ids, out);
         }
+        Stmt::For(f) => {
+            classify_exprs(&f.iterable, param_ids, out);
+            classify_block_stmt(&f.stmts, param_ids, out);
+        }
+        Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::VarDecl(v) => {
             classify_typ_decl(&v.typ, out);
             classify_exprs(&v.init, param_ids, out);
@@ -597,6 +608,11 @@ fn walk_hir_stmt(s: &biwac_hir::Stmt, doc_mod_id: ModId, out: &mut Vec<Classific
             walk_hir_expr(&w.cond, doc_mod_id, out);
             walk_hir_block_stmt(&w.stmts, doc_mod_id, out);
         }
+        S::For(f) => {
+            walk_hir_expr(&f.iterable, doc_mod_id, out);
+            walk_hir_block_stmt(&f.stmts, doc_mod_id, out);
+        }
+        S::Break(_) | S::Continue(_) => {}
         S::VarDecl(v) => walk_hir_expr(&v.init, doc_mod_id, out),
         S::Assign(a) => {
             walk_hir_primary(&a.dst, doc_mod_id, out);
