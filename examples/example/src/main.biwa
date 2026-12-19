@@ -68,6 +68,7 @@ import std::game::content::bold;
 import std::game::content::big;
 import std::game::content::slow;
 import std::game::content::fonted;
+import std::game::content::endl;
 
 [[serialize]]
 struct MyGameState {}
@@ -551,7 +552,7 @@ fn main() {
 scene scenario = prologue --> ending;
 
 // シナリオ
-scene prologue(g: MyGame) -> MyGame {{    
+scene prologue(g: MyGame) -> MyGame {{
     // キャラクターを初期化する(琵琶というキャラクター)
     #let biwa_normal = Image::new("images/character/biwa/josei_20_a.png")
     #let biwa = CharacterBiwa::new(
@@ -629,8 +630,7 @@ scene prologue(g: MyGame) -> MyGame {{
     $gray("揺れながら左へ歩いていきます。") >>
 
     #biwa.voice("sounds/voice/biwa/biwa-003-current-code-is.wav")
-    今のコードはこんな感じ:
-    
+    今のコードはこんな感じ:$endl()
     $yellow("#")$aqua("biwa")$silver(".")$aqua("and")$silver("().")
         $aqua("x_move_and")$silver("(")$aqua("cx")$silver("(-")$orange("20.0")$silver(")).")$aqua("y_sin_and")$silver("(")$aqua("ch")$silver("(")$orange("2.5")$silver("), ")$aqua("ms")$silver("(")$orange("500")$silver(")).")$aqua("animate_for")$silver("(")$aqua("ms")$silver("(")$orange("2000")$silver("))")
     $white("揺れながら左へ歩いていきます。") $red(">>")
@@ -689,7 +689,7 @@ scene ending(g: MyGame) -> MyGame {{
         Cw::Auto,
         ch(100.0),
         Alpha::opaque())
-    
+
     // コメントです
     #biwa.smile() // ここもコメント
     // チャイムが鳴り終わるまで待つ (クリックで飛ばせる)。BGM は 3 秒かけて夕方の曲へ替わる。
