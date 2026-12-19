@@ -156,12 +156,12 @@ fn sign(x: Int) -> Int {
 
 #[test]
 fn unsupported_constructs_are_salvaged_with_errors_not_a_hard_failure() {
-    // 論理演算子 `&&` は biwac_ast::BinOperator に対応するバリアントが無い。
+    // 単項 `+` は biwac_ast に無い。
     // その式だけ lowering に失敗して tail が None になるが、
     // モジュール全体の lowering は止まらない (後続の Globals も読める)。
     let (ast, errors) = lower(
         r#"
-fn broken() -> Bool { TRUE && FALSE }
+fn broken() -> Int { +1 }
 struct StillParses { a: Int }
 "#,
     );
@@ -773,4 +773,119 @@ fn lowers_glob_and_reexport() {
         ]
     );
     assert!(matches!(imports[3].vis, Visibility::Package(_)));
+}
+
+// ── 演算子 (`docs/operators.md`) ─────────────────────────────────────────────
+
+/// 式を括弧付きの文字列にする。優先順位と結合を見るのに使う。
+fn render(e: &Exprs) -> String {
+    match e {
+        Exprs::Binary(b) => format!("({} {} {})", render(&b.left), b.op, render(&b.right)),
+        Exprs::Unary(u) => format!("({}{})", u.op, render(&u.right)),
+        Exprs::Cast(c) => format!("({} as {:?})", render(&c.expr), c.typ.val),
+        Exprs::Primary(Primary::Literal(biwac_ast::Literal::Integer(i))) => i.val.to_string(),
+        Exprs::Primary(Primary::Literal(biwac_ast::Literal::Bool(b))) => {
+            if b.val { "T" } else { "F" }.to_string()
+        }
+        other => panic!("unexpected expression: {other:#?}"),
+    }
+}
+
+fn tail_of(src: &str) -> String {
+    let (ast, errors) = lower(&format!("fn f() -> Int {{ {src} }}"));
+    assert!(errors.is_empty(), "{src}: unexpected errors: {errors:?}");
+    let Globals::FnDef(f) = &ast.globals[0] else {
+        panic!("expected fn def");
+    };
+    render(f.expr.as_ref().expect("a tail expression"))
+}
+
+#[test]
+fn operators_follow_the_compiler_precedence() {
+    assert_eq!("(T || (F && T))", tail_of("TRUE || FALSE && TRUE"));
+    assert_eq!("((1 < 2) && (!(!F)))", tail_of("1 < 2 && !!FALSE"));
+    assert_eq!("(1 | (2 ^ (3 & 4)))", tail_of("1 | 2 ^ 3 & 4"));
+    assert_eq!("((1 << (2 + 3)) & 4)", tail_of("1 << 2 + 3 & 4"));
+    assert_eq!("((1 >> 2) >> 3)", tail_of("1 >> 2 >> 3"));
+    assert_eq!("((1 & 2) == 0)", tail_of("1 & 2 == 0"));
+    assert_eq!("((-1) as Primitive(Uint))", tail_of("-1 as Uint"));
+    assert_eq!("(1 + (2 as Primitive(Float)))", tail_of("1 + 2 as Float"));
+    assert_eq!(
+        "((1 as Primitive(Int)) as Primitive(Float))",
+        tail_of("1 as Int as Float")
+    );
+}
+
+#[test]
+fn chained_comparisons_are_parse_errors() {
+    for src in [
+        "fn f() -> Bool { 1 < 2 < 3 }",
+        "fn f() -> Bool { 1 == 2 != 3 }",
+        "fn f() -> Bool { 1 < 2 == TRUE }",
+    ] {
+        let errs = parse_errors(src);
+        assert!(
+            errs.iter().any(|e| e.contains("cannot be chained")),
+            "{src}: {errs:?}"
+        );
+    }
+    assert!(parse_errors("fn f() -> Bool { (1 < 2) == TRUE }").is_empty());
+}
+
+#[test]
+fn lowers_compound_assignments() {
+    let (ast, errors) = lower(
+        "fn f() { x += 1; x -= 1; x *= 2; x /= 2; x %= 3; x &= 1; x |= 2; x ^= 3; x <<= 1; x >>= 1; x = 0; a.b += 1; }",
+    );
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    let Globals::FnDef(f) = &ast.globals[0] else {
+        panic!("expected fn def");
+    };
+    let ops: Vec<String> = f
+        .stmts
+        .iter()
+        .map(|s| match s {
+            Stmt::Assign(a) => a.op.map(|o| o.to_string()).unwrap_or("=".into()),
+            other => panic!("not an assignment: {other:#?}"),
+        })
+        .collect();
+    assert_eq!(
+        ops,
+        ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "=", "+"]
+    );
+}
+
+#[test]
+fn lowers_operators_in_scene_code() {
+    use biwac_ast::{NovelContent, NovelStmt};
+    let src = "scene s(g: G) -> G {{\n    #n <<= 1\n    #if a && !b {\n        $(8 >> 1)>>\n    }\n    #endscene g\n}}\n";
+    let (ast, errors) = lower(src);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    let Globals::NovelScene(scene) = &ast.globals[0] else {
+        panic!("expected a scene, got {:?}", ast.globals[0]);
+    };
+    let Some(NovelStmt::Assign(a)) = scene.stmts.first() else {
+        panic!("expected an assignment: {:#?}", scene.stmts);
+    };
+    assert_eq!(a.op.map(|o| o.to_string()).as_deref(), Some("<<"));
+    let Some(NovelStmt::If(i)) = scene.stmts.get(1) else {
+        panic!("expected an if: {:#?}", scene.stmts);
+    };
+    // `$(8 >> 1)` は右シフトの式、行末の `>>` は待ち。
+    let pushed: Vec<_> = i
+        .then
+        .stmts
+        .iter()
+        .filter_map(|s| match s {
+            NovelStmt::ContentPush(NovelContent::Expr { expr, .. }) => Some(render(expr)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pushed, ["(8 >> 1)"]);
+    assert!(
+        i.then
+            .stmts
+            .iter()
+            .any(|s| matches!(s, NovelStmt::ContentFlushAndWait(_)))
+    );
 }

@@ -693,6 +693,8 @@ fn lower_scene_def(
         stmts,
         span,
         attrs: Attrs::empty(),
+        // LSP の構文解析は `scene a = b --> c;` (連結で定義した scene) をまだ読まない。
+        chain: None,
     }))
 }
 

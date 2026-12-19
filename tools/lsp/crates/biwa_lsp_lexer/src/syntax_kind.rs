@@ -85,6 +85,21 @@ pub enum SyntaxKind {
     GtEq,         // >=
     AmpAmp,       // &&
     PipePipe,     // ||
+    Amp,          // &
+    Pipe,         // |
+    Caret,        // ^
+    LtLt,         // <<
+    GtGt,         // >>
+    PlusEq,       // +=
+    MinusEq,      // -=
+    StarEq,       // *=
+    SlashEq,      // /=
+    PercentEq,    // %=
+    AmpEq,        // &=
+    PipeEq,       // |=
+    CaretEq,      // ^=
+    LtLtEq,       // <<=
+    GtGtEq,       // >>=
     LParen,       // (
     RParen,       // )
     LBrace,       // {
@@ -167,6 +182,8 @@ pub enum SyntaxKind {
     PatternField,
     BinaryExpr,
     UnaryExpr,
+    /// 型変換 `<式> as <型>`。
+    CastExpr,
     PostfixExpr,
     CallArgList,
     PrimaryExpr,

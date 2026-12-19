@@ -365,6 +365,7 @@ fn classify_novel_stmt(s: &NovelStmt, param_ids: &HashSet<VarId>, out: &mut Vec<
         NovelStmt::ContentPush(NovelContent::Text { .. }) => {}
         NovelStmt::ContentFlushAndWait(_) => {}
         NovelStmt::NovelEndScene(e) => classify_exprs(&e.expr, param_ids, out),
+        NovelStmt::SceneGoto(g) => classify_exprs(&g.expr, param_ids, out),
     }
 }
 
@@ -431,6 +432,10 @@ fn classify_exprs(e: &Exprs, param_ids: &HashSet<VarId>, out: &mut Vec<Classific
         Exprs::Binary(b) => {
             classify_exprs(&b.left, param_ids, out);
             classify_exprs(&b.right, param_ids, out);
+        }
+        Exprs::Cast(c) => {
+            classify_exprs(&c.expr, param_ids, out);
+            classify_typ_repr(&c.typ, out);
         }
     }
 }
@@ -619,6 +624,7 @@ fn walk_hir_expr(e: &biwac_hir::Expr, doc_mod_id: ModId, out: &mut Vec<Classific
             walk_hir_expr(&b.left, doc_mod_id, out);
             walk_hir_expr(&b.right, doc_mod_id, out);
         }
+        E::Cast(c) => walk_hir_expr(&c.expr, doc_mod_id, out),
     }
 }
 

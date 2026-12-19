@@ -166,6 +166,15 @@ fn to_diagnostic(report: &TyErrorReport, interner: &IdentInterner) -> Option<(Sp
             ))
         }
 
+        TyError::InvalidCast { from, to, expr } => Some((
+            expr.span(),
+            format!(
+                "`{}` cannot be cast to `{}` with `as`; `as` converts only between `Int`, `Uint` and `Float`.",
+                names.render(&from.kind),
+                names.render(&to.kind)
+            ),
+        )),
+
         TyError::InvalidAssignOperation { ass } => Some((
             ass.span.clone(),
             "This expression cannot be assigned to; only a variable or a struct member is assignable."
