@@ -29,6 +29,10 @@ pub enum NCodeTkKind {
     KwIf,                  // if
     KwElse,                // else
     KwWhile,               // while
+    KwFor, // for
+    KwIn, // in
+    KwBreak, // break
+    KwContinue, // continue
     KwEndScene,            // endscene
     KwUint,                // Uint (reserved word of type)
     KwInt,                 // Int (reserved word of type)
@@ -95,6 +99,10 @@ pub enum NCodeTkKindName {
     KwIf,                // if
     KwElse,              // else
     KwWhile,             // while
+    KwFor, // for
+    KwIn, // in
+    KwBreak, // break
+    KwContinue, // continue
     KwEndScene,          // endscene
     KwUint,              // Uint (reserved word of type)
     KwInt,               // Int (reserved word of type)
@@ -583,6 +591,10 @@ impl<'src> NovelSourceStream<'src> {
                             "if" => (NCodeTkKind::KwIf, 2),
                             "else" => (NCodeTkKind::KwElse, 4),
                             "while" => (NCodeTkKind::KwWhile, 5),
+                            "for" => (NCodeTkKind::KwFor, 3),
+                            "in" => (NCodeTkKind::KwIn, 2),
+                            "break" => (NCodeTkKind::KwBreak, 5),
+                            "continue" => (NCodeTkKind::KwContinue, 8),
                             "endscene" => (NCodeTkKind::KwEndScene, 8),
                             "Uint" => (NCodeTkKind::KwUint, 4),
                             "Int" => (NCodeTkKind::KwInt, 3),
@@ -677,6 +689,10 @@ impl NCodeTkKind {
             Self::KwIf => NCodeTkKindName::KwIf,      // if
             Self::KwElse => NCodeTkKindName::KwElse,  // else
             Self::KwWhile => NCodeTkKindName::KwWhile, // while
+            Self::KwFor => NCodeTkKindName::KwFor, // for
+            Self::KwIn => NCodeTkKindName::KwIn, // in
+            Self::KwBreak => NCodeTkKindName::KwBreak, // break
+            Self::KwContinue => NCodeTkKindName::KwContinue, // continue
             Self::KwEndScene => NCodeTkKindName::KwEndScene, // endscene
             Self::KwUint => NCodeTkKindName::KwUint,  // Uint (reserved word of type)
             Self::KwInt => NCodeTkKindName::KwInt,    // Int (reserved word of type)
@@ -887,6 +903,10 @@ impl NCodeTkKindName {
             Self::KwIf => "if",
             Self::KwElse => "else",
             Self::KwWhile => "while",
+            Self::KwFor => "for",
+            Self::KwIn => "in",
+            Self::KwBreak => "break",
+            Self::KwContinue => "continue",
             Self::KwEndScene => "endscene",
             Self::KwUint => "Uint",
             Self::KwInt => "Int",

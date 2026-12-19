@@ -19,7 +19,7 @@ pub use symbols::{
         VariantDecl, VariantFieldsDecl, VariantShape, Visibility,
     },
     novel::{
-        NovelBlockStmt, NovelContent, NovelEndSceneStmt, NovelFlush, NovelIfStmt, NovelSceneGotoStmt,
+        NovelBlockStmt, NovelContent, NovelEndSceneStmt, NovelFlush, NovelIfStmt, NovelForStmt, NovelSceneGotoStmt,
         NovelStmt,
     },
     statements::{

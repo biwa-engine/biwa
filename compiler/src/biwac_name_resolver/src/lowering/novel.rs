@@ -202,6 +202,52 @@ fn lower_novel_stmt(
             Some(Stmt::If(biwac_hir::IfStmt { cond, then, els }))
         }
 
+        // 通常のコードの `for` と同じ HIR に落とす。
+        NovelStmt::For(for_stmt) => {
+            let var = *for_stmt.var_id.get()?;
+            let iterable = lower_expr(ctx, &for_stmt.iterable, errors)?;
+            ctx.declare_var(
+                var,
+                DecledVar {
+                    id: Ident::from(for_stmt.id.clone()),
+                    ty: biwac_hir::Ty::new(
+                        biwac_hir::TyKind::Infer(biwac_hir::InferTy::Unknown),
+                        for_stmt.id.span.clone(),
+                    ),
+                },
+            );
+            ctx.loop_depth += 1;
+            let stmts = lower_novel_block_stmt(ctx, novel, &for_stmt.body, errors);
+            ctx.loop_depth -= 1;
+            let iter_call_id = ctx.alloc_expr_id();
+            let next_call_id = ctx.alloc_expr_id();
+            Some(Stmt::For(biwac_hir::ForStmt {
+                var,
+                iterable,
+                stmts,
+                iter_call_id,
+                next_call_id,
+                resolved: std::cell::OnceCell::new(),
+                span: for_stmt.span.clone(),
+            }))
+        }
+
+        NovelStmt::Break(span) | NovelStmt::Continue(span) => {
+            let is_break = matches!(stmt, NovelStmt::Break(_));
+            if ctx.loop_depth == 0 {
+                errors.push(ResolveError::LoopControlOutsideLoop {
+                    is_break,
+                    span: span.clone(),
+                });
+                return None;
+            }
+            Some(if is_break {
+                Stmt::Break(span.clone())
+            } else {
+                Stmt::Continue(span.clone())
+            })
+        }
+
         // 生テキストも埋め込み式も `content_push(game, content)` になる。
         NovelStmt::ContentPush(content) => {
             let span = content.span().clone();

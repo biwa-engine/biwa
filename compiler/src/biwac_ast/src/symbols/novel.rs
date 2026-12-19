@@ -6,6 +6,12 @@ use crate::{AssignStmt, ExprStmt, Exprs, VarDecl};
 pub enum NovelStmt {
     Expr(ExprStmt),
     If(NovelIfStmt),
+    /// `#for x in e {` .. `}`。
+    For(NovelForStmt),
+    /// `#break`。
+    Break(Span),
+    /// `#continue`。
+    Continue(Span),
     VarDecl(VarDecl),
     Assign(AssignStmt),
     /// Message Window に積む内容。生テキストか `$` の埋め込み式。
@@ -44,6 +50,16 @@ pub struct NovelIfStmt {
     pub cond: Exprs,
     pub then: NovelBlockStmt,
     pub els: Option<NovelBlockStmt>,
+    pub span: Span,
+}
+
+/// `#for x in e {` .. `}`。意味は通常のコードの `for` と同じ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NovelForStmt {
+    pub id: crate::Ident,
+    pub var_id: std::cell::OnceCell<biwac_span::VarId>,
+    pub iterable: Exprs,
+    pub body: NovelBlockStmt,
     pub span: Span,
 }
 
