@@ -427,3 +427,69 @@ mod command_line_operators {
         );
     }
 }
+
+// ---- 空行 ----
+//
+// 空行は区切りのためだけにあり、改行として表示しない。
+// 空白の数 (インデントより多いか少ないか) で結果が変わってはいけない。
+
+#[test]
+fn blank_lines_are_ignored() {
+    let expected = vec!["text(a\n)", "text(b\n)"];
+    assert_eq!(expected, shape("    a\n\n    b\n"));
+    assert_eq!(expected, shape("    a\n  \n    b\n"));
+    assert_eq!(expected, shape("    a\n    \n    b\n"));
+    assert_eq!(expected, shape("    a\n        \t\n    b\n"));
+    assert_eq!(expected, shape("    a\n\n\n\n    b\n"));
+}
+
+#[test]
+fn the_rest_of_the_opening_line_is_not_a_blank_line_of_text() {
+    // 本文は `{{` の直後から始まる。`{{` の後ろに空白が残っていても、
+    // 最初の行は空行として無視される (example の prologue の先頭に空行が出ていた原因)。
+    assert_eq!(vec!["text(Hello\n)"], shape("    \n    Hello\n"));
+    assert_eq!(vec!["text(Hello\n)"], shape("\n    Hello\n"));
+}
+
+#[test]
+fn blank_lines_inside_an_if_block_are_ignored() {
+    let stmts =
+        parse("    #if x {\n        a\n\n        \n        b\n    }\n").expect("should parse");
+    let [NovelStmt::If(if_stmt)] = stmts.as_slice() else {
+        panic!("expected one if statement: {stmts:?}");
+    };
+    assert_eq!(if_stmt.then.stmts.len(), 2, "{:?}", if_stmt.then.stmts);
+}
+
+#[test]
+fn a_command_continues_over_blank_and_comment_lines() {
+    // 継続トークン (`(` `,`) の後ろの空行・コメント行は飛ばして、次の行を続きとして読む。
+    for src in [
+        "    #f(\n        1,\n\n        2)\n    a\n",
+        "    #f(\n        1,\n            \n        2)\n    a\n",
+        "    #f(\n        1,\n        // c\n        2)\n    a\n",
+        "    #f(\n\n        1,\n        2)\n    a\n",
+    ] {
+        let stmts = parse(src).expect("should parse");
+        let [NovelStmt::Expr(e), NovelStmt::ContentPush(_)] = stmts.as_slice() else {
+            panic!("expected a call and one line of text for {src:?}: {stmts:?}");
+        };
+        let biwac_ast::Exprs::Primary(biwac_ast::Primary::Call(call)) = &e.expr else {
+            panic!("expected a call: {e:?}");
+        };
+        assert_eq!(call.args.len(), 2, "{src:?}");
+    }
+}
+
+#[test]
+fn an_argument_list_that_never_closes_is_an_error() {
+    // 以前は `f(1,` のまま閉じたことになり、続く行が地の文になっていた。
+    assert!(matches!(
+        parse("    #f(\n        1,\n"),
+        Err(NovelParseError::InvalidLineEnd { .. })
+    ));
+    assert!(matches!(
+        parse("    #f(1\n    a\n"),
+        Err(NovelParseError::InvalidLineEnd { .. })
+    ));
+}

@@ -102,91 +102,107 @@ impl<'src> NovelSourceStream<'src> {
     //  }}
     //  ```
     //
-    //  次の行が存在すれば true を返す
+    //  次の行を返す。
+    //
+    //  次の行は読み飛ばす (通常のソースコードと同じく、区切りのためだけにある):
+    //  - `//` で始まる行 (行コメント)
+    //  - 空行 (空白文字だけの行も含む)
+    //    空行を表示したいときは `$endl()` と書く。
+    //
+    //  scene の本文は `{{` の直後から始まるので、1 行目は `{{` の行の残りである。
+    //  字句解析がそこを空白だけだと保証しているので、1 行目は必ずここで読み飛ばされる。
     pub(crate) fn next_line(&mut self) -> NovelLineOption {
-        // assert_eq!(self.idx, self.next_line_begin_idx);
-
-        if self.next_line_begin_idx >= self.src.len() {
-            NovelLineOption::None {
-                span: self.span_from(
-                    if self.src.is_empty() {
-                        0
-                    } else {
-                        self.src.len() - 1
-                    },
-                    0,
-                ),
+        loop {
+            if self.next_line_begin_idx >= self.src.len() {
+                return NovelLineOption::None {
+                    span: self.span_from(
+                        if self.src.is_empty() {
+                            0
+                        } else {
+                            self.src.len() - 1
+                        },
+                        0,
+                    ),
+                };
             }
-        } else {
+
             let remain_str = &self.src[self.next_line_begin_idx..];
             let raw_next_line = match remain_str.find('\n') {
                 Some(line_end_idx) => &remain_str[..=line_end_idx],
                 None => remain_str,
             };
 
-            // `//` で始まるなら行コメントとして行ごと無視する
-            if raw_next_line.trim_start().starts_with("//") {
+            let start_trimmed_line = raw_next_line.trim_start();
+
+            // `//` で始まる行と空行は、行ごと無視する。
+            if start_trimmed_line.is_empty() || start_trimmed_line.starts_with("//") {
                 self.next_line_begin_idx += raw_next_line.len();
-                self.next_line()
-            } else {
-                let start_trimmed_line = raw_next_line.trim_start();
-                let both_trimmed_line = start_trimmed_line.trim_end();
-
-                // #, @, } 行の場合の値を初期値に
-                let mut start_trimmed_len = raw_next_line.len() - start_trimmed_line.len() + 1;
-
-                let (kind, trimmed_next_line) = match start_trimmed_line.chars().next() {
-                    Some('#') => (NovelLineKind::GeneralCommand, &both_trimmed_line[1..]),
-                    Some('@') => (NovelLineKind::CharaCommand, &both_trimmed_line[1..]),
-                    Some('}') => (NovelLineKind::BlockClose, &both_trimmed_line[1..]),
-                    Some(_) | None => {
-                        // 現在のインデント位置または空白文字でなくなるまで、
-                        // 先頭をtrimする
-                        start_trimmed_len = 0;
-                        for (i, c) in raw_next_line.char_indices() {
-                            if i < self.indent_depth() && c.is_whitespace() {
-                                start_trimmed_len = i + 1;
-                            } else {
-                                break;
-                            }
-                        }
-
-                        // trim_end せずに最後の改行を残す
-                        (NovelLineKind::RawNovel, &raw_next_line[start_trimmed_len..])
-                    }
-                };
-
-                // 行の種類によらず、 `//` で行コメント開始。
-                //
-                // どこからがコメントかは行を頭から走査して決める
-                // (`crate::scan`)。文字列の中の `//` はコメントではないし、
-                // 地の文の `"` はそもそも文字列を開かない。
-                let mode = match kind {
-                    NovelLineKind::RawNovel => LineMode::Novel,
-                    _ => LineMode::Code,
-                };
-                let next_line = match find_line_comment(trimmed_next_line, mode) {
-                    Some(at) => trimmed_next_line[..at].trim_end(),
-                    None => trimmed_next_line,
-                };
-                let line_handler = NovelLineHandler::new(
-                    self.next_line_begin_idx + start_trimmed_len,
-                    self.next_line_begin_idx + start_trimmed_len + next_line.len(),
-                    kind,
-                );
-
-                self.next_line_begin_idx += raw_next_line.len();
-                self.current_line = line_handler.clone();
-                NovelLineOption::Some(line_handler)
+                continue;
             }
+
+            let both_trimmed_line = start_trimmed_line.trim_end();
+
+            // #, @, } 行の場合の値を初期値に
+            let mut start_trimmed_len = raw_next_line.len() - start_trimmed_line.len() + 1;
+
+            let (kind, trimmed_next_line) = match start_trimmed_line.chars().next() {
+                Some('#') => (NovelLineKind::GeneralCommand, &both_trimmed_line[1..]),
+                Some('@') => (NovelLineKind::CharaCommand, &both_trimmed_line[1..]),
+                Some('}') => (NovelLineKind::BlockClose, &both_trimmed_line[1..]),
+                Some(_) | None => {
+                    // 現在のインデント位置または空白文字でなくなるまで、
+                    // 先頭をtrimする
+                    start_trimmed_len = 0;
+                    for (i, c) in raw_next_line.char_indices() {
+                        if i < self.indent_depth() && c.is_whitespace() {
+                            start_trimmed_len = i + 1;
+                        } else {
+                            break;
+                        }
+                    }
+
+                    // trim_end せずに最後の改行を残す
+                    (NovelLineKind::RawNovel, &raw_next_line[start_trimmed_len..])
+                }
+            };
+
+            // 行の種類によらず、 `//` で行コメント開始。
+            //
+            // どこからがコメントかは行を頭から走査して決める
+            // (`crate::scan`)。文字列の中の `//` はコメントではないし、
+            // 地の文の `"` はそもそも文字列を開かない。
+            let mode = match kind {
+                NovelLineKind::RawNovel => LineMode::Novel,
+                _ => LineMode::Code,
+            };
+            let next_line = match find_line_comment(trimmed_next_line, mode) {
+                Some(at) => trimmed_next_line[..at].trim_end(),
+                None => trimmed_next_line,
+            };
+
+            let line_handler = NovelLineHandler::new(
+                self.next_line_begin_idx + start_trimmed_len,
+                self.next_line_begin_idx + start_trimmed_len + next_line.len(),
+                kind,
+            );
+
+            self.next_line_begin_idx += raw_next_line.len();
+            self.current_line = line_handler.clone();
+            return NovelLineOption::Some(line_handler);
         }
     }
 
+    // 継続トークンで終わった `#` 行の続きとして、次の行を返す。
+    //
+    // 空行とコメントだけの行は飛ばす (地の文の行と同じく、区切りのためだけにある)。
+    //
     // 行内である限り( next_line_begin_idx が同じである限り )、
     // 必ず同じ結果を返す
     pub(super) fn next_line_as_continuing_command(&self) -> Option<(NovelLineHandler, usize)> {
-        if self.next_line_begin_idx < self.src.len() {
-            let remain_str = &self.src[self.next_line_begin_idx..];
+        let mut line_begin_idx = self.next_line_begin_idx;
+
+        while line_begin_idx < self.src.len() {
+            let remain_str = &self.src[line_begin_idx..];
             let raw_next_line = match remain_str.find('\n') {
                 Some(line_end_idx) => &remain_str[..=line_end_idx],
                 None => remain_str,
@@ -200,17 +216,22 @@ impl<'src> NovelSourceStream<'src> {
                 None => start_trimmed_line.trim_end(),
             };
 
-            Some((
+            if next_line.is_empty() {
+                line_begin_idx += raw_next_line.len();
+                continue;
+            }
+
+            return Some((
                 NovelLineHandler::new(
-                    self.next_line_begin_idx + start_trimmed_len,
-                    self.next_line_begin_idx + start_trimmed_len + next_line.len(),
+                    line_begin_idx + start_trimmed_len,
+                    line_begin_idx + start_trimmed_len + next_line.len(),
                     NovelLineKind::GeneralCommand,
                 ),
                 //  次の次の行の開始 idx を返す
-                self.next_line_begin_idx + raw_next_line.len(),
-            ))
-        } else {
-            None
+                line_begin_idx + raw_next_line.len(),
+            ));
         }
+
+        None
     }
 }
