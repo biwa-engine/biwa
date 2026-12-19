@@ -376,25 +376,22 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
     /// trait が宣言した項目のシグニチャを、この呼び出し位置の型で具体化する。
     ///
     /// 宣言の中の `Self` は trait の `self_gen`、
-    /// trait のジェネリック引数は制限に書かれた型で置き換える。
+    /// trait のジェネリック引数は `trait_genargs` ([`Self::trait_call_genargs`]) で置き換える。
     fn trait_item_signature(
         &mut self,
         assoc: TraitAssocDefId,
         self_ty: &Ty,
+        trait_genargs: &[Ty],
     ) -> TyResult<FnSignature> {
         let (trait_def, item) = self
             .tctx
             .get_trait_item(&assoc)
             .ok_or(TyError::InsufficientContext)?;
 
-        let cond = self.cond_for_assoc(self_ty, assoc);
-
         let mut assigns: HashMap<GenDefId, TyKind> = HashMap::new();
         assigns.insert(trait_def.self_gen, self_ty.kind.clone());
-        if let Some(cond) = &cond {
-            for (gid, ty) in trait_def.genargs.iter().zip(&cond.genargs) {
-                assigns.insert(*gid, ty.kind.clone());
-            }
+        for (gid, ty) in trait_def.genargs.iter().zip(trait_genargs) {
+            assigns.insert(*gid, ty.kind.clone());
         }
 
         let sig = &item.signature;
@@ -418,6 +415,67 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             impl_genargs: Vec::new(),
             span: sig.span.clone(),
         })
+    }
+
+    /// trait の項目が `self` を取るか。
+    fn trait_item_has_self(&self, assoc: TraitAssocDefId) -> TyResult<bool> {
+        let (_, item) = self
+            .tctx
+            .get_trait_item(&assoc)
+            .ok_or(TyError::InsufficientContext)?;
+        Ok(item.signature.has_self)
+    }
+
+    /// trait 越しの呼び出しの、trait のジェネリック引数 (`Into[A]` の `[A]`) を決めて記録する。
+    ///
+    /// - 受け手がジェネリック引数 → その項目を提供している制限に書かれた引数。
+    /// - 受け手が具体の型 → 新しい型変数。同じ trait の impl が trait の引数違いで複数あり、
+    ///   どれを呼ぶかがまだ決まっていない場合である (`let a: A = w.into()`)。
+    ///   制限 `受け手: Trait[型変数..]` を宿題として積むので、推論の最後に
+    ///   その組み合わせの impl が実在するかが検査される。
+    ///
+    /// 記録した引数は MIR の `Callee::TraitAssoc` に載り、単相化が impl を選ぶのに使う。
+    fn trait_call_genargs(
+        &mut self,
+        assoc: TraitAssocDefId,
+        self_ty: &Ty,
+        expr_id: Option<ExprId>,
+        span: &Span,
+    ) -> TyResult<Vec<Ty>> {
+        let genargs = match self.cond_for_assoc(self_ty, assoc) {
+            Some(cond) => cond.genargs,
+            None => {
+                let owner = self
+                    .tctx
+                    .trait_assoc_owner(&assoc)
+                    .ok_or(TyError::InsufficientContext)?;
+                let arity = self
+                    .tctx
+                    .get_trait_def(&owner.trait_def_id)
+                    .ok_or(TyError::InsufficientContext)?
+                    .genargs
+                    .len();
+                let genargs: Vec<Ty> = (0..arity)
+                    .map(|_| Ty::new(self.fresh(), span.clone()))
+                    .collect();
+                if !matches!(self_ty.kind, TyKind::LocGen(_) | TyKind::Gen(_)) {
+                    self.obligations.push(context::Obligation {
+                        ty: self_ty.clone(),
+                        cond: TraitCond {
+                            def_id: owner.trait_def_id,
+                            genargs: genargs.clone(),
+                            span: span.clone(),
+                        },
+                        span: span.clone(),
+                    });
+                }
+                genargs
+            }
+        };
+        if let Some(expr_id) = expr_id {
+            self.call_trait_genargs.insert(expr_id, genargs.clone());
+        }
+        Ok(genargs)
     }
 
     /// その関連アイテムを提供している制限を、レシーバの型から引く。
@@ -1132,7 +1190,9 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 }
                 // `biwac_scene` が名前解決の後に `scene_chain(a, b)` の呼び出しに置き換えるので、ここには来ない。
                 BinOperator::SceneChain => {
-                    unreachable!("compiler bug: `-->` must be rewritten to `scene_chain` by biwac_scene")
+                    unreachable!(
+                        "compiler bug: `-->` must be rewritten to `scene_chain` by biwac_scene"
+                    )
                 }
             },
             ExprVal::Cast(c) => {
@@ -1847,7 +1907,8 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 // 型付けには trait が宣言したシグニチャを使う。
                 VarIdKind::TraitAssoc { assoc, self_ty } => {
                     set_call_target(call, CallTarget::TraitItem(*assoc));
-                    let callee_sign = self.trait_item_signature(*assoc, self_ty)?;
+                    let trait_genargs = self.trait_call_genargs(*assoc, self_ty, expr_id, &span)?;
+                    let callee_sign = self.trait_item_signature(*assoc, self_ty, &trait_genargs)?;
                     let args = call
                         .args
                         .iter()
@@ -1929,7 +1990,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             MethodTarget::Direct(def_id) => {
                 self.tctx.get_value_signature(&def_id).unwrap().has_self
             }
-            MethodTarget::Trait(assoc) => self.trait_item_signature(assoc, &left)?.has_self,
+            MethodTarget::Trait(assoc) => self.trait_item_has_self(assoc)?,
         };
         if !has_self {
             return Err(TyError::NotAMethod {
@@ -1957,7 +2018,8 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             // 実装は単相化まで決まらないので、
             // 型付けには trait が宣言したシグニチャを使う。
             MethodTarget::Trait(assoc) => {
-                let callee_sign = self.trait_item_signature(assoc, &left)?;
+                let trait_genargs = self.trait_call_genargs(assoc, &left, expr_id, &span)?;
+                let callee_sign = self.trait_item_signature(assoc, &left, &trait_genargs)?;
                 let args = call
                     .args
                     .iter()
@@ -2677,10 +2739,30 @@ impl<'a> TyCtx<'a> {
             })
             .collect();
 
+        let call_trait_genargs: HashMap<ExprId, Vec<Ty>> = fctx
+            .call_trait_genargs
+            .iter()
+            .map(|(id, tys)| (*id, tys.iter().map(|ty| fctx.resolve_ty(ty)).collect()))
+            .collect();
+
+        // trait のジェネリック引数が決まらなかった (`let x = w.into();`)。
+        // どの impl を呼ぶか選べないので、型注釈を求める。
+        if let Some(ty) = call_trait_genargs
+            .values()
+            .flatten()
+            .filter(|ty| contains_infer(&ty.kind))
+            .min_by_key(|ty| (ty.span.begin(), ty.span.end()))
+        {
+            return Err(TyError::TypeNotInferable {
+                ty: Box::new(ty.clone()),
+            });
+        }
+
         Ok(TyInfo {
             expr_tys,
             var_tys,
             call_genargs,
+            call_trait_genargs,
         })
     }
 
@@ -2754,11 +2836,13 @@ impl<'a> TyCtx<'a> {
                     f.expr_tys = ty_info.expr_tys;
                     f.var_tys = ty_info.var_tys;
                     f.call_genargs = ty_info.call_genargs;
+                    f.call_trait_genargs = ty_info.call_trait_genargs;
                 }
                 ValDefKind::NovelScene(n) => {
                     n.expr_tys = ty_info.expr_tys;
                     n.var_tys = ty_info.var_tys;
                     n.call_genargs = ty_info.call_genargs;
+                    n.call_trait_genargs = ty_info.call_trait_genargs;
                 }
                 ValDefKind::Native(_) => {
                     // nothing to do
@@ -2810,6 +2894,7 @@ impl<'a> TyCtx<'a> {
                     f.expr_tys = ty_info.expr_tys;
                     f.var_tys = ty_info.var_tys;
                     f.call_genargs = ty_info.call_genargs;
+                    f.call_trait_genargs = ty_info.call_trait_genargs;
                 }
                 AssocValDefKind::NativeFn(_) => {
                     // nothing to do

@@ -165,10 +165,12 @@ pub(crate) fn lower_primary(
                         span,
                     })),
                     // `T::guee`。実装は単相化まで決まらない。
+                    // 具体の型 (`W::from`) のこともある。同じ trait の impl が trait の
+                    // ジェネリック引数違いで複数あり、型推論が選ぶ場合である。
                     Ok(DefIdKind::TraitAssoc(assoc)) => Some(Primary::Variable(Variable {
                         id: VarIdKind::TraitAssoc {
                             assoc,
-                            self_ty: genarg_self_ty(path)?,
+                            self_ty: genarg_self_ty(path).or_else(|| concrete_self_ty(path))?,
                         },
                         span,
                     })),
@@ -411,6 +413,21 @@ fn assoc_fn_self_ty(path: &biwac_ast::Path) -> Option<Ty> {
         }),
         owner.span(),
     ))
+}
+
+/// `W::from(..)` の `W` を具体の型として取り出す。プリミティブ型はその種類にする。
+fn concrete_self_ty(path: &biwac_ast::Path) -> Option<Ty> {
+    let owner = path.segments.get(path.segments.len().checked_sub(2)?)?;
+    let Some(PathSegmentResolution::Ok(DefIdKind::Ty(def_id))) = owner.resolved_id.get() else {
+        return None;
+    };
+    let kind = TyKind::from_prim_ty_def_id(*def_id).unwrap_or_else(|| {
+        TyKind::Defined(DefinedTy {
+            def_id: *def_id,
+            genargs: Vec::new(),
+        })
+    });
+    Some(Ty::new(kind, owner.span()))
 }
 
 /// `T::guee(..)` の `T` をジェネリック引数の型として取り出す。

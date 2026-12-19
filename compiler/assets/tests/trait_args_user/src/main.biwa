@@ -1,0 +1,25 @@
+// `trait_args_lib` の、trait のジェネリック引数だけが違う impl を選んで呼ぶ。
+
+import std::convert::Into;
+import std::game::window::Window;
+import trait_args_lib::A;
+import trait_args_lib::B;
+import trait_args_lib::W;
+import trait_args_lib::Make;
+
+fn main() {
+  Window::new().show();
+}
+
+fn conv[C: Into[B]](c: C) -> B {
+  c.into()
+}
+
+// 10 + 11 + 21 + 5 + 1 = 48
+[[host_export="sum"]]
+fn sum() -> Int {
+  let w = W { v = 10 };
+  let a: A = w.into();
+  let b: B = w.into();
+  a.v + b.v + conv(W { v = 20 }).v + W::make(5).v + W::make(TRUE).v
+}

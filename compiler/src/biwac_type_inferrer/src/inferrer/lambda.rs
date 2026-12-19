@@ -28,6 +28,7 @@ struct Enclosing<'h> {
     expr_tys: &'h HashMap<ExprId, Ty>,
     var_tys: &'h HashMap<VarId, Ty>,
     call_genargs: &'h HashMap<ExprId, Vec<(LocalGenDefId, Ty)>>,
+    call_trait_genargs: &'h HashMap<ExprId, Vec<Ty>>,
 }
 
 impl TyCtx<'_> {
@@ -58,6 +59,7 @@ impl TyCtx<'_> {
                         expr_tys: &s.expr_tys,
                         var_tys: &s.var_tys,
                         call_genargs: &s.call_genargs,
+                        call_trait_genargs: &s.call_trait_genargs,
                     },
                 )),
                 ValDefKind::Native(_) => {}
@@ -165,6 +167,7 @@ impl TyCtx<'_> {
         f.expr_tys = enc.expr_tys.clone();
         f.var_tys = enc.var_tys.clone();
         f.call_genargs = enc.call_genargs.clone();
+        f.call_trait_genargs = enc.call_trait_genargs.clone();
         f
     }
 }
@@ -176,6 +179,7 @@ fn enclosing_of_fn(f: &FnDef) -> Enclosing<'_> {
         expr_tys: &f.expr_tys,
         var_tys: &f.var_tys,
         call_genargs: &f.call_genargs,
+        call_trait_genargs: &f.call_trait_genargs,
     }
 }
 

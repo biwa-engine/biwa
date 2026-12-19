@@ -421,11 +421,21 @@ impl<'a> Collector<'a> {
                         assoc,
                         self_ty,
                         genargs,
+                        trait_genargs,
                     } => {
                         let concrete = self.subst_ty(self_ty, subst);
                         let item_genargs = self.subst_genargs_raw(genargs, subst);
+                        let trait_genargs: Vec<Ty> = trait_genargs
+                            .iter()
+                            .map(|t| self.subst_ty(t, subst))
+                            .collect();
 
-                        match self.resolve_trait_assoc(*assoc, &concrete, &item_genargs) {
+                        match self.resolve_trait_assoc(
+                            *assoc,
+                            &concrete,
+                            &trait_genargs,
+                            &item_genargs,
+                        ) {
                             Some((def_id, genargs)) => {
                                 self.fn_worklist
                                     .push(InstanceKey::new(def_id, genargs.clone()));
@@ -438,6 +448,7 @@ impl<'a> Collector<'a> {
                                     assoc: *assoc,
                                     self_ty: concrete,
                                     genargs: item_genargs,
+                                    trait_genargs,
                                 }
                             }
                         }
@@ -481,11 +492,14 @@ impl<'a> Collector<'a> {
     /// 1. 具体になった self 型に対する trait impl を探す
     /// 2. impl の対象型 (`Vec[T]`) を具体の型 (`Vec[Int]`) と突き合わせて
     ///    impl ブロックのジェネリック引数を決める
-    /// 3. trait が宣言した項目のジェネリック引数を、実装側の並びに位置で移す
+    /// 3. impl の trait の型引数 (`Into[A]`) も呼び出しのもの (`trait_genargs`) と突き合わせる。
+    ///    同じ trait の impl は trait の型引数違いで複数ありうる (`impl W: Into[A]` と `impl W: Into[B]`)
+    /// 4. trait が宣言した項目のジェネリック引数を、実装側の並びに位置で移す
     fn resolve_trait_assoc(
         &mut self,
         assoc: biwac_span::TraitAssocDefId,
         self_ty: &Ty,
+        trait_genargs: &[Ty],
         item_genargs: &GenArgs,
     ) -> Option<(ValDefId, GenArgs)> {
         let (trait_def_id, item_name, item_own_genargs) = self.trait_item_of(assoc)?;
@@ -514,6 +528,17 @@ impl<'a> Collector<'a> {
                 continue;
             }
 
+            // trait の型引数。束縛は対象型と共有する (`impl[T] W[T]: Into[T]`)。
+            if imp.trait_genargs.len() != trait_genargs.len()
+                || !imp
+                    .trait_genargs
+                    .iter()
+                    .zip(trait_genargs)
+                    .all(|(pat, con)| match_ty(pat, con, &mut impl_subst))
+            {
+                continue;
+            }
+
             let Some(val_def_id) = imp.vals.get(&item_name).copied() else {
                 continue;
             };
@@ -530,7 +555,11 @@ impl<'a> Collector<'a> {
             if !val_def_id.pkg().is_self() {
                 impl_subst = impl_subst
                     .into_iter()
-                    .filter_map(|(g, ty)| params.get((g.local_idx() & 0x3ff) as usize).map(|p| (*p, ty)))
+                    .filter_map(|(g, ty)| {
+                        params
+                            .get((g.local_idx() & 0x3ff) as usize)
+                            .map(|p| (*p, ty))
+                    })
                     .collect();
             }
 

@@ -203,7 +203,35 @@ impl TyKind {
     //         ^^^ 重複なし
     //  }
     //  ```
+    /// プリミティブ型の `TyDefId` なら、その種類。
+    pub fn from_prim_ty_def_id(def_id: TyDefId) -> Option<Self> {
+        Some(match def_id {
+            TyDefId::INT_TY_DEF_ID => Self::Int,
+            TyDefId::UINT_TY_DEF_ID => Self::Uint,
+            TyDefId::FLOAT_TY_DEF_ID => Self::Float,
+            TyDefId::BOOL_TY_DEF_ID => Self::Bool,
+            TyDefId::VOID_TY_DEF_ID => Self::Void,
+            _ => return None,
+        })
+    }
+
     pub fn is_duplicated_for_impl_genarg(&self, other: &Self) -> bool {
+        self.is_duplicated_for_impl_genarg_with(other, &|_| false)
+    }
+
+    /// [`Self::is_duplicated_for_impl_genarg`] と同じだが、`wildcard` が真を返す型は
+    /// 何とでも重なるものとして扱う。
+    ///
+    /// 構造では比べられない型 (名前解決の途中でまだ展開されていない型エイリアスなど) を、
+    /// 安全側 (重なる) に倒すのに使う。
+    pub fn is_duplicated_for_impl_genarg_with(
+        &self,
+        other: &Self,
+        wildcard: &dyn Fn(&Self) -> bool,
+    ) -> bool {
+        if wildcard(self) || wildcard(other) {
+            return true;
+        }
         match (self, other) {
             (Self::Int, Self::Int) => true,
             (Self::Uint, Self::Uint) => true,
@@ -214,11 +242,13 @@ impl TyKind {
                 if f1.genargs.len() == f2.genargs.len() && f1.args.len() == f2.args.len() {
                     // NOTE: 関数のジェネリック引数列はFnTyではVec<LocalGenDefId>として保持しているにすぎず
                     // これを比較することに意味はないので行わない
-                    f1.args
-                        .iter()
-                        .zip(f2.args.iter())
-                        .all(|(t1, t2)| t1.kind.is_duplicated_for_impl_genarg(&t2.kind))
-                        && f1.rty.kind.is_duplicated_for_impl_genarg(&f2.rty.kind)
+                    f1.args.iter().zip(f2.args.iter()).all(|(t1, t2)| {
+                        t1.kind
+                            .is_duplicated_for_impl_genarg_with(&t2.kind, wildcard)
+                    }) && f1
+                        .rty
+                        .kind
+                        .is_duplicated_for_impl_genarg_with(&f2.rty.kind, wildcard)
                 } else {
                     false
                 }
@@ -230,7 +260,10 @@ impl TyKind {
                             .genargs
                             .iter()
                             .zip(defined_ty2.genargs.iter())
-                            .all(|(t1, t2)| t1.kind.is_duplicated_for_impl_genarg(&t2.kind))
+                            .all(|(t1, t2)| {
+                                t1.kind
+                                    .is_duplicated_for_impl_genarg_with(&t2.kind, wildcard)
+                            })
                     } else {
                         panic!(
                             "compiler bug: generic arguments length mismatched for the same type"
@@ -388,4 +421,23 @@ impl TyVar {
     pub fn value(&self) -> usize {
         self.0
     }
+}
+
+/// 2 つのジェネリック引数列が重なりうるか。
+///
+/// 長さが同じで、すべての位置が [`TyKind::is_duplicated_for_impl_genarg`] で重なるとき真。
+/// impl どうしの重複 (直接 impl の同じ名前の項目、同じ trait の impl) の判定に使う。
+/// 1 つでも重ならない位置があれば、2 つの impl が同じ型に当たることはない。
+pub fn genargs_overlap(a: &[Ty], b: &[Ty]) -> bool {
+    genargs_overlap_with(a, b, &|_| false)
+}
+
+/// [`genargs_overlap`] の、何とでも重なる型を指定できる版
+/// ([`TyKind::is_duplicated_for_impl_genarg_with`])。
+pub fn genargs_overlap_with(a: &[Ty], b: &[Ty], wildcard: &dyn Fn(&TyKind) -> bool) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(t1, t2)| {
+            t1.kind
+                .is_duplicated_for_impl_genarg_with(&t2.kind, wildcard)
+        })
 }

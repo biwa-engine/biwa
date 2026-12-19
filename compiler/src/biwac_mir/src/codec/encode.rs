@@ -217,10 +217,14 @@ fn collect_packages(mir: &Mir, ctx: &EncodeCtx, out: &mut BTreeSet<u32>) {
                                     assoc,
                                     self_ty,
                                     genargs,
+                                    trait_genargs,
                                 } => {
                                     out.insert(resolve_pkg(assoc.pkg(), ctx));
                                     collect_ty_packages(self_ty, ctx, out);
                                     collect_genargs_packages(genargs, ctx, out);
+                                    for t in trait_genargs {
+                                        collect_ty_packages(t, ctx, out);
+                                    }
                                 }
                                 Callee::Indirect(op) => collect_operand_packages(op, ctx, out),
                             }
@@ -699,12 +703,19 @@ impl Encoder<'_> {
                         assoc,
                         self_ty,
                         genargs,
+                        trait_genargs,
                     } => {
                         let (pkg, sym) = self.trait_assoc_sym(assoc);
                         // 型は索引をそのまま書く (`ty` の接頭辞は付けない)。
                         let ty = self.intern_ty(self_ty);
                         let ga = self.intern_genargs(genargs, sym);
-                        format!("t p{pkg}:{sym} {ty} ga{ga}")
+                        // trait の型引数は `tg` に続けて型索引をカンマ区切りで書く (無ければ `tg` だけ)。
+                        let tg = trait_genargs
+                            .iter()
+                            .map(|t| self.intern_ty(t).to_string())
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        format!("t p{pkg}:{sym} {ty} ga{ga} tg{tg}")
                     }
                     Callee::Indirect(op) => {
                         let op = self.render_operand(op);

@@ -352,7 +352,18 @@ impl<'a> TyCtx<'a> {
         &self,
         assoc: &biwac_span::TraitAssocDefId,
     ) -> Option<(&biwac_hir::TraitDef, &biwac_hir::TraitItemDef)> {
-        let owner = match self.hir.trait_assoc_owners.get(assoc) {
+        let owner = self.trait_assoc_owner(assoc)?;
+        let trait_def = self.get_trait_def(&owner.trait_def_id)?;
+        let item = trait_def.items.get(owner.index as usize)?;
+        Some((trait_def, item))
+    }
+
+    /// trait の項目の親 trait と、その中での位置。
+    pub(super) fn trait_assoc_owner(
+        &self,
+        assoc: &biwac_span::TraitAssocDefId,
+    ) -> Option<biwac_hir::TraitAssocOwner> {
+        Some(match self.hir.trait_assoc_owners.get(assoc) {
             Some(owner) => *owner,
             None => {
                 // 外部パッケージ。項目のシンボルから親 trait を引く。
@@ -366,11 +377,7 @@ impl<'a> TyCtx<'a> {
                     index,
                 }
             }
-        };
-
-        let trait_def = self.get_trait_def(&owner.trait_def_id)?;
-        let item = trait_def.items.get(owner.index as usize)?;
-        Some((trait_def, item))
+        })
     }
 
     /// enum の定義を引く。
@@ -545,6 +552,10 @@ impl<'a> TyCtx<'a> {
         match biwac_trait_solver::solve_method(&ty.kind, method.id, &env) {
             Ok(Solved::Impl(def_id)) => Ok(biwac_hir::MethodTarget::Direct(def_id)),
             Ok(Solved::Deferred { assoc, .. }) => Ok(biwac_hir::MethodTarget::Trait(assoc)),
+            // 同じ trait の impl が trait のジェネリック引数違いで複数ある。
+            // 受け手は具体の型だが、どれを呼ぶかは trait のジェネリック引数を推論してから
+            // 単相化が選ぶ (`FnTyCtx::trait_call_genargs`)。
+            Ok(Solved::ByTraitArgs { assoc, .. }) => Ok(biwac_hir::MethodTarget::Trait(assoc)),
             Err(TraitSolveError::NotInScope { .. }) => Err(TyError::MethodNotInScope {
                 ty: Box::new(ty.clone()),
                 method: Box::new(method.clone()),
@@ -668,6 +679,7 @@ pub struct FnTyCtx<'tctx, 'a> {
     /// 呼び出し式ごとの、呼び先のジェネリック型への割り当て。
     /// [`biwac_hir::FnDef::call_genargs`] にそのまま渡る。
     pub(super) call_genargs: HashMap<ExprId, Vec<(LocalGenDefId, Ty)>>,
+    pub(super) call_trait_genargs: HashMap<ExprId, Vec<Ty>>,
     pub(super) rty: Ty,
 }
 
@@ -705,6 +717,7 @@ pub(super) struct TyInfo {
     pub(super) expr_tys: HashMap<ExprId, Ty>,
     pub(super) var_tys: HashMap<VarId, Ty>,
     pub(super) call_genargs: HashMap<ExprId, Vec<(LocalGenDefId, Ty)>>,
+    pub(super) call_trait_genargs: HashMap<ExprId, Vec<Ty>>,
 }
 
 impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
@@ -727,6 +740,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             exprs: HashMap::new(),
             annotations: HashMap::new(),
             call_genargs: HashMap::new(),
+            call_trait_genargs: HashMap::new(),
             rty,
         }
     }

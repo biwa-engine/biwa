@@ -6,8 +6,8 @@ pub mod hir;
 pub use biwac_ast::VariantShape;
 
 pub use crate::hir::{
-    DefinedTyImpl, Hir, Reexport, SceneChainDef, TyExistence, TyTraitImpl, TyValImplGenargsContentPair,
-    TyValImplList,
+    DefinedTyImpl, Hir, Reexport, SceneChainDef, TyExistence, TyTraitImpl,
+    TyValImplGenargsContentPair, TyValImplList,
     symbols::{
         Ident,
         expressions::{
@@ -28,5 +28,5 @@ pub use crate::hir::{
         },
         visibility::{DeclaredVisibility, Visibility, VisibilityScope},
     },
-    types::{DefinedTy, FnTy, InferTy, Ty, TyKind, TyVar},
+    types::{DefinedTy, FnTy, InferTy, Ty, TyKind, TyVar, genargs_overlap, genargs_overlap_with},
 };

@@ -62,6 +62,16 @@ pub enum Solved {
         assoc: TraitAssocDefId,
         cond: TraitCond,
     },
+    /// 型は具体だが、同じ trait の impl が trait のジェネリック引数違いで複数ある
+    /// (`impl W: Into[A]` と `impl W: Into[B]` の `w.into()`)。
+    ///
+    /// どれを呼ぶかは trait のジェネリック引数で決まる。呼ぶ時点ではまだ決まっていない
+    /// (`let a: A = w.into()` の `A` は呼び出しの後で単一化される) ので、
+    /// 呼ぶ側は trait のジェネリック引数を型変数にして推論し、実装の選択は単相化に任せる。
+    ByTraitArgs {
+        assoc: TraitAssocDefId,
+        trait_def_id: TraitDefId,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -156,15 +166,10 @@ fn solve<E: TraitEnv + ?Sized>(
         // impl の対象ジェネリック引数が、いま見ている型に適合するか。
         //
         // 直接の impl の探索 (`TyCtx::get_method_def_id`) と同じ判定を使う。
-        // 重複する impl は収集の段で禁じてあるので、
-        // 重なるものは高々 1 つしか残らない。
+        // 重複する impl は収集の段で禁じてあるので、1 つの trait について
+        // 重なるものは、trait のジェネリック引数違いのものしか残らない。
         if let Some(ty_genargs) = ty_genargs
-            && (imp.ty_genargs.len() != ty_genargs.len()
-                || !imp
-                    .ty_genargs
-                    .iter()
-                    .zip(ty_genargs.iter())
-                    .all(|(t1, t2)| t1.kind.is_duplicated_for_impl_genarg(&t2.kind)))
+            && !biwac_hir::genargs_overlap(&imp.ty_genargs, ty_genargs)
         {
             continue;
         }
@@ -174,6 +179,18 @@ fn solve<E: TraitEnv + ?Sized>(
         } else {
             out_of_scope.push(imp.trait_def_id);
         }
+    }
+
+    // 同じ trait の impl が trait のジェネリック引数違いで複数残った。
+    if matched.len() > 1 && matched.iter().all(|(t, _)| *t == matched[0].0) {
+        let trait_def_id = matched[0].0;
+        return match env.trait_item(trait_def_id, name) {
+            Some(assoc) => Ok(Solved::ByTraitArgs {
+                assoc,
+                trait_def_id,
+            }),
+            None => Err(TraitSolveError::NotFound),
+        };
     }
 
     match matched.as_slice() {

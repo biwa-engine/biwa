@@ -124,7 +124,7 @@ impl<'a> Mangler<'a> {
     //  <symbol>  ::= "_Z" "N" <path> "E"
     //  <path>    ::= <pkg> <mod>* <name>              トップレベル関数 / 型定義
     //              | <owner> <name>                   関連関数 / メソッド
-    //              | <owner> "R" <trait> <name>       trait impl の項目
+    //              | <owner> "R" <trait> <genargs>? <name>   trait impl の項目
     //  <owner>   ::= <pkg> <mod>* <name> <genargs>?   定義された型が対象
     //              | <prim>                           プリミティブ型が対象 (ツリーの根)
     //  <genargs> ::= "I" <type>+ "E"
@@ -144,6 +144,10 @@ impl<'a> Mangler<'a> {
     //  ```
     // `R` は名前の長さ前置 (数字始まり) とも型タグとも衝突しない。
     //
+    // trait の型引数も積む。同じ型に同じ trait を trait の型引数違いで実装できる
+    // (`impl W: Into[A]` と `impl W: Into[B]`) ので、無いと 2 つの `into` が同じ名前になる。
+    // 番号付けは `<owner>` と共有する (`impl[T] W[T]: Into[T]` の 2 つの `T` は同じ番号)。
+    //
     // ネストの N...E とジェネリック引数の I...E、長さ前置は
     // Itanium C++ ABI と Rust v0 に倣っている。
     // 長さは 1-9 で始まり型タグは数字で始まらないので、区切り文字なしで曖昧にならない。
@@ -155,12 +159,15 @@ impl<'a> Mangler<'a> {
         match self.impl_self_ty_of_assoc(def_id) {
             // 関連関数・メソッド: 対象型のツリー上の位置にぶら下がる
             Some(self_ty) => {
-                self.push_owner(&mut path, &self_ty);
+                let mut nums = PlaceholderNumbering::default();
+                self.push_owner(&mut path, &self_ty, &mut nums);
                 if let Some(trait_def_id) = self.trait_of_assoc(def_id) {
                     path.push('R');
                     self.push_module_path_and_name(&mut path, &trait_def_id.def_id(), || {
                         self.get_trait_ident(&trait_def_id)
                     });
+                    let trait_genargs = self.trait_genargs_of_assoc(def_id);
+                    self.push_genargs(&mut path, &trait_genargs, &mut nums);
                 }
                 push_name(&mut path, self.assoc_val_name(def_id));
             }
@@ -207,13 +214,13 @@ impl<'a> Mangler<'a> {
     }
 
     /// impl の対象型を `<owner>` として積む。
-    fn push_owner(&self, out: &mut String, self_ty: &Ty) {
+    fn push_owner(&self, out: &mut String, self_ty: &Ty, nums: &mut PlaceholderNumbering) {
         match &self_ty.kind {
             TyKind::Defined(dt) => {
                 self.push_module_path_and_name(out, &dt.def_id.def_id(), || {
                     self.get_type_ident(&dt.def_id)
                 });
-                self.push_genargs(out, &dt.genargs, &mut PlaceholderNumbering::default());
+                self.push_genargs(out, &dt.genargs, nums);
             }
             // プリミティブ型は言語組み込みでどの package にも属さないため、
             // ツリーの根に位置する。package / module は付かない。
@@ -325,6 +332,31 @@ impl<'a> Mangler<'a> {
             .vals
             .get(def_id)?
             .trait_of
+    }
+
+    /// trait impl の項目の、trait の型引数 (`impl W: Into[A]` の `[A]`)。
+    fn trait_genargs_of_assoc(&self, def_id: &ValDefId) -> Vec<Ty> {
+        if !def_id.pkg().is_self() {
+            return self
+                .find_ext_dep(def_id.pkg())
+                .and_then(|dep| dep.assoc_trait_genargs(def_id.local_idx(), def_id.pkg()))
+                .unwrap_or_default();
+        }
+
+        // trait impl の索引は、対象の型が外部パッケージのものでも自パッケージの `hir.tys` に張ってある。
+        let Some((ty_def_id, _)) = self.hir.assoc_val_map.get(def_id) else {
+            return Vec::new();
+        };
+        self.hir
+            .tys
+            .get(ty_def_id)
+            .and_then(|di| {
+                di.trait_impls
+                    .iter()
+                    .find(|imp| imp.vals.values().any(|v| v == def_id))
+            })
+            .map(|imp| imp.trait_genargs.clone())
+            .unwrap_or_default()
     }
 
     fn get_trait_ident(&self, def_id: &TraitDefId) -> &Ident {

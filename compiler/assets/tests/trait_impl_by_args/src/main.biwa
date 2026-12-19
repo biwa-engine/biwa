@@ -1,0 +1,95 @@
+// trait のジェネリック引数だけが違う trait impl (`impl W: Into[A]` と `impl W: Into[B]`)。
+//
+// 各関数を `[[host_export]]` で export してあり、生成した wasm をホストから呼ぶと
+// コメントに書いた値になる (`~/memo/biwa-trait-impl-generic-overlap.md` の実行確認を参照)。
+// テストは wasm を作れることと、impl ごとに別の関数 (マングル名) ができることを確かめる。
+
+import std::convert::Into;
+import std::game::window::Window;
+
+fn main() {
+  Window::new().show();
+}
+
+struct A { v: Int }
+struct B { v: Int }
+struct W { v: Int }
+
+impl W: Into[A] {
+  fn into(self) -> A { A { v = self.v } }
+}
+impl W: Into[B] {
+  fn into(self) -> B { B { v = self.v + 1 } }
+}
+
+// どちらの impl かは、結果の型から決まる。
+// 10
+[[host_export="pick_a"]]
+fn pick_a() -> Int {
+  let w = W { v = 10 };
+  let a: A = w.into();
+  a.v
+}
+
+// 11
+[[host_export="pick_b"]]
+fn pick_b() -> Int {
+  let w = W { v = 10 };
+  let b: B = w.into();
+  b.v
+}
+
+// 制限越し。単相化が `Into[B]` の impl を選ぶ。
+fn conv[C: Into[B]](c: C) -> B {
+  c.into()
+}
+
+// 21
+[[host_export="pick_bound"]]
+fn pick_bound() -> Int {
+  conv(W { v = 20 }).v
+}
+
+// `self` を取らない項目は、パスで呼ぶ (`W::make(..)`)。引数の型から決まる。
+trait Make[T] {
+  fn make(value: T) -> Self;
+}
+impl W: Make[Int] {
+  fn make(value: Int) -> Self { W { v = value } }
+}
+impl W: Make[Bool] {
+  fn make(value: Bool) -> Self {
+    if value { W { v = 1 } } else { W { v = 0 } }
+  }
+}
+
+// 5
+[[host_export="path_int"]]
+fn path_int() -> Int {
+  W::make(5).v
+}
+
+// 1
+[[host_export="path_bool"]]
+fn path_bool() -> Int {
+  W::make(TRUE).v
+}
+
+// impl ブロックのジェネリック引数を、対象の型と trait の引数で共有する形。
+struct P[T] { x: T }
+trait Pick[U] {
+  fn pick(self) -> U;
+}
+impl[T] P[T]: Pick[T] {
+  fn pick(self) -> T { self.x }
+}
+
+fn get_int[C: Pick[Int]](c: C) -> Int {
+  c.pick()
+}
+
+// 7
+[[host_export="shared_t"]]
+fn shared_t() -> Int {
+  get_int(P { x = 7 })
+}

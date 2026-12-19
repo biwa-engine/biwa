@@ -754,8 +754,9 @@ impl DefCollector {
         let root_module_tree = &name_tree.packages[&pkg_name].root_module_tree;
         // (対象の型, trait) -> 既に登録した impl。重複検査に使う。
         let mut seen: HashMap<(TyDefId, TraitDefId), Vec<(Vec<Ty>, Span)>> = HashMap::new();
-        // 対象の型 -> その型に trait impl が生やした名前。名前の衝突検査に使う。
-        let mut trait_impl_names: HashMap<TyDefId, HashMap<InternedIdent, Span>> = HashMap::new();
+        // 対象の型 -> その型に trait impl が生やした名前と、それを生やした trait。名前の衝突検査に使う。
+        let mut trait_impl_names: HashMap<TyDefId, HashMap<InternedIdent, (TraitDefId, Span)>> =
+            HashMap::new();
 
         self.collect_trait_impls_in_module(
             name_tree,
@@ -781,7 +782,7 @@ impl DefCollector {
         mod_index: &HashMap<ModId, &ModuleNameTree>,
         interner: &IdentInterner,
         seen: &mut HashMap<(TyDefId, TraitDefId), Vec<(Vec<Ty>, Span)>>,
-        trait_impl_names: &mut HashMap<TyDefId, HashMap<InternedIdent, Span>>,
+        trait_impl_names: &mut HashMap<TyDefId, HashMap<InternedIdent, (TraitDefId, Span)>>,
     ) -> Result<(), Vec<ResolveError>> {
         let mctx = ModuleResolveCtx::new(
             name_tree,
@@ -855,13 +856,20 @@ impl DefCollector {
             };
 
             // --- 重複 ---
+            //
+            // 対象の型のジェネリック引数と trait のジェネリック引数を並べた列で比べる。
+            // 判定は直接 impl の同じ名前の項目どうし (`AssocNameTree::register_assoc`) と同じで、
+            // 全位置が重なりうるときだけ重複である。`impl W: Into[A]` と `impl W: Into[B]` は
+            // trait の引数の位置で重ならないので共存できる。
+            //
+            // 型エイリアスはこの時点ではまだ展開されていない (`alias_canonical` は対象の型名しか
+            // 持たない) ので、構造で比べられない。何とでも重なるものとして安全側に倒す。
+            let impl_genargs: Vec<Ty> = ty_genargs.iter().chain(&trait_genargs).cloned().collect();
+            let alias_canonical = &self.alias_canonical;
+            let is_alias = |k: &TyKind| matches!(k, TyKind::Defined(dt) if alias_canonical.contains_key(&dt.def_id));
             let entry = seen.entry((canonical_id, trait_def_id)).or_default();
             if let Some((_, span1)) = entry.iter().find(|(genargs, _)| {
-                genargs.len() == ty_genargs.len()
-                    && genargs
-                        .iter()
-                        .zip(&ty_genargs)
-                        .all(|(t1, t2)| t1.kind.is_duplicated_for_impl_genarg(&t2.kind))
+                biwac_hir::genargs_overlap_with(genargs, &impl_genargs, &is_alias)
             }) {
                 errors.push(ResolveError::DuplicatedTraitImpl {
                     span1: span1.clone(),
@@ -869,7 +877,7 @@ impl DefCollector {
                 });
                 continue;
             }
-            entry.push((ty_genargs.clone(), impl_block.span.clone()));
+            entry.push((impl_genargs, impl_block.span.clone()));
 
             // --- 項目に ValDefId を振り、名前の衝突を見る ---
             let mut vals: HashMap<InternedIdent, ValDefId> = HashMap::new();
@@ -888,18 +896,23 @@ impl DefCollector {
                 item_names.push((m.id.id, m.id.span.clone()));
             }
 
+            // 同じ trait の impl (trait のジェネリック引数だけが違うもの) が生やした同じ名前は
+            // 衝突にしない。名前は同じ trait の宣言から来るので、どれを呼ぶかは
+            // trait のジェネリック引数で決まる (型推論が型変数にして推論し、単相化が選ぶ)。
             let taken = trait_impl_names.entry(canonical_id).or_default();
             for (name, span) in &item_names {
                 let conflicts =
                     ty_has_assoc_name(canonical_id, *name, ty_index, name_tree, interner)
-                        || taken.contains_key(name);
+                        || taken
+                            .get(name)
+                            .is_some_and(|(owner, _)| *owner != trait_def_id);
                 if conflicts {
                     errors.push(ResolveError::TraitImplNameConflict {
                         name: *name,
                         span: span.clone(),
                     });
                 } else {
-                    taken.insert(*name, span.clone());
+                    taken.entry(*name).or_insert((trait_def_id, span.clone()));
                 }
             }
 

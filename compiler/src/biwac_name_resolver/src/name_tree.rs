@@ -118,13 +118,7 @@ impl AssocNameTree {
         match genargs {
             Some(genargs) => {
                 for item in &self.assocs {
-                    if item.genargs.len() == genargs.len()
-                        && item
-                            .genargs
-                            .iter()
-                            .zip(genargs)
-                            .all(|(t1, t2)| t1.kind.is_duplicated_for_impl_genarg(&t2.kind))
-                    {
+                    if biwac_hir::genargs_overlap(&item.genargs, genargs) {
                         return Ok(item);
                     }
                 }
@@ -157,14 +151,7 @@ impl AssocNameTree {
             let variant_involved = matches!(item.kind, AssocNameTreeItemKind::Variant(_))
                 || matches!(new.kind, AssocNameTreeItemKind::Variant(_));
 
-            if variant_involved
-                || (item.genargs.len() == new.genargs.len()
-                    && item
-                        .genargs
-                        .iter()
-                        .zip(&new.genargs)
-                        .all(|(t1, t2)| t1.kind.is_duplicated_for_impl_genarg(&t2.kind)))
-            {
+            if variant_involved || biwac_hir::genargs_overlap(&item.genargs, &new.genargs) {
                 return Err(ResolveError::DuplicatedAssociatedItemForGenArgs {
                     name,
                     assoc1: item.clone(),
