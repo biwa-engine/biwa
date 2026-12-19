@@ -959,6 +959,8 @@ impl DefCollector {
                     ty_genargs,
                     trait_genargs,
                     vals,
+                    // 名前解決のフォールバックは関連型を見ない。lowering が組み直す方が持つ。
+                    assoc_tys: HashMap::new(),
                     span: impl_block.span.clone(),
                     // 名前解決のフォールバックは制限を見ない。
                     impl_genargs: Vec::new(),

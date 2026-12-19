@@ -19,6 +19,38 @@ pub(crate) trait ResolveCtx {
             TypReprVal::Primitive(PrimTyp::Uint) => Ok(()), // TODO:
             TypReprVal::Primitive(PrimTyp::Float) => Ok(()),
             TypReprVal::Primitive(PrimTyp::Bool) => Ok(()),
+            // `T::Item`、`T::Iter::Item` (先頭がジェネリック引数の射影)。
+            // `resolve_path` に渡すと値のパス (`T::guee`) として読まれるので、先に見る。
+            TypReprVal::Defined(def_typ) if let Some((head, bounds)) = self.proj_head(&def_typ.path) => {
+                if def_typ.path.segments[0].resolved_id.get().is_none() {
+                    def_typ.path.segments[0]
+                        .resolved_id
+                        .set(biwac_ast::PathSegmentResolution::Ok(head))
+                        .unwrap();
+                }
+                if def_typ.genargs.is_some() {
+                    return Err(vec![ResolveError::GenericArgsOnAssocTy {
+                        span: typ.span.clone(),
+                    }]);
+                }
+                let names: Vec<biwac_ast::Ident> = def_typ.path.segments[1..]
+                    .iter()
+                    .map(|s| s.ident.clone())
+                    .collect();
+                let traits = self.resolve_assoc_ty_chain(bounds, &names)?;
+                let _ = def_typ.proj_traits.set(traits);
+                Ok(())
+            }
+            TypReprVal::SelfProj(proj) => {
+                let Some(traits) = self.self_proj_traits() else {
+                    return Err(vec![ResolveError::UnexpectedSelfType {
+                        span: typ.span.clone(),
+                    }]);
+                };
+                let resolved = self.resolve_assoc_ty_chain(traits, &proj.names)?;
+                let _ = proj.traits.set(resolved);
+                Ok(())
+            }
             TypReprVal::Defined(def_typ) => {
                 let mut errors = Vec::new();
 
@@ -143,6 +175,65 @@ pub(crate) trait ResolveCtx {
     fn opt_self_ty(&self) -> Option<TyKind> {
         None
     }
+
+    /// 型のパスの先頭がジェネリック引数で、後ろに関連型の名前が続く (`T::Item`) なら、
+    /// その先頭の解決と、先頭に付いた制限の trait。
+    ///
+    /// ジェネリック引数を持つ文脈 (関数・impl) が実装する。
+    fn proj_head(&self, _path: &Path) -> Option<(biwac_span::DefIdKind, Vec<TraitDefId>)> {
+        None
+    }
+
+    /// `Self::Name` の `Name` を探す trait。trait の宣言の中ならその trait、trait impl の中ならその trait。
+    fn self_proj_traits(&self) -> Option<Vec<TraitDefId>> {
+        None
+    }
+
+    /// `traits` のどれかが宣言している関連型 `name` を引く。
+    /// 見つかれば (宣言している trait, 宣言順の位置, その関連型の制限の trait)。
+    ///
+    /// 実体を持つのは [`module_level::ModuleResolveCtx`] だけで、内側の文脈はそこへ委譲する。
+    fn lookup_assoc_ty(
+        &self,
+        _traits: &[TraitDefId],
+        name: &biwac_ast::Ident,
+    ) -> Result<(TraitDefId, u32, Vec<TraitDefId>), ResolveError> {
+        Err(ResolveError::AssocTyNotFound { name: name.clone() })
+    }
+
+    /// 射影の名前の連なり (`Iter::Item`) を、先頭の trait の集まりから順に引く。
+    /// 2 つめ以降の名前は、1 つ前の関連型の制限から引く (`type Iter: Iterator` なら `Iterator` から)。
+    fn resolve_assoc_ty_chain(
+        &self,
+        mut traits: Vec<TraitDefId>,
+        names: &[biwac_ast::Ident],
+    ) -> Result<Vec<(TraitDefId, u32)>, Vec<ResolveError>> {
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
+            let (trait_def_id, index, bounds) =
+                self.lookup_assoc_ty(&traits, name).map_err(|e| vec![e])?;
+            out.push((trait_def_id, index));
+            traits = bounds;
+        }
+        Ok(out)
+    }
+}
+
+/// 制限の並び (`Iterator && Eq`) のうち、trait に解決できたものの id。
+pub(crate) fn resolved_trait_ids(bounds: &[TypRepr]) -> Vec<TraitDefId> {
+    bounds
+        .iter()
+        .filter_map(|b| {
+            let TypReprVal::Defined(def_typ) = &b.val else {
+                return None;
+            };
+            let last = def_typ.path.segments.last()?;
+            match last.resolved_id.get()? {
+                biwac_ast::PathSegmentResolution::Ok(biwac_span::DefIdKind::Trait(id)) => Some(*id),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// ジェネリック引数の宣言に書かれた制限のうち、trait に解決できたものの id。

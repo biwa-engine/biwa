@@ -1585,7 +1585,7 @@ mod tests {
     fn is_concrete(ty: &biwac_hir::Ty) -> bool {
         match &ty.kind {
             TyKind::Int | TyKind::Uint | TyKind::Float | TyKind::Bool | TyKind::Void => true,
-            TyKind::Gen(_) | TyKind::LocGen(_) | TyKind::Infer(_) => false,
+            TyKind::Gen(_) | TyKind::LocGen(_) | TyKind::Infer(_) | TyKind::Proj(_) => false,
             TyKind::Defined(dt) => dt.genargs.iter().all(is_concrete),
             TyKind::Fn(f) => f.args.iter().all(is_concrete) && is_concrete(&f.rty),
         }

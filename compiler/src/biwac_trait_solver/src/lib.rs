@@ -47,6 +47,13 @@ pub trait TraitEnv {
     ///
     /// いま推論している関数から見えるものだけを返す。
     fn bounds_of_local_gen(&self, def_id: LocalGenDefId) -> Vec<TraitCond>;
+
+    /// 関連型の射影 (`T::Iter`) が満たす制限。関連型の宣言の制限 (`type Iter: Iterator`) である。
+    ///
+    /// 射影のまま残る (基がジェネリック引数の) 型の値に対するメソッドは、ここから引く。
+    fn bounds_of_proj(&self, _proj: &biwac_hir::ProjTy) -> Vec<TraitCond> {
+        Vec::new()
+    }
 }
 
 /// 解決の結果。
@@ -127,6 +134,11 @@ pub fn solve_method<E: TraitEnv + ?Sized>(
         // 実装は単相化まで決まらない。
         TyKind::LocGen(lgid) => {
             return solve_in_bounds(&env.bounds_of_local_gen(*lgid), name, env);
+        }
+
+        // 射影のまま残っている (基がジェネリック引数の) 関連型。宣言の制限から引く。
+        TyKind::Proj(p) => {
+            return solve_in_bounds(&env.bounds_of_proj(p), name, env);
         }
 
         // 型定義のジェネリック引数への制限は未対応 (第 3 段)。

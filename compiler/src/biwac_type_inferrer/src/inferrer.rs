@@ -8,7 +8,8 @@ use biwac_base::InternedIdent;
 use biwac_hir::{
     AssocValDefKind, BlockExpr, BlockStmt, Call, CallTarget, DefinedTy, Expr, ExprId, ExprVal,
     FnBody, FnSignature, FnTy, Hir, Ident, InferTy, Literal, MemberAccess, MethodTarget, Pattern,
-    PatternFields, Primary, ResolvedVariant, Stmt, StructLiteral, TraitCond, Ty, TyDefKind, TyKind,
+    PatternFields, Primary, ProjTy, ResolvedVariant, Stmt, StructLiteral, TraitCond, Ty, TyDefKind,
+    TyKind,
     TyVar, ValDefKind, VarIdKind, VariantCtor, VariantCtorFields, Visibility,
 };
 use biwac_lang_item::LangItem;
@@ -124,8 +125,57 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 rty: Box::new(Ty::new(self.apply(f.rty.kind), f.rty.span)),
                 genargs: f.genargs,
             }),
+            // 基が具体の型になっていれば、その型の trait impl の関連型に正規化する。
+            TyKind::Proj(p) => {
+                let p = ProjTy {
+                    base: self.apply_ty(p.base),
+                    trait_def_id: p.trait_def_id,
+                    trait_genargs: p.trait_genargs.into_iter().map(|t| self.apply_ty(t)).collect(),
+                    assoc_index: p.assoc_index,
+                };
+                match self.lookup_assoc_ty(&p) {
+                    Some(t) => self.apply(t.kind),
+                    None => TyKind::Proj(Box::new(p)),
+                }
+            }
             _ => t,
         }
+    }
+
+    /// 関連型の射影 `<base as Trait>::X` を、基の型の trait impl の `type X = ..` から引く。
+    ///
+    /// 基が具体の型 (定義型・プリミティブ) のときだけ引ける。impl の対象の型と trait の型引数を
+    /// 突き合わせて impl ブロックのジェネリック引数を束縛し、定義の型に当てはめて返す。
+    fn lookup_assoc_ty(&self, p: &ProjTy) -> Option<Ty> {
+        let base = self.resolve_ty(&p.base);
+        base.kind.def_id()?;
+        let trait_genargs: Vec<Ty> = p.trait_genargs.iter().map(|t| self.resolve_ty(t)).collect();
+        let base_genargs: &[Ty] = match &base.kind {
+            TyKind::Defined(dt) => &dt.genargs,
+            _ => &[],
+        };
+        let env = self.tctx.trait_env(self.module, HashMap::new());
+        for imp in env.trait_impls_of_kind(&base.kind) {
+            if imp.trait_def_id != p.trait_def_id
+                || imp.ty_genargs.len() != base_genargs.len()
+                || imp.trait_genargs.len() != trait_genargs.len()
+            {
+                continue;
+            }
+            let mut bound: HashMap<LocalGenDefId, TyKind> = HashMap::new();
+            let matched = imp
+                .ty_genargs
+                .iter()
+                .zip(base_genargs)
+                .chain(imp.trait_genargs.iter().zip(&trait_genargs))
+                .all(|(pat, actual)| match_impl_pattern(&pat.kind, &actual.kind, &mut bound));
+            if !matched {
+                continue;
+            }
+            let def = imp.assoc_tys.get(&p.assoc_index)?.clone();
+            return Some(Ty::new(def.embody_by_loc_gen_ty_id(&bound).kind, p.base.span.clone()));
+        }
+        None
     }
 
     fn apply_ty(&mut self, t: Ty) -> Ty {
@@ -159,6 +209,18 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 rty: Box::new(self.resolve_ty(&fty.rty)),
                 genargs: fty.genargs.clone(),
             }),
+            TyKind::Proj(p) => {
+                let p = ProjTy {
+                    base: self.resolve_ty(&p.base),
+                    trait_def_id: p.trait_def_id,
+                    trait_genargs: p.trait_genargs.iter().map(|t| self.resolve_ty(t)).collect(),
+                    assoc_index: p.assoc_index,
+                };
+                match self.lookup_assoc_ty(&p) {
+                    Some(t2) => return Ty::new(self.resolve_ty(&t2).kind, t.span.clone()),
+                    None => TyKind::Proj(Box::new(p)),
+                }
+            }
             _ => t.kind.clone(),
         };
         Ty::new(kind, t.span.clone())
@@ -266,6 +328,31 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     })
                 }
             }
+            // 正規化しても残った射影 (`apply_ty` が済んでいる)。
+            // 同じ射影どうしなら基と trait の型引数を突き合わせる。
+            (TyKind::Proj(p1), TyKind::Proj(p2))
+                if p1.trait_def_id == p2.trait_def_id && p1.assoc_index == p2.assoc_index =>
+            {
+                let base = Ty::new(self.unify(p1.base.clone(), p2.base.clone())?, p1.base.span.clone());
+                let trait_genargs = p1
+                    .trait_genargs
+                    .iter()
+                    .zip(&p2.trait_genargs)
+                    .map(|(a, b)| Ok(Ty::new(self.unify(a.clone(), b.clone())?, a.span.clone())))
+                    .collect::<TyResult<_>>()?;
+                Ok(TyKind::Proj(Box::new(ProjTy {
+                    base,
+                    trait_def_id: p1.trait_def_id,
+                    trait_genargs,
+                    assoc_index: p1.assoc_index,
+                })))
+            }
+            // 基がまだ型変数なので、何の型か決まらない。基が決まってから突き合わせる。
+            (TyKind::Proj(p), other) | (other, TyKind::Proj(p)) if contains_infer(&p.base.kind) => {
+                let proj = Ty::new(TyKind::Proj(p), t1.span.clone());
+                self.deferred_projections.push((proj, Ty::new(other.clone(), t2.span.clone())));
+                Ok(other)
+            }
             (TyKind::Gen(_), _) | (_, TyKind::Gen(_)) => {
                 // Ty::Gen(GenDefId) は型定義しにしか現れない
                 panic!("compiler bug: unresolved generic type found")
@@ -279,6 +366,37 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                         t2: Box::new(t2),
                     })
                 }
+            }
+        }
+    }
+
+    /// 基がまだ型変数だった射影との等式を、基が決まった後で突き合わせる。
+    ///
+    /// 1 つ解けると別の射影の基が決まることがあるので、進まなくなるまで繰り返す。
+    /// 最後まで基が決まらなかったものは、型が決まらない (型注釈を求める)。
+    fn solve_deferred_projections(&mut self) -> TyResult<()> {
+        loop {
+            let pending = std::mem::take(&mut self.deferred_projections);
+            if pending.is_empty() {
+                return Ok(());
+            }
+            let before = pending.len();
+            let mut progressed = false;
+            for (proj, other) in pending {
+                let proj_now = self.apply_ty(proj.clone());
+                match &proj_now.kind {
+                    TyKind::Proj(p) if contains_infer(&self.resolve_ty(&p.base).kind) => {
+                        self.deferred_projections.push((proj, other));
+                    }
+                    _ => {
+                        progressed = true;
+                        self.unify(proj_now, other)?;
+                    }
+                }
+            }
+            if !progressed && self.deferred_projections.len() == before {
+                let (proj, _) = self.deferred_projections.remove(0);
+                return Err(TyError::TypeNotInferable { ty: Box::new(proj) });
             }
         }
     }
@@ -480,10 +598,16 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
 
     /// その関連アイテムを提供している制限を、レシーバの型から引く。
     fn cond_for_assoc(&self, self_ty: &Ty, assoc: TraitAssocDefId) -> Option<TraitCond> {
-        let TyKind::LocGen(lgid) = &self_ty.kind else {
-            return None;
+        let proj_bounds;
+        let bounds = match &self_ty.kind {
+            TyKind::LocGen(lgid) => self.genarg_bounds.get(lgid)?,
+            // 射影のまま残る関連型は、関連型の宣言の制限から引く。
+            TyKind::Proj(p) => {
+                proj_bounds = self.tctx.bounds_of_proj(p);
+                &proj_bounds
+            }
+            _ => return None,
         };
-        let bounds = self.genarg_bounds.get(lgid)?;
 
         bounds
             .iter()
@@ -624,6 +748,12 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 .genarg_bounds
                 .get(lgid)
                 .is_some_and(|bs| bs.iter().any(|b| cond_matches(b, cond))),
+            // 射影のまま残る関連型 (基がジェネリック引数) は、関連型の宣言の制限を満たす。
+            TyKind::Proj(p) => self
+                .tctx
+                .bounds_of_proj(p)
+                .iter()
+                .any(|b| cond_matches(b, cond)),
             TyKind::Infer(_) => true,
             _ => {
                 let env = self.tctx.trait_env(self.module, self.genarg_bounds.clone());
@@ -781,6 +911,20 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 rty: Box::new(Ty::new(self.call_embody(fty.rty.kind, ctx), fty.rty.span)),
                 genargs: fty.genargs,
             }),
+            // 基 (呼び先のジェネリック引数) を呼び出しの型に置き換え、決まっていれば正規化する。
+            TyKind::Proj(p) => {
+                let p = ProjTy {
+                    base: Ty::new(self.call_embody(p.base.kind, ctx), p.base.span),
+                    trait_def_id: p.trait_def_id,
+                    trait_genargs: p
+                        .trait_genargs
+                        .into_iter()
+                        .map(|t| Ty::new(self.call_embody(t.kind, ctx), t.span))
+                        .collect(),
+                    assoc_index: p.assoc_index,
+                };
+                self.apply(TyKind::Proj(Box::new(p)))
+            }
             TyKind::Int
             | TyKind::Uint
             | TyKind::Float
@@ -897,6 +1041,12 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     Ok(ty.kind)
                 }
             },
+            // 射影を含む側を呼び出しの型に置き換えて (正規化して)、普通の単一化に回す。
+            (TyKind::Proj(_), _) | (_, TyKind::Proj(_)) => {
+                let callee_kind = self.call_embody(callee_ty.kind.clone(), ctx);
+                let callee = Ty::new(callee_kind, callee_ty.span.clone());
+                self.unify(callee, caller_ty)
+            }
             (TyKind::Gen(_), _) | (_, TyKind::Gen(_)) => {
                 // Ty::Gen(GenDefId) は型定義にしか現れない
                 panic!("compiler bug: unresolved generic type found")
@@ -1833,6 +1983,19 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             | TyKind::Infer(_)
             | TyKind::Void
             | TyKind::Gen(_) => ty,
+            TyKind::Proj(p) => {
+                let p = ProjTy {
+                    base: self.fresh_loc_gen_ty(p.base, declared, subst),
+                    trait_def_id: p.trait_def_id,
+                    trait_genargs: p
+                        .trait_genargs
+                        .into_iter()
+                        .map(|t| self.fresh_loc_gen_ty(t, declared, subst))
+                        .collect(),
+                    assoc_index: p.assoc_index,
+                };
+                Ty::new(self.apply(TyKind::Proj(Box::new(p))), ty.span)
+            }
             TyKind::Fn(fty) => Ty::new(
                 TyKind::Fn(FnTy {
                     args: fty
@@ -2280,6 +2443,8 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             | TyKind::Float
             | TyKind::Bool
             | TyKind::Fn(_)
+            // 射影のまま残っている型 (基がジェネリック引数) には、フィールドは見えない。
+            | TyKind::Proj(_)
             | TyKind::Void => Err(TyError::ExprNotHasMember {
                 ty: Box::new(left_ty),
                 access: Box::new(member_access.clone()),
@@ -2703,6 +2868,9 @@ impl<'a> TyCtx<'a> {
         // 制限の宿題と演算子の検査は具体的な型を要るので、その前に済ませる。
         fctx.default_int_vars();
 
+        // 基がまだ型変数だった射影との等式を、基が決まった今の型で突き合わせる。
+        fctx.solve_deferred_projections()?;
+
         // 積んでおいた制限の宿題を解く。
         //
         // 呼び出し位置ではまだ型変数だったものが、ここでは決まっている。
@@ -2789,7 +2957,89 @@ impl<'a> TyCtx<'a> {
         }
     }
 
+    /// trait impl の関連型の定義 (`type Iter = X;`) が、宣言の制限 (`type Iter: Iterator;`) を満たすか。
+    ///
+    /// 定義が具体の型ならその型の trait impl があるか、impl ブロックのジェネリック引数なら
+    /// その引数に同じ制限が付いているかを見る。射影など、ここで判断できない形は通す (単相化が最後に検査する)。
+    fn check_assoc_ty_bounds(&self) -> TyResult<()> {
+        let env = self.trait_env(biwac_base::ModId::new_in_self(0), HashMap::new());
+        for (ty_def_id, ty_impl) in &self.hir.tys {
+            for imp in &ty_impl.trait_impls {
+                if imp.assoc_tys.is_empty() {
+                    continue;
+                }
+                let Some(trait_def) = self.get_trait_def(&imp.trait_def_id) else {
+                    continue;
+                };
+                let self_kind = TyKind::from_prim_ty_def_id(*ty_def_id).unwrap_or_else(|| {
+                    TyKind::Defined(DefinedTy {
+                        def_id: *ty_def_id,
+                        genargs: imp.ty_genargs.clone(),
+                    })
+                });
+                let mut assigns: HashMap<biwac_span::GenDefId, TyKind> = HashMap::new();
+                assigns.insert(trait_def.self_gen, self_kind);
+                for (gid, ty) in trait_def.genargs.iter().zip(&imp.trait_genargs) {
+                    assigns.insert(*gid, ty.kind.clone());
+                }
+
+                for (index, def) in &imp.assoc_tys {
+                    let Some(decl) = trait_def.assoc_tys.get(*index as usize) else {
+                        continue;
+                    };
+                    for bound in &decl.bounds {
+                        let cond_genargs: Vec<Ty> = bound
+                            .genargs
+                            .iter()
+                            .map(|t| t.clone().embody_by_gen_ty_id(&assigns))
+                            .collect();
+                        let ok = match &def.kind {
+                            TyKind::LocGen(id) => imp.impl_genargs.iter().any(|g| {
+                                g.def_id == *id
+                                    && g.bounds.iter().any(|b| {
+                                        b.def_id == bound.def_id
+                                            && b.genargs.len() == cond_genargs.len()
+                                            && b.genargs.iter().zip(&cond_genargs).all(|(x, y)| x.kind == y.kind)
+                                    })
+                            }),
+                            kind if kind.def_id().is_some() => {
+                                let def_genargs: &[Ty] = match kind {
+                                    TyKind::Defined(dt) => &dt.genargs,
+                                    _ => &[],
+                                };
+                                env.trait_impls_of_kind(kind).iter().any(|other| {
+                                    let mut bound_map = HashMap::new();
+                                    other.trait_def_id == bound.def_id
+                                        && other.ty_genargs.len() == def_genargs.len()
+                                        && other.trait_genargs.len() == cond_genargs.len()
+                                        && other
+                                            .ty_genargs
+                                            .iter()
+                                            .zip(def_genargs)
+                                            .chain(other.trait_genargs.iter().zip(&cond_genargs))
+                                            .all(|(p, a)| match_impl_pattern(&p.kind, &a.kind, &mut bound_map))
+                                })
+                            }
+                            _ => true,
+                        };
+                        if !ok {
+                            return Err(TyError::TraitBoundNotSatisfied {
+                                ty: Box::new(def.clone()),
+                                trait_def_id: bound.def_id,
+                                span: imp.span.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn infer_inner(&mut self) -> TyResult<()> {
+        // trait impl の関連型の定義が、宣言の制限を満たすか。
+        self.check_assoc_ty_bounds()?;
+
         // 構造体のメンバの型も codegen が型注釈として出力するため、
         // 外部パッケージのものは import が要る
         // (関数のシグネチャだけを見ていると、メンバにしか現れない型を取りこぼす)。
@@ -2949,7 +3199,41 @@ fn contains_infer(kind: &TyKind) -> bool {
         TyKind::Fn(f) => {
             f.args.iter().any(|a| contains_infer(&a.kind)) || contains_infer(&f.rty.kind)
         }
+        TyKind::Proj(p) => {
+            contains_infer(&p.base.kind) || p.trait_genargs.iter().any(|t| contains_infer(&t.kind))
+        }
         _ => false,
+    }
+}
+
+/// impl の対象の型・trait の型引数 (`pattern`) が `actual` に当てはまるかを見て、
+/// impl ブロックのジェネリック引数に当たる型を `bound` に集める。
+///
+/// [`bind_impl_genargs`] と違い、`pattern` の中のジェネリック引数はすべて impl ブロックのものとみなす
+/// (外部パッケージの impl は宣言の一覧を持たないため)。`actual` の中の型変数には何でも当てはまる。
+fn match_impl_pattern(
+    pattern: &TyKind,
+    actual: &TyKind,
+    bound: &mut HashMap<LocalGenDefId, TyKind>,
+) -> bool {
+    match (pattern, actual) {
+        (TyKind::LocGen(id), _) => match bound.get(id) {
+            Some(prev) => prev.is_duplicated_for_impl_genarg(actual),
+            None => {
+                bound.insert(*id, actual.clone());
+                true
+            }
+        },
+        (_, TyKind::Infer(_)) => true,
+        (TyKind::Defined(p), TyKind::Defined(a)) => {
+            p.def_id == a.def_id
+                && p.genargs.len() == a.genargs.len()
+                && p.genargs
+                    .iter()
+                    .zip(&a.genargs)
+                    .all(|(p, a)| match_impl_pattern(&p.kind, &a.kind, bound))
+        }
+        _ => pattern == actual,
     }
 }
 

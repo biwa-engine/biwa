@@ -38,6 +38,14 @@ enum TyEntry {
         args: Vec<usize>,
         rty: usize,
     },
+    /// 関連型の射影 `<base as trait[args]>::(index 番目の関連型)`。
+    Proj {
+        base: usize,
+        pkg: u32,
+        sym: u32,
+        index: u32,
+        args: Vec<usize>,
+    },
 }
 
 /// ジェネリック引数の参照。
@@ -271,6 +279,13 @@ fn collect_ty_packages(ty: &Ty, ctx: &EncodeCtx, out: &mut BTreeSet<u32>) {
             }
             collect_ty_packages(&f.rty, ctx, out);
         }
+        TyKind::Proj(p) => {
+            out.insert(resolve_pkg(p.trait_def_id.pkg(), ctx));
+            collect_ty_packages(&p.base, ctx, out);
+            for a in &p.trait_genargs {
+                collect_ty_packages(a, ctx, out);
+            }
+        }
         TyKind::Int
         | TyKind::Uint
         | TyKind::Float
@@ -457,6 +472,19 @@ impl Encoder<'_> {
                 let rty = self.intern_ty(&f.rty);
                 TyEntry::Fn { args, rty }
             }
+            // trait はシンボル表に型と同じ形で載っている (`.biwameta` の採番を参照)。
+            TyKind::Proj(p) => {
+                let base = self.intern_ty(&p.base);
+                let args: Vec<usize> = p.trait_genargs.iter().map(|a| self.intern_ty(a)).collect();
+                let (pkg, sym) = self.ty_sym(&TyDefId::new(p.trait_def_id.def_id()));
+                TyEntry::Proj {
+                    base,
+                    pkg,
+                    sym,
+                    index: p.assoc_index,
+                    args,
+                }
+            }
             TyKind::Infer(_) => {
                 panic!(
                     "compiler bug: an inference type reached MIR encoding (owner symbol {:?})",
@@ -517,6 +545,19 @@ impl Encoder<'_> {
             }
             TyEntry::Gen { pkg, owner, ord } => format!("gen p{pkg}:{owner}#{ord}"),
             TyEntry::LocGen { pkg, owner, ord } => format!("locgen p{pkg}:{owner}#{ord}"),
+            TyEntry::Proj {
+                base,
+                pkg,
+                sym,
+                index,
+                args,
+            } => {
+                let mut s = format!("proj {base} p{pkg}:{sym} {index}");
+                for a in args {
+                    let _ = write!(s, " {a}");
+                }
+                s
+            }
             TyEntry::Fn { args, rty } => {
                 let mut s = "fn".to_string();
                 for a in args {
@@ -761,6 +802,19 @@ fn clone_ty_entry(entry: &TyEntry) -> TyEntry {
         TyEntry::Fn { args, rty } => TyEntry::Fn {
             args: args.clone(),
             rty: *rty,
+        },
+        TyEntry::Proj {
+            base,
+            pkg,
+            sym,
+            index,
+            args,
+        } => TyEntry::Proj {
+            base: *base,
+            pkg: *pkg,
+            sym: *sym,
+            index: *index,
+            args: args.clone(),
         },
     }
 }

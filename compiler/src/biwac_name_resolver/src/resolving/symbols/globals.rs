@@ -261,6 +261,18 @@ impl NameResolve<ModuleResolveCtx<'_>> for biwac_ast::TraitDef {
         let ctx = TraitDefResolveCtx::new(ctx, self, def_collector)?;
         let mut errors = Vec::new();
 
+        // 関連型の名前の重複。制限は先のパス (`resolve_trait_assoc_ty_bounds`) で解決済み。
+        let mut seen_assoc: HashMap<biwac_base::InternedIdent, biwac_span::Span> = HashMap::new();
+        for a in &self.assoc_tys {
+            if let Some(span1) = seen_assoc.insert(a.id.id, a.id.span.clone()) {
+                errors.push(ResolveError::DuplicatedAssocTy {
+                    name: a.id.id,
+                    span1,
+                    span2: a.id.span.clone(),
+                });
+            }
+        }
+
         let mut seen: HashMap<biwac_base::InternedIdent, biwac_span::Span> = HashMap::new();
 
         for item in &self.items {
@@ -310,6 +322,45 @@ impl NameResolve<ModuleResolveCtx<'_>> for biwac_ast::ImplBlock {
     ) -> Result<(), Vec<ResolveError>> {
         let ctx = ImplResolveCtx::new(ctx, self, def_collector)?;
         let mut errors = Vec::new();
+
+        // 関連型の定義 (`type Iter = VecIterator[T];`)。
+        let mut seen_assoc: HashMap<biwac_base::InternedIdent, biwac_span::Span> = HashMap::new();
+        for a in &self.assoc_tys {
+            if let Some(span1) = seen_assoc.insert(a.id.id, a.id.span.clone()) {
+                errors.push(ResolveError::DuplicatedAssocTy {
+                    name: a.id.id,
+                    span1,
+                    span2: a.id.span.clone(),
+                });
+                continue;
+            }
+            ctx.resolve_typ(&a.typ).handle(&mut errors);
+            match ctx.trait_def_id() {
+                None => errors.push(ResolveError::AssocTyInInherentImpl {
+                    span: a.span.clone(),
+                }),
+                Some(trait_def_id) => match ctx.lookup_assoc_ty(&[trait_def_id], &a.id) {
+                    Ok((_, index, _)) => {
+                        let _ = a.index.set(index);
+                    }
+                    Err(ResolveError::AssocTyOfGenericTraitUnsupported { name }) => {
+                        errors.push(ResolveError::AssocTyOfGenericTraitUnsupported { name });
+                    }
+                    Err(_) => errors.push(ResolveError::UnknownAssocTy { name: a.id.clone() }),
+                },
+            }
+        }
+        // trait が宣言した関連型は、すべて定義されていなければならない。
+        if let Some(trait_def_id) = ctx.trait_def_id() {
+            for name in ctx.mctx().trait_assoc_ty_names(trait_def_id).into_iter().flatten() {
+                if !self.assoc_tys.iter().any(|a| a.id.id == name) {
+                    errors.push(ResolveError::MissingAssocTy {
+                        name,
+                        span: self.span.clone(),
+                    });
+                }
+            }
+        }
 
         for fn_def in &self.assoc_fns {
             fn_def.resolve(&ctx, def_collector).handle(&mut errors);

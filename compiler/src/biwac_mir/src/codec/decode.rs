@@ -230,6 +230,25 @@ impl Decoder<'_> {
                 }
                 TyKind::Defined(DefinedTy { def_id, genargs })
             }
+            // proj <基> <trait> <関連型の位置> <trait の型引数>...
+            "proj" => {
+                let base = self.ty_ref(toks.get(1).copied().unwrap_or(""))?;
+                let trait_def_id = biwac_span::TraitDefId::new(self.parse_sym(toks.get(2))?);
+                let index: u32 = toks
+                    .get(3)
+                    .and_then(|t| t.parse().ok())
+                    .ok_or_else(|| self.error("projection needs the index of the associated type"))?;
+                let mut trait_genargs = Vec::new();
+                for t in toks.get(4..).unwrap_or(&[]) {
+                    trait_genargs.push(self.ty_ref(t)?);
+                }
+                TyKind::Proj(Box::new(biwac_hir::ProjTy {
+                    base,
+                    trait_def_id,
+                    trait_genargs,
+                    assoc_index: index,
+                }))
+            }
             "gen" => TyKind::Gen(self.parse_ty_genarg(toks.get(1).copied().unwrap_or(""))?),
             "locgen" => TyKind::LocGen(self.parse_fn_genarg(toks.get(1).copied().unwrap_or(""))?),
             "fn" => {

@@ -97,10 +97,33 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
             } else if let TkKind::KwSelfTyp = t.kind {
                 let span = t.span.clone();
                 self.next();
-                Ok(TypRepr {
-                    val: TypReprVal::SelfTyp,
-                    span,
-                })
+
+                // `Self::Item`、`Self::Iter::Item` (関連型の射影)。
+                let mut names = Vec::new();
+                let mut end = span.clone();
+                while self
+                    .consume_next_if_match(vec![TkKindName::MarkDoubleColon])
+                    .is_some()
+                {
+                    let name = self.consume_identifier()?;
+                    end = name.span.clone();
+                    names.push(name);
+                }
+
+                if names.is_empty() {
+                    Ok(TypRepr {
+                        val: TypReprVal::SelfTyp,
+                        span,
+                    })
+                } else {
+                    Ok(TypRepr {
+                        val: TypReprVal::SelfProj(biwac_ast::SelfProjTyp {
+                            names,
+                            traits: std::cell::OnceCell::new(),
+                        }),
+                        span: Span::merge(&span, &end),
+                    })
+                }
             } else if let TkKind::KwFn = t.kind {
                 self.consume_fn_type_representation()
             } else {

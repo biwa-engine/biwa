@@ -749,9 +749,58 @@ impl<'a> Collector<'a> {
                 rty: Box::new(self.subst_ty(&f.rty, subst)),
                 genargs: f.genargs.clone(),
             }),
+            // 基が具体になれば、その型の trait impl の関連型に置き換える。
+            TyKind::Proj(p) => {
+                let p = biwac_hir::ProjTy {
+                    base: self.subst_ty(&p.base, subst),
+                    trait_def_id: p.trait_def_id,
+                    trait_genargs: p.trait_genargs.iter().map(|t| self.subst_ty(t, subst)).collect(),
+                    assoc_index: p.assoc_index,
+                };
+                match self.resolve_assoc_ty(&p) {
+                    // 置き換えた先にもジェネリック引数は残っていないが、型の実体化を登録するために通す。
+                    Some(t) => return self.subst_ty(&t, &HashMap::new()),
+                    None => TyKind::Proj(Box::new(p)),
+                }
+            }
             other => other.clone(),
         };
         Ty::new(kind, ty.span.clone())
+    }
+
+    /// 関連型の射影を、具体の基の型の trait impl の `type X = ..` から引く。
+    ///
+    /// impl の対象の型と trait の型引数を突き合わせて impl ブロックのジェネリック引数を束縛し、
+    /// 定義の型に当てはめる。外部の impl の定義は対象の型と同じ番号付けで読まれているので、そのまま当てはまる。
+    fn resolve_assoc_ty(&mut self, p: &biwac_hir::ProjTy) -> Option<Ty> {
+        let ty_def_id = p.base.kind.def_id()?;
+        let base_genargs: Vec<Ty> = match &p.base.kind {
+            TyKind::Defined(dt) => dt.genargs.clone(),
+            _ => Vec::new(),
+        };
+        for imp in self.trait_impls_of(ty_def_id) {
+            if imp.trait_def_id != p.trait_def_id
+                || imp.ty_genargs.len() != base_genargs.len()
+                || imp.trait_genargs.len() != p.trait_genargs.len()
+            {
+                continue;
+            }
+            let mut bound: HashMap<LocalGenDefId, Ty> = HashMap::new();
+            let matched = imp
+                .ty_genargs
+                .iter()
+                .zip(&base_genargs)
+                .chain(imp.trait_genargs.iter().zip(&p.trait_genargs))
+                .all(|(pat, con)| match_ty(pat, con, &mut bound));
+            if !matched {
+                continue;
+            }
+            let def = imp.assoc_tys.get(&p.assoc_index)?;
+            let kinds: HashMap<LocalGenDefId, TyKind> =
+                bound.into_iter().map(|(k, v)| (k, v.kind)).collect();
+            return Some(def.clone().embody_by_loc_gen_ty_id(&kinds));
+        }
+        None
     }
 
     /// 具体化された型の定義を作る。
@@ -874,7 +923,7 @@ impl<'a> Collector<'a> {
 fn is_concrete(ty: &Ty) -> bool {
     match &ty.kind {
         TyKind::Int | TyKind::Uint | TyKind::Float | TyKind::Bool | TyKind::Void => true,
-        TyKind::Gen(_) | TyKind::LocGen(_) | TyKind::Infer(_) => false,
+        TyKind::Gen(_) | TyKind::LocGen(_) | TyKind::Infer(_) | TyKind::Proj(_) => false,
         TyKind::Defined(dt) => dt.genargs.iter().all(is_concrete),
         TyKind::Fn(f) => f.args.iter().all(is_concrete) && is_concrete(&f.rty),
     }

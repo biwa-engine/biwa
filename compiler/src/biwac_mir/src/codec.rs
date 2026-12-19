@@ -44,6 +44,7 @@
 //! ty 3 gen p0:7#0             # 型定義のジェネリック引数
 //! ty 4 locgen p0:11#1         # 関数のローカルジェネリック引数
 //! ty 5 fn 0 0 -> 1
+//! ty 6 proj 4 p0:9 0          # <ty4 as p0:9>::(0 番目の関連型)。後ろに trait の型引数が続く
 //!
 //! ga 0                        # 空。呼び出しの大半はこれ
 //! ga 1 p0:11#0 1 p0:11#1 0    # (ジェネリック引数, 型索引) の並び
@@ -88,7 +89,7 @@ use biwac_hash::Hash64;
 
 use crate::Mir;
 
-pub const BIWAC_MIR_FORMAT_VERSION: u32 = 4;
+pub const BIWAC_MIR_FORMAT_VERSION: u32 = 5;
 
 pub const MIR_FILE_EXTENSION: &str = "biwamir";
 

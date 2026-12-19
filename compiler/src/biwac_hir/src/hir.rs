@@ -199,6 +199,11 @@ pub struct TyTraitImpl {
     pub trait_genargs: Vec<Ty>,
     /// 項目名 -> 実装の `ValDefId`。実体は `DefinedTyImpl::vals` の側にある。
     pub vals: HashMap<InternedIdent, ValDefId>,
+    /// 関連型の定義 (`type Iter = VecIterator[T];`)。trait の関連型の位置 (宣言順) -> 型。
+    ///
+    /// 型の中のジェネリック引数は impl ブロックのもの (`ty_genargs` と同じ id) である。
+    /// 射影の正規化が、対象の型との突き合わせで束縛してから置き換える。
+    pub assoc_tys: HashMap<u32, Ty>,
     /// `impl` の行の span。エラー表示に使う。
     /// impl ブロックのジェネリック引数の宣言 (制限つき)。
     ///
@@ -333,6 +338,8 @@ impl DepsRecorder {
                 }
                 self.depends_on_ty(&fty.rty);
             }
+            // 射影の先は正規化されて具体の型になる。基の型が依存に入っていれば足りる。
+            TyKind::Proj(p) => self.depends_on_ty(&p.base),
             TyKind::Int
             | TyKind::Uint
             | TyKind::Float

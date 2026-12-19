@@ -23,6 +23,8 @@ pub struct ImplResolveCtx<'mctx> {
     mctx: &'mctx ModuleResolveCtx<'mctx>,
     genargs: HashMap<InternedIdent, GenArgEntry>,
     self_ty: TyKind,
+    /// trait impl ならその trait (`Self::Iter` を引く先)。trait のパスがまだ解決されていなければ `None`。
+    trait_def_id: Option<TraitDefId>,
 }
 
 impl ResolveCtx for ImplResolveCtx<'_> {
@@ -68,12 +70,41 @@ impl ResolveCtx for ImplResolveCtx<'_> {
         }
     }
 
+    fn proj_head(&self, path: &biwac_ast::Path) -> Option<(DefIdKind, Vec<TraitDefId>)> {
+        if path.abs_header.is_none() && path.segments.len() >= 2 {
+            let entry = self.genargs.get(&path.segments[0].ident.id)?;
+            return Some((DefIdKind::LocalGen(entry.def_id), entry.bounds.clone()));
+        }
+        None
+    }
+
+    fn self_proj_traits(&self) -> Option<Vec<TraitDefId>> {
+        self.trait_def_id.map(|t| vec![t])
+    }
+
+    fn lookup_assoc_ty(
+        &self,
+        traits: &[TraitDefId],
+        name: &biwac_ast::Ident,
+    ) -> Result<(TraitDefId, u32, Vec<TraitDefId>), crate::ResolveError> {
+        self.mctx.lookup_assoc_ty(traits, name)
+    }
+
     fn opt_self_ty(&self) -> Option<TyKind> {
         Some(self.self_ty.clone())
     }
 }
 
 impl<'mctx> ImplResolveCtx<'mctx> {
+    /// trait impl ならその trait。
+    pub(crate) fn trait_def_id(&self) -> Option<TraitDefId> {
+        self.trait_def_id
+    }
+
+    pub(crate) fn mctx(&self) -> &'mctx ModuleResolveCtx<'mctx> {
+        self.mctx
+    }
+
     pub(crate) fn new(
         mctx: &'mctx ModuleResolveCtx<'mctx>,
         impl_block: &ImplBlock,
@@ -123,10 +154,23 @@ impl<'mctx> ImplResolveCtx<'mctx> {
             }
         }
 
+        // trait のパスは def collection (Step 4) で解決される。それより前に作られたときは `None`。
+        let trait_def_id = impl_block.trait_typ.as_ref().and_then(|t| {
+            let biwac_ast::TypReprVal::Defined(def_typ) = &t.val else {
+                return None;
+            };
+            let last = def_typ.path.segments.last()?;
+            match last.resolved_id.get()? {
+                biwac_ast::PathSegmentResolution::Ok(DefIdKind::Trait(id)) => Some(*id),
+                _ => None,
+            }
+        });
+
         Ok(Self {
             mctx,
             genargs,
             self_ty,
+            trait_def_id,
         })
     }
 }

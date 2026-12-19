@@ -44,7 +44,11 @@ impl TypRepr {
             } else {
                 path.span()
             },
-            val: TypReprVal::Defined(DefTyp { path, genargs }),
+            val: TypReprVal::Defined(DefTyp {
+                path,
+                genargs,
+                proj_traits: std::cell::OnceCell::new(),
+            }),
         }
     }
 }
@@ -77,6 +81,9 @@ pub enum TypReprVal {
     // `Self` type in impl-block.
     SelfTyp,
 
+    /// `Self::Item` (関連型の射影)。
+    SelfProj(SelfProjTyp),
+
     /// 関数型 `fn(A, B) -> C` / `fn(A)` (戻り値が Void)。
     ///
     /// 型の中に量化子は持てない (`fn[T](T) -> T` は書けない)。
@@ -106,6 +113,21 @@ pub enum PrimTyp {
 pub struct DefTyp {
     pub path: Path,
     pub genargs: Option<Vec<TypRepr>>,
+    /// 関連型の射影 (`T::Item`、`T::Iter::Item`) なら、先頭の後ろの各セグメントの関連型を宣言している
+    /// trait と、その中での関連型の位置 (宣言順)。
+    ///
+    /// パースの時点では `T::Item` とモジュールのパス (`std::Foo`) を区別できないので、
+    /// 名前解決が先頭をジェネリック引数と解決したときに埋める。
+    pub proj_traits: std::cell::OnceCell<Vec<(biwac_span::TraitDefId, u32)>>,
+}
+
+/// `Self::Item`、`Self::Iter::Item` (trait の宣言・trait impl の中の関連型の射影)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfProjTyp {
+    /// `Self` の後ろの関連型の名前。1 つ以上。
+    pub names: Vec<crate::Ident>,
+    /// 各名前の関連型を宣言している trait と、その中での位置。名前解決が埋める。
+    pub traits: std::cell::OnceCell<Vec<(biwac_span::TraitDefId, u32)>>,
 }
 
 /// Generic argument like `T`

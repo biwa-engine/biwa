@@ -40,6 +40,9 @@ pub struct ModuleResolveCtx<'t> {
     /// 自パッケージの trait が宣言した項目。宣言順。
     /// `T::guee()` の解決に使う。
     trait_items: Option<&'t HashMap<TraitDefId, Vec<(InternedIdent, TraitAssocDefId)>>>,
+    /// 自パッケージの trait が宣言した関連型。射影 (`T::Item`) の解決に使う。
+    /// trait の関連型の制限を解決し終えるまでは `None`。
+    trait_assoc_tys: Option<&'t HashMap<TraitDefId, TraitAssocTys>>,
     /// このモジュールで使える trait。
     /// [`Self::prepare_trait_scope`] が埋める。
     traits_in_scope: RefCell<Vec<TraitDefId>>,
@@ -111,6 +114,7 @@ impl<'t> ModuleResolveCtx<'t> {
                 interner,
                 trait_impls: None,
                 trait_items: None,
+                trait_assoc_tys: None,
                 traits_in_scope: RefCell::new(Vec::new()),
             })
         } else {
@@ -129,6 +133,31 @@ impl<'t> ModuleResolveCtx<'t> {
     ) -> Self {
         self.trait_impls = Some(trait_impls);
         self.trait_items = Some(trait_items);
+        self
+    }
+
+    /// trait が宣言した関連型の名前 (宣言順)。自パッケージは表から、外部は `.biwameta` から引く。
+    pub(crate) fn trait_assoc_ty_names(&self, trait_def_id: TraitDefId) -> Vec<Option<InternedIdent>> {
+        if trait_def_id.pkg().is_self() {
+            return self
+                .trait_assoc_tys
+                .and_then(|m| m.get(&trait_def_id))
+                .map(|t| t.decls.iter().map(|(n, _)| Some(*n)).collect())
+                .unwrap_or_default();
+        }
+        self.global_tree
+            .ext_pkg_data
+            .get(&trait_def_id.pkg())
+            .map(|dep| dep.trait_assoc_ty_names(trait_def_id.local_idx(), self.interner))
+            .unwrap_or_default()
+    }
+
+    /// 自パッケージの trait の関連型の表を渡す。
+    pub(crate) fn with_trait_assoc_tys(
+        mut self,
+        trait_assoc_tys: &'t HashMap<TraitDefId, TraitAssocTys>,
+    ) -> Self {
+        self.trait_assoc_tys = Some(trait_assoc_tys);
         self
     }
 
@@ -218,6 +247,60 @@ impl ModuleResolveCtx<'_> {
 }
 
 impl ResolveCtx for ModuleResolveCtx<'_> {
+    fn lookup_assoc_ty(
+        &self,
+        traits: &[TraitDefId],
+        name: &biwac_ast::Ident,
+    ) -> Result<(TraitDefId, u32, Vec<TraitDefId>), ResolveError> {
+        // (trait, 位置, 制限, trait のジェネリック引数の数)
+        let mut matched: Vec<(TraitDefId, u32, Vec<TraitDefId>, usize)> = Vec::new();
+
+        for trait_def_id in traits {
+            let found = if trait_def_id.pkg().is_self() {
+                self.trait_assoc_tys
+                    .and_then(|m| m.get(trait_def_id))
+                    .and_then(|t| {
+                        t.decls
+                            .iter()
+                            .position(|(n, _)| *n == name.id)
+                            .map(|i| (i as u32, t.decls[i].1.clone(), t.genarg_count))
+                    })
+            } else {
+                self.global_tree
+                    .ext_pkg_data
+                    .get(&trait_def_id.pkg())
+                    .and_then(|dep| {
+                        dep.trait_assoc_ty(
+                            trait_def_id.local_idx(),
+                            name.id,
+                            trait_def_id.pkg(),
+                            self.interner,
+                        )
+                    })
+            };
+            if let Some((index, bounds, genarg_count)) = found {
+                matched.push((*trait_def_id, index, bounds, genarg_count));
+            }
+        }
+
+        match matched.as_slice() {
+            [(t, index, bounds, genarg_count)] => {
+                // 射影は trait のジェネリック引数を運べるが、名前解決が制限から写す部分はまだ無い。
+                if *genarg_count != 0 {
+                    return Err(ResolveError::AssocTyOfGenericTraitUnsupported {
+                        name: name.clone(),
+                    });
+                }
+                Ok((*t, *index, bounds.clone()))
+            }
+            [] => Err(ResolveError::AssocTyNotFound { name: name.clone() }),
+            _ => Err(ResolveError::AmbiguousAssocTy {
+                name: name.clone(),
+                candidates: matched.iter().map(|(t, ..)| *t).collect(),
+            }),
+        }
+    }
+
     fn lookup_trait_assoc(
         &self,
         bounds: &[TraitDefId],
@@ -978,4 +1061,13 @@ pub(crate) fn ext_child_ref_to_def_id_kind(child_ref: &ExternalChildRef) -> DefI
             DefIdKind::Mod(ModId::new_ext(child_ref.pkg_id.value(), child_ref.sym_idx))
         }
     }
+}
+
+/// 自パッケージの trait の関連型の宣言 (名前解決で射影を解くための表)。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TraitAssocTys {
+    /// trait のジェネリック引数の数。
+    pub(crate) genarg_count: usize,
+    /// 宣言順の (名前, 制限の trait)。
+    pub(crate) decls: Vec<(InternedIdent, Vec<TraitDefId>)>,
 }

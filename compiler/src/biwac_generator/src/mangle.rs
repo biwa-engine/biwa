@@ -132,6 +132,7 @@ impl<'a> Mangler<'a> {
     //              | "T" <index> "_"                          未具体化のジェネリック引数
     //              | "N" <pkg> <mod>* <name> <genargs>? "E"   定義された型
     //              | "F" <type> <type>* "E"                   関数型 (戻り値, 引数列)
+    //              | "P" <type> <pkg> <mod>* <name> <index> "_"   関連型の射影 (単相化の後には残らない)
     //  <trait>   ::= <pkg> <mod>* <name>
     //  <prim>    ::= "i" | "f" | "b" | "v"
     //  <name>    ::= <len> <ident>
@@ -272,6 +273,16 @@ impl<'a> Mangler<'a> {
                     self.push_type(out, a, nums);
                 }
                 out.push('E');
+            }
+            // 関連型の射影。単相化の後には残らないが、ジェネリックなままの名前に現れうる。
+            // `P` <基> <trait> <関連型の位置> `_` (`P` は型タグとして未使用)。
+            TyKind::Proj(p) => {
+                out.push('P');
+                self.push_type(out, &p.base, nums);
+                self.push_module_path_and_name(out, &p.trait_def_id.def_id(), || {
+                    self.get_trait_ident(&p.trait_def_id)
+                });
+                out.push_str(&format!("{}_", p.assoc_index));
             }
             TyKind::Infer(_) => {
                 panic!("compiler bug: failed to infer type appearing in a symbol name")

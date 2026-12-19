@@ -111,6 +111,14 @@ impl Gen<'_> {
             }
             .to_string(),
             TypReprVal::SelfTyp => "Self".to_string(),
+            TypReprVal::SelfProj(p) => {
+                let mut s = "Self".to_string();
+                for name in &p.names {
+                    s.push_str("::");
+                    s.push_str(self.interner.get_str(&name.id).unwrap_or(""));
+                }
+                s
+            }
             TypReprVal::Defined(d) => {
                 let mut s = match &d.path.abs_header {
                     Some(biwac_ast::symbols::AbsolutePathHeader::Package(_)) => "package::".to_string(),

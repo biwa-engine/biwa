@@ -15,6 +15,7 @@ pub use symbols::{
         ArgDecl, ArgDeclList, EnumDef, FnDef, Globals, ImplBlock, ImportDecl, MethodArgDeclList,
         MethodDef, ModDecl, NativeCode, NativeFnDef, NativeMethodDef, NativeTypeAlias, NovelScene,
         StructDef, StructMemberDecl, TraitDef, TraitItemArgs, TraitItemDecl, TypeAlias, TypeDef,
+        TraitAssocTyDecl, ImplAssocTyDef,
         VariantDecl, VariantFieldsDecl, VariantShape, Visibility,
     },
     novel::{
@@ -26,4 +27,6 @@ pub use symbols::{
         VarDecl, WhileStmt, ForStmt,
     },
 };
-pub use types::{DefTyp, FnTyp, GenArg, PrimTyp, RetTypRepr, TypDecl, TypRepr, TypReprVal};
+pub use types::{
+    DefTyp, FnTyp, GenArg, PrimTyp, RetTypRepr, SelfProjTyp, TypDecl, TypRepr, TypReprVal,
+};
