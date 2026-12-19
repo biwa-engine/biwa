@@ -576,6 +576,7 @@ fn scan_hash_command(
         end: offset + hash_pos + 1,
     });
     let mut pos = hash_pos + 1;
+    let command_begin = out.len();
 
     loop {
         let mut line_end = pos;
@@ -583,17 +584,25 @@ fn scan_hash_command(
             line_end += 1;
         }
 
-        let before = out.len();
         lex_code_segment(&src[pos..line_end], offset + pos, out);
         pos = line_end;
 
-        let continues = out[before..]
+        // 行の最後ではなく、コマンド全体の最後の非トリビアトークンを見る。
+        // 空行やコメントだけの行はトリビアしか出さないので、継続トークンの後ろに
+        // それらが挟まっても継続は切れない (実コンパイラと同じ)。
+        let continues = out[command_begin..]
             .iter()
             .rev()
             .find(|t| !is_trivia_kind(t.kind))
             .is_some_and(|t| continues_over_line(t.kind));
 
-        if !continues || pos >= len {
+        // scene の終わり (`}}` の行) は、継続中でもコマンドの続きにしない。
+        // 閉じていないコマンドに scene の終わりまで飲み込まれないようにする。
+        let next_line_closes_scene = src[(pos + 1).min(len)..]
+            .trim_start_matches([' ', '\t'])
+            .starts_with("}}");
+
+        if !continues || pos >= len || next_line_closes_scene {
             return pos;
         }
 
@@ -892,6 +901,44 @@ mod tests {
         let kinds: Vec<SyntaxKind> = toks.iter().map(|t| t.kind).collect();
         assert!(kinds.contains(&SyntaxKind::Ident));
         assert!(!kinds.contains(&SyntaxKind::Error));
+    }
+
+    #[test]
+    fn lex_novel_hash_command_continues_over_blank_and_comment_lines() {
+        // 継続トークンの後ろの空行・空白だけの行・コメントだけの行は飛ばして、
+        // その次の行もまだ同じコマンドとして読む。
+        for src in [
+            "scene s(g: G) -> G {{\n    #f(\n        1,\n\n        2)\n    text\n}}\n",
+            "scene s(g: G) -> G {{\n    #f(\n        1,\n            \n        2)\n    text\n}}\n",
+            "scene s(g: G) -> G {{\n    #f(\n        1,\n        // c\n        2)\n    text\n}}\n",
+        ] {
+            let toks = lex(src);
+            let kinds: Vec<SyntaxKind> = toks.iter().map(|t| t.kind).collect();
+            let hash_count = kinds
+                .iter()
+                .filter(|k| **k == SyntaxKind::NovelHash)
+                .count();
+            assert_eq!(hash_count, 1, "{src:?}");
+            assert_eq!(
+                kinds.iter().filter(|k| **k == SyntaxKind::RParen).count(),
+                2, // `s(g: G)` の `)` と、コマンドを閉じる `)`
+                "the closing paren must be lexed as code: {src:?}"
+            );
+            let texts: Vec<&str> = toks
+                .iter()
+                .filter(|t| t.kind == SyntaxKind::NovelText)
+                .map(|t| t.text(src))
+                .collect();
+            assert_eq!(texts, vec!["    text"], "{src:?}");
+            assert_lossless(src);
+        }
+    }
+
+    #[test]
+    fn an_unclosed_command_does_not_swallow_the_end_of_the_scene() {
+        let src = "scene s(g: G) -> G {{\n    #f(\n\n}}\n";
+        let kinds: Vec<SyntaxKind> = lex(src).iter().map(|t| t.kind).collect();
+        assert!(kinds.contains(&SyntaxKind::DoubleRBrace), "{kinds:?}");
     }
 
     #[test]
