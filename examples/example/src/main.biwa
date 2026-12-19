@@ -110,6 +110,26 @@ fn button(text: String, color: Color, on_click: fn(WindowHandle, UiEvent[NoValue
         on_click(on_click)
 }
 
+// このサンプルゲームで統一的なデザインのボタン
+fn sample_button(text: String, on_click: fn(WindowHandle, UiEvent[NoValue])) -> Box {
+    Box::new().
+        width(vw(30.0)).
+        height(vh(5.0)).
+        margin_top(vh(1.0)).
+        margin_bottom(vh(1.0)).
+        background_color(Color::new(0x02, 0x76, 0xfa, 0xc0)).
+        border_width(vh(0.15)).
+        border_color(Color::white()).
+        corner_radius(vh(1.0)).
+        text(text).
+        text_size(vh(3.0)).
+        text_weight(700).
+        text_color(Color::white()).
+        text_align(TextAlign::Center).
+        justify(Justify::Center).
+        on_click(on_click)
+}
+
 fn speeds() -> Vec[String] {
     let v: Vec[String] = Vec::of("遅い");
     v.push("普通");
@@ -165,7 +185,7 @@ fn slot_button(id: String, label: String, on_click: fn(WindowHandle, UiEvent[NoV
         padding_left(vh(2.0)).
         padding_right(vh(2.0)).
         margin_bottom(vh(2.0)).
-        background_color(Color::new(40, 40, 80, 230)).
+        background_color(Color::new(0x01, 0x41, 0x8a, 0xa0)).
         text_overflow(TextOverflow::Hidden).
         text_font(Font::new(FontFamily::from_file("fonts/KiwiMaru/KiwiMaru-Regular.ttf"))). // 本文と揃える
         corner_radius(vh(1.0)).
@@ -227,15 +247,6 @@ fn play_title_bgm(window: WindowHandle) {
 // アプリ起動時に一番最初に呼び出される
 // ウィンドウ生成を記述するべき
 fn main() {
-    // let title_box = Box::new().
-    //     width(vw(80.0)).
-    //     height(vw(10.0)).
-    //     text("Biwa Engine").
-    //     text_size(vw(6.0)).
-    //     line_height(1.4).
-    //     text_color(Color::white()).
-    //     into();
-    //     Horizontal::new(Vec::of(check)).push(label_with_id("OFF", "check label")).align(Align::Center).margin_top(vh(2.0)).into()
     let title_box = Horizontal::new(Vec::new()).
         width(vw(80.0)).
         push(Box::new().
@@ -267,38 +278,35 @@ fn main() {
         text_color(Color::white()).
         margin_bottom(vh(10.0)).
         into();
-    let new_game = button("NEW GAME", Color::blue(), fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+    let new_game = sample_button("NEW GAME", fn (window: WindowHandle, ev: UiEvent[NoValue]) {
             window.load_scene_page(None);
         }).
         id("new game").
         border_width(vh(0.15)).
         border_color(Color::white()).
         into();
-    let load_game = button("LOAD", Color::green(), fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+    let load_game = sample_button("LOAD", fn (window: WindowHandle, ev: UiEvent[NoValue]) {
             window.load_page("load");
         }).
         id("load").
         into();
-    let link_to_config = Link::new("config").
+    let link_to_config = sample_button("CONFIG", fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+            window.load_page("config");
+        }).
         id("config").
-        width(vw(30.0)).
-        height(vh(5.0)).
-        margin_top(vh(1.0)).
-        background_image("sample.png").
-        text("CONFIG").
-        text_size(vh(3.0)).
-        text_weight(700).
-        text_color(Color::white()).
-        text_align(TextAlign::Center).
-        justify(Justify::Center).
-        corner_radius(vh(1.0)).
+        into();
+    let main_menu_buttons = Vertical::new(Vec::new()).
+        push(new_game).
+        push(load_game).
+        push(link_to_config).
+        width(vw(40.0)).
+        margin_left(vw(30.0)).
+        margin_top(vh(5.0)).
         into();
     let main_menu = Vertical::new(Vec::new()).
         push(title_box).
         push(title_box2).
-        push(new_game).
-        push(load_game).
-        push(link_to_config).
+        push(main_menu_buttons).
         width(vw(40.0)).
         margin_left(vw(5.0)).
         margin_top(vh(5.0)).
@@ -326,23 +334,15 @@ fn main() {
                         SoundLoopRange::whole()),
                     SoundPlayback::forever());
             }
-        });
+        }).
+        background_image("images/background/uyuni.jpg");
   
     // config ページ
-    let link_to_main = Link::new("main").
-        id("back to main").
-        corner_radius(vh(1.0)).
-        text_align(TextAlign::Center).
-        width(vw(12.0)).
-        height(vh(4.0)).
-        margin_top(vh(1.0)).
-        margin_bottom(vh(1.0)).
-        background_color(Color::red()).
-        text("もどる").
-        text_size(vh(2.0)).
-        text_weight(700).
-        text_color(Color::white()).
-        justify(Justify::Center).
+    let link_to_main = sample_button("もどる", fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+            window.load_page("main");
+        }).
+        margin_top(vh(5.0)).
+        id("config").
         into();
     // 入力 UI。BGM の音量は -30〜0 dB。他は値を横の文字に出すだけ。
     let bgm_volume = Slider::new(-30.0, 0.0, 0.0).
@@ -388,8 +388,7 @@ fn main() {
         id("count").
         text_size(vw(1.2)).
         into();
-    let config_menu = Vertical::new(Vec::new()).
-        push(heading("CONFIG")).
+    let config_menu_inputs = Vertical::new(Vec::new()).
         push(label("BGM の音量")).
         push(bgm_volume).
         push(label("ON/OFF ボタン(副作用なし)")).
@@ -402,12 +401,25 @@ fn main() {
         push(label("数字入力(副作用なし)")).
         push(count).
         push(link_to_main).
+        width(vw(30.0)).
+        margin_left(vw(28.0)).
+        margin_top(vh(5.0)).
+        padding_left(vw(3.0)).
+        padding_right(vw(3.0)).
+        padding_top(vh(3.0)).
+        padding_bottom(vh(3.0)).
+        background_color(Color::new(0, 0, 0, 150)).
+        corner_radius(vh(1.0)).
+        into();
+    let config_menu = Vertical::new(Vec::new()).
+        push(heading("CONFIG")).
+        push(config_menu_inputs).
         width(vw(40.0)).
         margin_left(vw(5.0)).
         margin_top(vh(5.0)).
         into();
     let config_page = Page::new("config", Vec::of(config_menu)).
-        background_image("sample.png");
+        background_image("images/background/uyuni.jpg");
 
     // ロードの画面 (タイトルから)。スロットを押すと、そのセーブでゲームを始める。
     let load1: fn(WindowHandle, UiEvent[NoValue]) = fn (window: WindowHandle, ev: UiEvent[NoValue]) { load_slot(window, "slot1"); };
@@ -417,12 +429,12 @@ fn main() {
             push(slot_button("load slot1", "load label 1", load1)).
             push(slot_button("load slot2", "load label 2", load2)).
             push(slot_button("load slot3", "load label 3", load3)).
-            push(button("もどる", Color::red(), fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("main"); }).into()).
+            push(sample_button("もどる", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("main"); }).into()).
             width(vw(70.0)).
             margin_left(vw(5.0)).
             margin_top(vh(5.0)).
             into())).
-        background_color(Color::new(10, 10, 30, 255)).
+        background_image("images/background/uyuni.jpg").
         on_load(fn (window: WindowHandle) { refresh_slots(window, "load label "); });
 
     // ゲームの中のメニュー (ゲームの画面の手前に重なる)。セーブ・ロード・タイトルへ。
@@ -435,9 +447,9 @@ fn main() {
             push(slot_button("slot1", "save label 1", on_save_slot)).
             push(slot_button("slot2", "save label 2", on_save_slot)).
             push(slot_button("slot3", "save label 3", on_save_slot)).
-            push(button("ゲームに戻る", Color::blue(), fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_scene_page(None); }).id("back to game").into()).
-            push(button("ロード", Color::green(), fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("game load"); }).id("game load").into()).
-            push(button("タイトルへ", Color::red(), fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.quit_game(); }).id("to title").into()).
+            push(sample_button("ゲームに戻る", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_scene_page(None); }).id("back to game").into()).
+            push(sample_button("ロード", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("game load"); }).id("game load").into()).
+            push(sample_button("タイトルへ", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.quit_game(); }).id("to title").into()).
             width(vw(70.0)).
             margin_left(vw(5.0)).
             margin_top(vh(3.0)).
@@ -450,7 +462,7 @@ fn main() {
             push(slot_button("game load slot1", "game load label 1", load1)).
             push(slot_button("game load slot2", "game load label 2", load2)).
             push(slot_button("game load slot3", "game load label 3", load3)).
-            push(button("もどる", Color::red(), fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("menu"); }).into()).
+            push(sample_button("もどる", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("menu"); }).into()).
             width(vw(70.0)).
             margin_left(vw(5.0)).
             margin_top(vh(3.0)).
@@ -704,6 +716,7 @@ scene ending(g: MyGame) -> MyGame {{
     Credit:
     - キャラクターイラスト: 立ち絵素材　女性20（パーカーワンピ） / わたおきば($aqua("https://wataokiba.net/"))
     - 背景イラスト: 田舎道２（日中） / みんちりえ（ $aqua("https://min-chi.material.jp/") ）
+    - 背景画像: 夕焼けが鏡面に反射するウユニ塩湖 / ぱくたそ ( $aqua("https://www.pakutaso.com") ) Photo by © 宮崎大輔
     - BGM: フリーＢＧＭ 「新たな一日」,「夕焼けが染まる頃」,「夕日の向こうに」 / d-elf.com
     - キャラクターボイス: VOICEVOX:四国めたん
     - フォント: HackGen35(白源/HackGen) / Yuko OTAWARA, KiwiMaru / The Kiwi Maru Project

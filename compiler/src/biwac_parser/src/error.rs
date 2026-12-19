@@ -27,6 +27,13 @@ pub enum ParseError<'src> {
         /// 書かれた場所 (`"an enum variant (..)"` など)。
         place: &'static str,
     },
+    /// 比較演算子の連鎖 (`a < b < c`、`a == b == c`)。
+    ChainedComparison {
+        first: biwac_ast::BinOperator,
+        first_span: Span,
+        second: biwac_ast::BinOperator,
+        second_span: Span,
+    },
 }
 
 impl BiwacError for ParseError<'_> {
@@ -118,6 +125,18 @@ impl BiwacError for ParseError<'_> {
                     .print((file_name.as_str(), Source::from(&modsrc.src)))
                     .unwrap();
             }
+            Self::ChainedComparison {
+                first,
+                first_span,
+                second,
+                second_span,
+            } => biwac_novel_parser::print_chained_comparison(
+                ctx,
+                *first,
+                first_span,
+                *second,
+                second_span,
+            ),
         }
     }
 }

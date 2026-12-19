@@ -7,7 +7,7 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub use error::NovelParseError;
+pub use error::{NovelParseError, print_chained_comparison};
 pub use token::NovelSourceStream;
 
 pub(crate) use token::NCodeTokenOption;

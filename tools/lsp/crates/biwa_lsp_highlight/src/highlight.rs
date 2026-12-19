@@ -189,8 +189,24 @@ fn token_type_for(kind: SyntaxKind, parent: Option<SyntaxKind>) -> Option<TokenT
         | SyntaxKind::GtEq
         | SyntaxKind::AmpAmp
         | SyntaxKind::PipePipe
+        | SyntaxKind::Amp
+        | SyntaxKind::Pipe
+        | SyntaxKind::Caret
+        | SyntaxKind::LtLt
+        | SyntaxKind::GtGt
+        | SyntaxKind::PlusEq
+        | SyntaxKind::MinusEq
+        | SyntaxKind::StarEq
+        | SyntaxKind::SlashEq
+        | SyntaxKind::PercentEq
+        | SyntaxKind::AmpEq
+        | SyntaxKind::PipeEq
+        | SyntaxKind::CaretEq
+        | SyntaxKind::LtLtEq
+        | SyntaxKind::GtGtEq
         | SyntaxKind::Bang
         | SyntaxKind::Arrow
+        | SyntaxKind::SceneArrow
         | SyntaxKind::ColonColon => Some(TokenType::Operator),
 
         // ── novel mode ────────────────────────────────────────────────────────

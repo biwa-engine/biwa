@@ -672,6 +672,33 @@ fn lower_scene_def(
     let id_tok = children.eat_token(SyntaxKind::Ident)?;
     let id = intern_ident_token(mod_id, interner, &id_tok);
 
+    // `scene a = b --> c;`: 本体を持たず、右辺の scene のパスの列だけを持つ (biwac_parser と同じ形)。
+    if children.eat_token(SyntaxKind::Eq).is_some() {
+        let mut parts = Vec::new();
+        while let Some(path_node) = children.eat_node(SyntaxKind::IdentPath) {
+            let path = lower_ident_path(mod_id, interner, &path_node)?;
+            parts.push(biwac_ast::Exprs::Primary(biwac_ast::Primary::Variable(
+                biwac_ast::Variable::Path(path),
+            )));
+            children.eat_token(SyntaxKind::SceneArrow);
+        }
+        let empty = Span::new(mod_id, id.span.end(), id.span.end());
+        return Some(Globals::NovelScene(NovelScene {
+            vis,
+            id,
+            def_id: OnceCell::new(),
+            args: biwac_ast::ArgDeclList {
+                args: Vec::new(),
+                span: empty.clone(),
+            },
+            rtype: biwac_ast::RetTypRepr::Void(empty),
+            stmts: Vec::new(),
+            span,
+            attrs: Attrs::empty(),
+            chain: Some(parts),
+        }));
+    }
+
     let args_node = children.eat_node(SyntaxKind::FunctionArgDecl)?;
     let args = lower_plain_arg_decl_list(mod_id, interner, &args_node, errors);
     let rtype = lower_optional_return_type(mod_id, interner, &mut children, &args.span, errors)?;
@@ -693,6 +720,7 @@ fn lower_scene_def(
         stmts,
         span,
         attrs: Attrs::empty(),
+        chain: None,
     }))
 }
 

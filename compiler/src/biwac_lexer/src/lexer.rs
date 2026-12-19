@@ -213,38 +213,7 @@ pub(crate) fn pre_lex<'src>(
                         }
 
                         token_begin_idx = idx + 1;
-                    } else if region_src_str[idx..].starts_with("-->") {
-                        // `-->` (scene の連結) は 3 文字。`->` より先に見る。
-                        if token_begin_idx < idx {
-                            pretokens.push(PreToken {
-                                kind: PreTkKind::Word,
-                                span: Span::new(
-                                    mod_id,
-                                    r.span.begin() + token_begin_idx,
-                                    r.span.begin() + idx,
-                                ),
-                            });
-                        }
-                        pretokens.push(PreToken {
-                            kind: PreTkKind::Mark(TkKind::MarkSceneArrow),
-                            span: Span::new(mod_id, r.span.begin() + idx, r.span.begin() + idx + 3),
-                        });
-                        region_src.next();
-                        region_src.next();
-                        token_begin_idx = idx + 3;
-                    } else if let Some((_, c2)) = region_src.peek()
-                        && let Some(kind) = match (c, c2) {
-                            ('<', '=') => Some(TkKind::MarkLesEq),
-                            ('>', '=') => Some(TkKind::MarkGrtEq),
-                            ('=', '=') => Some(TkKind::MarkEqual),
-                            ('!', '=') => Some(TkKind::MarkNotEq),
-                            ('-', '>') => Some(TkKind::MarkArrow),
-                            ('=', '>') => Some(TkKind::MarkFatArrow),
-                            (':', ':') => Some(TkKind::MarkDoubleColon),
-                            ('&', '&') => Some(TkKind::MarkAndAnd),
-                            _ => None,
-                        }
-                    {
+                    } else if let Some((kind, len)) = match_mark(&region_src_str[idx..]) {
                         if token_begin_idx < idx {
                             pretokens.push(PreToken {
                                 kind: PreTkKind::Word,
@@ -258,50 +227,19 @@ pub(crate) fn pre_lex<'src>(
 
                         pretokens.push(PreToken {
                             kind: PreTkKind::Mark(kind),
-                            span: Span::new(mod_id, r.span.begin() + idx, r.span.begin() + idx + 2),
+                            span: Span::new(
+                                mod_id,
+                                r.span.begin() + idx,
+                                r.span.begin() + idx + len,
+                            ),
                         });
 
-                        region_src.next(); // 2 文字めをdiscard
-                        token_begin_idx = idx + 2;
-                    } else if let Some(kind) = match c {
-                        '.' => Some(TkKind::MarkDot),
-                        '(' => Some(TkKind::MarkLPare),
-                        ')' => Some(TkKind::MarkRPare),
-                        '{' => Some(TkKind::MarkLBrace),
-                        '}' => Some(TkKind::MarkRBrace),
-                        '[' => Some(TkKind::MarkLBracket),
-                        ']' => Some(TkKind::MarkRBracket),
-                        '+' => Some(TkKind::MarkPlus),
-                        '-' => Some(TkKind::MarkMinus),
-                        '*' => Some(TkKind::MarkAsterisk),
-                        '/' => Some(TkKind::MarkSlash),
-                        '%' => Some(TkKind::MarkPercent),
-                        '&' => Some(TkKind::MarkAmpersand),
-                        '<' => Some(TkKind::MarkLesser),
-                        '>' => Some(TkKind::MarkGreater),
-                        '=' => Some(TkKind::MarkAssign),
-                        ',' => Some(TkKind::MarkComma),
-                        ':' => Some(TkKind::MarkColon),
-                        ';' => Some(TkKind::MarkSemiColon),
-                        _ => None,
-                    } {
-                        if token_begin_idx < idx {
-                            pretokens.push(PreToken {
-                                kind: PreTkKind::Word,
-                                span: Span::new(
-                                    mod_id,
-                                    r.span.begin() + token_begin_idx,
-                                    r.span.begin() + idx,
-                                ),
-                            });
+                        // 記号はすべて ASCII なので、バイト数と文字数が一致する。
+                        // 先頭の 1 文字は外側の `next()` が既に消費している。
+                        for _ in 1..len {
+                            region_src.next();
                         }
-
-                        pretokens.push(PreToken {
-                            kind: PreTkKind::Mark(kind),
-                            span: Span::new(mod_id, r.span.begin() + idx, r.span.begin() + idx + 1),
-                        });
-
-                        token_begin_idx = idx + 1;
+                        token_begin_idx = idx + len;
                     } else if c == ' ' || c == '\t' {
                         if token_begin_idx < idx {
                             pretokens.push(PreToken {
@@ -374,4 +312,62 @@ pub(crate) fn pre_lex<'src>(
     }
 
     Ok(pretokens)
+}
+
+/// 記号の表。**長いものから順に**並べる (最長一致)。
+///
+/// `>>=` を `>>` と `=` に、`-->` を `->` の手前の `-` に切ってしまわないためである。
+const MARKS: &[(&str, TkKind<'static>)] = &[
+    ("-->", TkKind::MarkSceneArrow),
+    ("<<=", TkKind::MarkShlAssign),
+    (">>=", TkKind::MarkShrAssign),
+    ("<=", TkKind::MarkLesEq),
+    (">=", TkKind::MarkGrtEq),
+    ("==", TkKind::MarkEqual),
+    ("!=", TkKind::MarkNotEq),
+    ("->", TkKind::MarkArrow),
+    ("=>", TkKind::MarkFatArrow),
+    ("::", TkKind::MarkDoubleColon),
+    ("&&", TkKind::MarkAndAnd),
+    ("||", TkKind::MarkOrOr),
+    ("<<", TkKind::MarkShl),
+    (">>", TkKind::MarkShr),
+    ("+=", TkKind::MarkPlusAssign),
+    ("-=", TkKind::MarkMinusAssign),
+    ("*=", TkKind::MarkAsteriskAssign),
+    ("/=", TkKind::MarkSlashAssign),
+    ("%=", TkKind::MarkPercentAssign),
+    ("&=", TkKind::MarkAmpersandAssign),
+    ("|=", TkKind::MarkPipeAssign),
+    ("^=", TkKind::MarkCaretAssign),
+    (".", TkKind::MarkDot),
+    ("(", TkKind::MarkLPare),
+    (")", TkKind::MarkRPare),
+    ("{", TkKind::MarkLBrace),
+    ("}", TkKind::MarkRBrace),
+    ("[", TkKind::MarkLBracket),
+    ("]", TkKind::MarkRBracket),
+    ("+", TkKind::MarkPlus),
+    ("-", TkKind::MarkMinus),
+    ("*", TkKind::MarkAsterisk),
+    ("/", TkKind::MarkSlash),
+    ("%", TkKind::MarkPercent),
+    ("&", TkKind::MarkAmpersand),
+    ("|", TkKind::MarkPipe),
+    ("^", TkKind::MarkCaret),
+    ("!", TkKind::MarkNot),
+    ("<", TkKind::MarkLesser),
+    (">", TkKind::MarkGreater),
+    ("=", TkKind::MarkAssign),
+    (",", TkKind::MarkComma),
+    (":", TkKind::MarkColon),
+    (";", TkKind::MarkSemiColon),
+];
+
+/// `rest` の先頭にある記号と、そのバイト数。
+fn match_mark(rest: &str) -> Option<(TkKind<'static>, usize)> {
+    MARKS
+        .iter()
+        .find(|(mark, _)| rest.starts_with(mark))
+        .map(|(mark, kind)| (kind.clone(), mark.len()))
 }

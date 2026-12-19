@@ -208,6 +208,11 @@ fn to_diagnostic(err: &ResolveError, interner: &IdentInterner) -> Option<RawDiag
              as written here."
                 .to_string(),
         ),
+        E::StatementAfterSceneGoto { goto } => raw(
+            goto.clone(),
+            "A statement cannot follow `-->` in a scene; move it before `-->`.".to_string(),
+        ),
+
         E::GlobImportOfNonContainer { span } => raw(
             span.clone(),
             "Only a module or an enum can be glob-imported.".to_string(),

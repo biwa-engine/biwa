@@ -4,8 +4,8 @@ use biwac_ast::{PathSegmentResolution, VariantShape};
 use biwac_span::{DefIdKind, VarId};
 
 use biwac_hir::{
-    BinaryExpr, BlockExpr, Call, DecledVar, DefinedTy, Expr, ExprId, ExprVal, Ident, IfExpr,
-    Lambda, LambdaArg, Literal, MatchExpr, MatchExprArm, MemberAccess, Primary, Stmt,
+    BinaryExpr, BlockExpr, Call, CastExpr, DecledVar, DefinedTy, Expr, ExprId, ExprVal, Ident,
+    IfExpr, Lambda, LambdaArg, Literal, MatchExpr, MatchExprArm, MemberAccess, Primary, Stmt,
     StructLiteral, Ty, TyKind, UnaryExpr, VarIdKind, Variable, VariantCtor, VariantCtorFields,
 };
 
@@ -93,6 +93,14 @@ pub(crate) fn lower_expr(
                 op: b.op,
                 left,
                 right,
+            })
+        }
+        biwac_ast::Exprs::Cast(c) => {
+            let inner = Box::new(lower_expr(ctx, &c.expr, errors)?);
+            ExprVal::Cast(CastExpr {
+                expr: inner,
+                ty: ctx.lower_ty(&c.typ),
+                span: c.span.clone(),
             })
         }
     };

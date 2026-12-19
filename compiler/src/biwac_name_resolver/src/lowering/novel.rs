@@ -182,8 +182,11 @@ fn lower_novel_stmt(
         NovelStmt::Assign(assign_stmt) => {
             let dst = lower_primary(ctx, &assign_stmt.dst, errors)?;
             let src = lower_expr(ctx, &assign_stmt.src, errors)?;
+            let dst_id = ctx.alloc_expr_id();
             Some(Stmt::Assign(AssignStmt {
                 dst,
+                dst_id,
+                op: assign_stmt.op,
                 src,
                 span: assign_stmt.span.clone(),
             }))

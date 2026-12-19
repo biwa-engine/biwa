@@ -23,7 +23,8 @@
 
 use biwa_lsp_lexer::SyntaxKind;
 use biwac_ast::{
-    NovelBlockStmt, NovelContent, NovelEndSceneStmt, NovelFlush, NovelIfStmt, NovelStmt,
+    NovelBlockStmt, NovelContent, NovelEndSceneStmt, NovelFlush, NovelIfStmt, NovelSceneGotoStmt,
+    NovelStmt,
 };
 use biwac_base::{IdentInterner, ModId};
 
@@ -116,6 +117,9 @@ fn lower_novel_command_line(
         SyntaxKind::IfStmt => {
             lower_novel_if_stmt(mod_id, interner, &inner, errors).map(NovelStmt::If)
         }
+        SyntaxKind::NovelSceneGotoStmt => {
+            lower_novel_scene_goto_stmt(mod_id, interner, &inner, errors).map(NovelStmt::SceneGoto)
+        }
         SyntaxKind::NovelEndSceneStmt => {
             lower_novel_end_scene_stmt(mod_id, interner, &inner, errors)
                 .map(NovelStmt::NovelEndScene)
@@ -157,6 +161,20 @@ fn lower_novel_if_stmt(
         els: None,
         span,
     })
+}
+
+fn lower_novel_scene_goto_stmt(
+    mod_id: ModId,
+    interner: &mut IdentInterner,
+    node: &SyntaxNode,
+    errors: &mut Vec<LowerError>,
+) -> Option<NovelSceneGotoStmt> {
+    let span = node_span(mod_id, node);
+    let mut children = Children::of(node);
+    children.eat_token(SyntaxKind::SceneArrow);
+    let expr_node = children.next_node()?;
+    let expr = lower_expr(mod_id, interner, &expr_node, errors)?;
+    Some(NovelSceneGotoStmt { expr, span })
 }
 
 fn lower_novel_end_scene_stmt(

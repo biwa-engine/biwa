@@ -87,7 +87,7 @@ use biwac_hash::Hash64;
 
 use crate::Mir;
 
-pub const BIWAC_MIR_FORMAT_VERSION: u32 = 2;
+pub const BIWAC_MIR_FORMAT_VERSION: u32 = 3;
 
 pub const MIR_FILE_EXTENSION: &str = "biwamir";
 

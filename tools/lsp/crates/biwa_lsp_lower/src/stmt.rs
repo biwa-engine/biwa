@@ -2,7 +2,7 @@ use std::cell::OnceCell;
 
 use biwa_lsp_lexer::SyntaxKind;
 use biwac_ast::{
-    AssignStmt, BlockExpr, BlockStmt, ExprStmt, Exprs, MatchStmt, MatchStmtArm, Stmt, TypDecl,
+    AssignStmt, BinOperator, BlockExpr, BlockStmt, ExprStmt, Exprs, MatchStmt, MatchStmtArm, Stmt, TypDecl,
     VarDecl, WhileStmt,
 };
 use biwac_base::{IdentInterner, ModId};
@@ -210,11 +210,27 @@ pub(crate) fn lower_assign_stmt(
         ));
         return None;
     };
-    children.eat_token(SyntaxKind::Eq);
+    // `=` なら None、複合代入 (`+=` など) ならその演算子。
+    let op = match children.next_elem() {
+        Some(rowan::NodeOrToken::Token(t)) => match t.kind() {
+            SyntaxKind::PlusEq => Some(BinOperator::Add),
+            SyntaxKind::MinusEq => Some(BinOperator::Sub),
+            SyntaxKind::StarEq => Some(BinOperator::Mul),
+            SyntaxKind::SlashEq => Some(BinOperator::Div),
+            SyntaxKind::PercentEq => Some(BinOperator::Mod),
+            SyntaxKind::AmpEq => Some(BinOperator::BitAnd),
+            SyntaxKind::PipeEq => Some(BinOperator::BitOr),
+            SyntaxKind::CaretEq => Some(BinOperator::BitXor),
+            SyntaxKind::LtLtEq => Some(BinOperator::Shl),
+            SyntaxKind::GtGtEq => Some(BinOperator::Shr),
+            _ => None,
+        },
+        _ => None,
+    };
     let src_node = children.next_node()?;
     let src = lower_expr(mod_id, interner, &src_node, errors)?;
 
-    Some(AssignStmt { dst, src, span })
+    Some(AssignStmt { dst, op, src, span })
 }
 
 fn lower_while_stmt(

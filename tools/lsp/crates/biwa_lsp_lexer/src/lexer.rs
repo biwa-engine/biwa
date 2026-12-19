@@ -118,6 +118,8 @@ enum CodeToken {
     // multi-char punctuation (longer must come first)
     #[token("::")]
     ColonColon,
+    #[token("-->")]
+    SceneArrow,
     #[token("->")]
     Arrow,
     #[token("=>")]
@@ -134,6 +136,36 @@ enum CodeToken {
     AmpAmp,
     #[token("||")]
     PipePipe,
+    #[token("&")]
+    Amp,
+    #[token("|")]
+    Pipe,
+    #[token("^")]
+    Caret,
+    #[token("<<")]
+    LtLt,
+    #[token(">>")]
+    GtGt,
+    #[token("+=")]
+    PlusEq,
+    #[token("-=")]
+    MinusEq,
+    #[token("*=")]
+    StarEq,
+    #[token("/=")]
+    SlashEq,
+    #[token("%=")]
+    PercentEq,
+    #[token("&=")]
+    AmpEq,
+    #[token("|=")]
+    PipeEq,
+    #[token("^=")]
+    CaretEq,
+    #[token("<<=")]
+    LtLtEq,
+    #[token(">>=")]
+    GtGtEq,
     #[token("{{")]
     DoubleLBrace,
     #[token("}}")]
@@ -241,6 +273,7 @@ fn code_token_to_syntax_kind(t: &CodeToken) -> SyntaxKind {
         CodeToken::Ident => SyntaxKind::Ident,
         CodeToken::ColonColon => SyntaxKind::ColonColon,
         CodeToken::Arrow => SyntaxKind::Arrow,
+        CodeToken::SceneArrow => SyntaxKind::SceneArrow,
         CodeToken::FatArrow => SyntaxKind::FatArrow,
         CodeToken::EqEq => SyntaxKind::EqEq,
         CodeToken::BangEq => SyntaxKind::BangEq,
@@ -248,6 +281,21 @@ fn code_token_to_syntax_kind(t: &CodeToken) -> SyntaxKind {
         CodeToken::GtEq => SyntaxKind::GtEq,
         CodeToken::AmpAmp => SyntaxKind::AmpAmp,
         CodeToken::PipePipe => SyntaxKind::PipePipe,
+        CodeToken::Amp => SyntaxKind::Amp,
+        CodeToken::Pipe => SyntaxKind::Pipe,
+        CodeToken::Caret => SyntaxKind::Caret,
+        CodeToken::LtLt => SyntaxKind::LtLt,
+        CodeToken::GtGt => SyntaxKind::GtGt,
+        CodeToken::PlusEq => SyntaxKind::PlusEq,
+        CodeToken::MinusEq => SyntaxKind::MinusEq,
+        CodeToken::StarEq => SyntaxKind::StarEq,
+        CodeToken::SlashEq => SyntaxKind::SlashEq,
+        CodeToken::PercentEq => SyntaxKind::PercentEq,
+        CodeToken::AmpEq => SyntaxKind::AmpEq,
+        CodeToken::PipeEq => SyntaxKind::PipeEq,
+        CodeToken::CaretEq => SyntaxKind::CaretEq,
+        CodeToken::LtLtEq => SyntaxKind::LtLtEq,
+        CodeToken::GtGtEq => SyntaxKind::GtGtEq,
         CodeToken::DoubleLBrace => SyntaxKind::DoubleLBrace,
         CodeToken::DoubleRBrace => SyntaxKind::DoubleRBrace,
         CodeToken::Semi => SyntaxKind::Semi,

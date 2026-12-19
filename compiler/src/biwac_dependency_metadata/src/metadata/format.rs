@@ -18,7 +18,7 @@ use super::codec::{DiskDecode, DiskEncode, DiskVec, impl_u32_newtype_codec};
 use crate::error::DepMetadataError;
 
 pub const BIWAC_DEPENDENCY_METADATA_MAGIC: &[u8; 4] = b"bwmt";
-pub const BIWAC_DEPENDENCY_METADATA_FORMAT_VERSION: u32 = 17;
+pub const BIWAC_DEPENDENCY_METADATA_FORMAT_VERSION: u32 = 18;
 
 // --- インデックス / オフセット型 ---
 
@@ -284,6 +284,8 @@ pub enum DiskTyKind {
     /// `(パッケージ, シンボル)` の組を直接埋め込むと固定長 20B が崩れるため、
     /// 表を 1 段挟んでいる。同じ外部シンボルへの複数の参照が 1 エントリを共有できる利点もある。
     ExternalDefined = 8,
+    /// 符号なし整数 `Uint`。形式 18 で足した (それまで `Uint` は `Int` に落ちていた)。
+    Uint = 9,
 }
 
 impl TryFrom<u32> for DiskTyKind {
@@ -298,6 +300,7 @@ impl TryFrom<u32> for DiskTyKind {
             5 => Ok(Self::Gen),
             6 => Ok(Self::LocGen),
             7 => Ok(Self::Fn),
+            9 => Ok(Self::Uint),
             8 => Ok(Self::ExternalDefined),
             _ => Err(DepMetadataError::UnknownTyKind(v)),
         }

@@ -334,6 +334,7 @@ impl DepsRecorder {
                 self.depends_on_ty(&fty.rty);
             }
             TyKind::Int
+            | TyKind::Uint
             | TyKind::Float
             | TyKind::Bool
             | TyKind::Void

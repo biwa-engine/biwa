@@ -32,18 +32,32 @@ struct DefinedTyCtx {
 
 /// 演算子が受け付ける型か。受け付けなければその演算子の型エラー。
 ///
-/// - `+ - * / %`、単項 `-`: `Int` / `Float`
-/// - `< > <= >=`: `Int` / `Float`
-/// - `== !=`: `Int` / `Float` / `Bool`。関数型の値は比べられない
+/// - `+ - * /`: `Int` / `Uint` / `Float`
+/// - `%`: `Int` / `Uint` (`Float` の剰余は無い。wasm にも命令が無い)
+/// - 単項 `-`: `Int` / `Float` (Rust と同じく `Uint` には使えない)
+/// - `< > <= >=`: `Int` / `Uint` / `Float`
+/// - `== !=`: `Int` / `Uint` / `Float` / `Bool`。関数型の値は比べられない
 ///   (`docs/function-as-the-first-class-type.md` の決定事項)
+/// - `& | ^ << >>`: `Int` / `Uint` (シフトは左辺・右辺それぞれをこれで見る)
+/// - `! && ||`: `Bool`
+/// - `as` の変換元: `Int` / `Uint` / `Float`
 fn operator_accepts(op: OperatorKind, ty: Ty, expr: &Expr) -> TyResult<()> {
+    use BinOperator as B;
+    let is_int = matches!(ty.kind, TyKind::Int | TyKind::Uint);
+    let is_num = is_int || ty.kind == TyKind::Float;
     let accepted = match op {
-        OperatorKind::Binary(BinOperator::Eq | BinOperator::Ne) => {
-            matches!(ty.kind, TyKind::Int | TyKind::Float | TyKind::Bool)
+        OperatorKind::Binary(B::Eq | B::Ne) => is_num || ty.kind == TyKind::Bool,
+        OperatorKind::Binary(B::Add | B::Sub | B::Mul | B::Div) => is_num,
+        OperatorKind::Binary(B::Lt | B::Gt | B::Le | B::Ge) => is_num,
+        OperatorKind::Binary(B::Mod) => is_int,
+        OperatorKind::Binary(B::BitAnd | B::BitOr | B::BitXor | B::Shl | B::Shr) => is_int,
+        OperatorKind::Binary(B::And | B::Or) => ty.kind == TyKind::Bool,
+        OperatorKind::Binary(B::SceneChain) => {
+            unreachable!("compiler bug: `-->` must be rewritten to `scene_chain` by biwac_scene")
         }
-        OperatorKind::Binary(_) | OperatorKind::Unary(_) => {
-            matches!(ty.kind, TyKind::Int | TyKind::Float)
-        }
+        OperatorKind::Unary(UnOperator::Neg) => matches!(ty.kind, TyKind::Int | TyKind::Float),
+        OperatorKind::Unary(UnOperator::Not) => ty.kind == TyKind::Bool,
+        OperatorKind::CastFrom => is_num,
     };
     if accepted {
         return Ok(());
@@ -59,6 +73,16 @@ fn operator_accepts(op: OperatorKind, ty: Ty, expr: &Expr) -> TyResult<()> {
             op,
             expr: Box::new(expr.clone()),
         },
+        OperatorKind::CastFrom => {
+            let ExprVal::Cast(c) = &expr.expr else {
+                unreachable!("compiler bug: a cast check is not on a cast expression")
+            };
+            TyError::InvalidCast {
+                from: Box::new(ty),
+                to: Box::new(c.ty.clone()),
+                expr: Box::new((*c.expr).clone()),
+            }
+        }
     })
 }
 
@@ -165,6 +189,17 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                         ty: Box::new(ty),
                     })
                 } else {
+                    // 整数リテラルの型変数は `Int` / `Uint` にしか解けない。
+                    if self.int_vars.contains(&v) {
+                        match &tk {
+                            TyKind::Int | TyKind::Uint => {}
+                            // 型変数どうしなら、行き先も整数に限られる。
+                            TyKind::Infer(InferTy::Var(w)) => {
+                                self.int_vars.insert(*w);
+                            }
+                            _ => return Err(int_var_conflict(t1, t2)),
+                        }
+                    }
                     self.substitutions.insert(v, ty.clone());
 
                     Ok(tk)
@@ -422,6 +457,44 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
     /// 比較の時点では型変数で、後から関数型に決まった値の `==` がすり抜ける。
     ///
     /// NOTE: trait による演算子オーバーロードが可能になればこの検査は要らない
+    /// 最後まで決まらなかった整数リテラルの型を `Int` にする (Rust の `{integer}` の既定と同じ)。
+    ///
+    /// 制限の宿題や演算子の検査より前に呼ぶ。そこでは具体的な型が要る。
+    fn default_int_vars(&mut self) {
+        let mut vars: Vec<TyVar> = self.int_vars.iter().copied().collect();
+        // 決定的にするため番号順に見る。
+        vars.sort_by_key(|v| v.value());
+        for v in vars {
+            if let TyKind::Infer(InferTy::Var(w)) = self.apply(TyKind::Infer(InferTy::Var(v))) {
+                self.substitutions
+                    .insert(w, Ty::new(TyKind::Int, Span::dummy()));
+            }
+        }
+    }
+
+    /// 型変数が整数リテラルのもの (`Int` か `Uint` に決まる) なら、ここで `Int` に決める。
+    ///
+    /// メソッドの呼び出しのように、その場で型が決まっていないと先へ進めないところで使う。
+    pub(super) fn settle_int_var(&mut self, ty: Ty) -> Ty {
+        let ty = self.apply_ty(ty);
+        if let TyKind::Infer(InferTy::Var(v)) = ty.kind
+            && self.int_vars.contains(&v)
+        {
+            self.substitutions
+                .insert(v, Ty::new(TyKind::Int, Span::dummy()));
+            return Ty::new(TyKind::Int, ty.span);
+        }
+        ty
+    }
+
+    /// 複合代入の演算子の型エラーで下線を引くための式。右辺の式の番号を借りる。
+    fn assign_as_expr(&self, ass: &biwac_hir::AssignStmt) -> Expr {
+        Expr {
+            expr: ExprVal::Primary(ass.dst.clone()),
+            id: ass.src.id,
+        }
+    }
+
     fn check_operator_ty(&mut self, op: OperatorKind, ty: Ty, expr: &Expr) -> TyResult<()> {
         let ty = self.apply_ty(ty);
         if let TyKind::Infer(_) = ty.kind {
@@ -651,6 +724,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 genargs: fty.genargs,
             }),
             TyKind::Int
+            | TyKind::Uint
             | TyKind::Float
             | TyKind::Bool
             | TyKind::Void
@@ -1001,24 +1075,23 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
         let res = match &expr.expr {
             ExprVal::Primary(primary) => self.infer_primary_expr(Some(expr.id), primary),
             ExprVal::Unary(u) => {
-                match &u.op {
-                    // T: Int, Uint, Float のいずれかに対して適用可能で
-                    // T -> T である演算子
-                    UnOperator::Neg => {
-                        let ty = self.infer_expr(&u.right)?;
-                        self.check_operator_ty(OperatorKind::Unary(u.op), ty.clone(), expr)?;
-                        Ok(Ty::new(ty.kind, expr.span()))
-                    }
-                }
+                // `-`: `Int` / `Float`、`!`: `Bool`。どちらも T -> T。
+                let ty = self.infer_expr(&u.right)?;
+                self.check_operator_ty(OperatorKind::Unary(u.op), ty.clone(), expr)?;
+                Ok(Ty::new(ty.kind, expr.span()))
             }
             ExprVal::Binary(b) => match &b.op {
-                // T: Int, Uint, Float に対して適用可能で
                 // (T, T) -> T である演算子
                 BinOperator::Add
                 | BinOperator::Sub
                 | BinOperator::Mul
                 | BinOperator::Div
-                | BinOperator::Mod => {
+                | BinOperator::Mod
+                | BinOperator::BitAnd
+                | BinOperator::BitOr
+                | BinOperator::BitXor
+                | BinOperator::And
+                | BinOperator::Or => {
                     let left = self.infer_expr(&b.left)?;
                     let right = self.infer_expr(&b.right)?;
 
@@ -1030,23 +1103,22 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     )?;
                     Ok(Ty::new(tk, expr.span()))
                 }
-                // T: Int, Uint, Float に対して適用可能で
-                // (T, T) -> Bool である演算子
-                BinOperator::Gt | BinOperator::Lt | BinOperator::Ge | BinOperator::Le => {
+                // シフト。右辺は左辺と別の整数型でもよく、結果は左辺の型 (Rust と同じ)。
+                BinOperator::Shl | BinOperator::Shr => {
                     let left = self.infer_expr(&b.left)?;
                     let right = self.infer_expr(&b.right)?;
 
-                    let tk = self.unify(left.clone(), right.clone())?;
-                    self.check_operator_ty(
-                        OperatorKind::Binary(b.op),
-                        Ty::new(tk, left.span),
-                        expr,
-                    )?;
-                    Ok(Ty::new(TyKind::Bool, expr.span()))
+                    self.check_operator_ty(OperatorKind::Binary(b.op), left.clone(), expr)?;
+                    self.check_operator_ty(OperatorKind::Binary(b.op), right, expr)?;
+                    Ok(Ty::new(left.kind, expr.span()))
                 }
-                // T: Int, Uint, Float, Bool に対して適用可能で
                 // (T, T) -> Bool である演算子
-                BinOperator::Eq | BinOperator::Ne => {
+                BinOperator::Gt
+                | BinOperator::Lt
+                | BinOperator::Ge
+                | BinOperator::Le
+                | BinOperator::Eq
+                | BinOperator::Ne => {
                     let left = self.infer_expr(&b.left)?;
                     let right = self.infer_expr(&b.right)?;
 
@@ -1063,6 +1135,22 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     unreachable!("compiler bug: `-->` must be rewritten to `scene_chain` by biwac_scene")
                 }
             },
+            ExprVal::Cast(c) => {
+                // 変換先は数値の型に限る。変換元は型が決まってから見る (型変数なら後回し)。
+                if !matches!(c.ty.kind, TyKind::Int | TyKind::Uint | TyKind::Float) {
+                    let from = self.infer_expr(&c.expr)?;
+                    // 整数リテラルなら `_` ではなく `Int` と見せる。
+                    let from = self.settle_int_var(from);
+                    return Err(TyError::InvalidCast {
+                        from: Box::new(from),
+                        to: Box::new(c.ty.clone()),
+                        expr: c.expr.clone(),
+                    });
+                }
+                let from = self.infer_expr(&c.expr)?;
+                self.check_operator_ty(OperatorKind::CastFrom, from, expr)?;
+                Ok(Ty::new(c.ty.kind.clone(), expr.span()))
+            }
         };
 
         self.exprs.insert(expr.id, res.clone()?);
@@ -1554,7 +1642,8 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
     fn infer_primary_expr(&mut self, expr_id: Option<ExprId>, primary: &Primary) -> TyResult<Ty> {
         match primary {
             Primary::Literal(l) => match l {
-                Literal::Integer(_) => Ok(Ty::new(TyKind::Int, primary.span())),
+                // 整数リテラルの型は文脈で `Int` か `Uint` に決まる。決まらなければ `Int`。
+                Literal::Integer(_) => Ok(Ty::new(self.fresh_int(), primary.span())),
                 Literal::Float(_) => Ok(Ty::new(TyKind::Float, primary.span())),
                 // Literal::Float(_) => Ok(Ty::Float),
                 Literal::Bool(_) => Ok(Ty::new(TyKind::Bool, primary.span())),
@@ -1678,6 +1767,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
     ) -> Ty {
         match ty.kind {
             TyKind::Int
+            | TyKind::Uint
             | TyKind::Float
             | TyKind::Bool
             | TyKind::Infer(_)
@@ -1794,7 +1884,8 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
         // impl はジェネリック引数ごとに分かれうる (特殊化) ので、
         // 受け手の型のジェネリック引数が型変数のままだと引き分けられない。
         let left = self.infer_expr(&m.left)?;
-        let left = self.apply_ty(left);
+        // 受け手が整数リテラル (`1.foo()`) なら、メソッドを引くためにここで `Int` に決める。
+        let left = self.settle_int_var(left);
 
         // レシーバの struct に同じ名前の関数型のメンバがあれば、メソッドではなくその値の呼び出し。
         // 関数型のメンバの名前は関連アイテムと衝突しない (名前解決が検査する) ので、
@@ -2122,12 +2213,15 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
 
     fn infer_member_access(&mut self, left_ty: Ty, member_access: &MemberAccess) -> TyResult<Ty> {
         match left_ty.kind {
-            TyKind::Int | TyKind::Float | TyKind::Bool | TyKind::Fn(_) | TyKind::Void => {
-                Err(TyError::ExprNotHasMember {
-                    ty: Box::new(left_ty),
-                    access: Box::new(member_access.clone()),
-                })
-            }
+            TyKind::Int
+            | TyKind::Uint
+            | TyKind::Float
+            | TyKind::Bool
+            | TyKind::Fn(_)
+            | TyKind::Void => Err(TyError::ExprNotHasMember {
+                ty: Box::new(left_ty),
+                access: Box::new(member_access.clone()),
+            }),
             TyKind::Infer(_) => Err(TyError::InsufficientContext),
             TyKind::Defined(defined_ty) => {
                 match self.tctx.get_type_definition(&defined_ty.def_id).unwrap() {
@@ -2265,9 +2359,30 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     }
                     Primary::Variable(_) | Primary::MemberAccess(_) => {
                         let dst = self.infer_primary_expr(None, &ass.dst)?;
+                        // 左辺の型は MIR 構築が場所の型に使う。
+                        self.exprs.insert(ass.dst_id, dst.clone());
                         let src = self.infer_expr(&ass.src)?;
 
-                        self.unify(dst, src)?;
+                        match ass.op {
+                            None => {
+                                self.unify(dst, src)?;
+                            }
+                            // `x <<= n`: シフト量は別の整数型でもよい。
+                            Some(op @ (BinOperator::Shl | BinOperator::Shr)) => {
+                                let expr = self.assign_as_expr(ass);
+                                self.check_operator_ty(OperatorKind::Binary(op), dst, &expr)?;
+                                self.check_operator_ty(OperatorKind::Binary(op), src, &expr)?;
+                            }
+                            Some(op) => {
+                                let expr = self.assign_as_expr(ass);
+                                let tk = self.unify(dst.clone(), src)?;
+                                self.check_operator_ty(
+                                    OperatorKind::Binary(op),
+                                    Ty::new(tk, dst.span),
+                                    &expr,
+                                )?;
+                            }
+                        }
                     }
                     _ => {
                         return Err(TyError::InvalidAssignOperation {
@@ -2510,6 +2625,10 @@ impl<'a> TyCtx<'a> {
                 rty: Box::new(fctx.rty),
             });
         };
+
+        // 型が決まらなかった整数リテラルは `Int` にする。
+        // 制限の宿題と演算子の検査は具体的な型を要るので、その前に済ませる。
+        fctx.default_int_vars();
 
         // 積んでおいた制限の宿題を解く。
         //
@@ -2763,5 +2882,19 @@ fn bind_impl_genargs(
                     .all(|(p, a)| bind_impl_genargs(&p.kind, &a.kind, params, bound))
         }
         _ => pattern.is_duplicated_for_impl_genarg(actual),
+    }
+}
+
+/// 整数リテラルの型変数が整数でない型とぶつかったときの型エラー。
+///
+/// 型変数のままだと診断に `_` と出てしまうので、整数リテラルの側を `Int` として見せる。
+fn int_var_conflict(t1: Ty, t2: Ty) -> TyError {
+    let show = |t: Ty| match t.kind {
+        TyKind::Infer(_) => Ty::new(TyKind::Int, t.span),
+        _ => t,
+    };
+    TyError::TypeConfliced {
+        t1: Box::new(show(t1)),
+        t2: Box::new(show(t2)),
     }
 }

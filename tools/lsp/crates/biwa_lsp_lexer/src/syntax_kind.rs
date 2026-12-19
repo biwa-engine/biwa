@@ -69,6 +69,7 @@ pub enum SyntaxKind {
     Comma,        // ,
     Dot,          // .
     Arrow,        // ->
+    SceneArrow,   // -->  (scene の連結)
     FatArrow,     // =>
     Eq,           // =
     EqEq,         // ==
@@ -85,6 +86,21 @@ pub enum SyntaxKind {
     GtEq,         // >=
     AmpAmp,       // &&
     PipePipe,     // ||
+    Amp,          // &
+    Pipe,         // |
+    Caret,        // ^
+    LtLt,         // <<
+    GtGt,         // >>
+    PlusEq,       // +=
+    MinusEq,      // -=
+    StarEq,       // *=
+    SlashEq,      // /=
+    PercentEq,    // %=
+    AmpEq,        // &=
+    PipeEq,       // |=
+    CaretEq,      // ^=
+    LtLtEq,       // <<=
+    GtGtEq,       // >>=
     LParen,       // (
     RParen,       // )
     LBrace,       // {
@@ -138,6 +154,8 @@ pub enum SyntaxKind {
     NovelCharaLine,
     /// ノベルモードの `#endscene <expr>`。
     NovelEndSceneStmt,
+    /// ノベルモードの `#--> <expr>` (今の scene を終えて別の scene を始める)。
+    NovelSceneGotoStmt,
     FunctionArgDecl,
     MethodArgDecl,
     GenericsArgDecl,
@@ -167,6 +185,8 @@ pub enum SyntaxKind {
     PatternField,
     BinaryExpr,
     UnaryExpr,
+    /// 型変換 `<式> as <型>`。
+    CastExpr,
     PostfixExpr,
     CallArgList,
     PrimaryExpr,

@@ -218,6 +218,7 @@ impl Decoder<'_> {
         };
         let kind = match *kind {
             "int" => TyKind::Int,
+            "uint" => TyKind::Uint,
             "float" => TyKind::Float,
             "bool" => TyKind::Bool,
             "void" => TyKind::Void,
@@ -544,6 +545,11 @@ impl Decoder<'_> {
             }
             return Ok(Rvalue::Aggregate(kind, members));
         }
+        if head == "cast" {
+            let o = self.parse_operand(toks.get(1).copied().unwrap_or(""))?;
+            let ty = self.ty_ref(toks.get(2).copied().unwrap_or(""))?;
+            return Ok(Rvalue::Cast(o, ty));
+        }
         if head == "discr" {
             let place = self.parse_place(toks.get(1).copied().unwrap_or(""))?;
             return Ok(Rvalue::Discriminant(place));
@@ -705,6 +711,10 @@ impl Decoder<'_> {
             "int" => Const::Int(
                 rest.parse()
                     .map_err(|_| self.error(format!("`{rest}` is not an integer")))?,
+            ),
+            "uint" => Const::Uint(
+                rest.parse()
+                    .map_err(|_| self.error(format!("`{rest}` is not an unsigned integer")))?,
             ),
             "float" => Const::Float(
                 rest.parse()
@@ -958,6 +968,11 @@ fn bin_op(tok: &str) -> Option<BinOp> {
         "le" => BinOp::Le,
         "gt" => BinOp::Gt,
         "ge" => BinOp::Ge,
+        "and" => BinOp::BitAnd,
+        "or" => BinOp::BitOr,
+        "xor" => BinOp::BitXor,
+        "shl" => BinOp::Shl,
+        "shr" => BinOp::Shr,
         _ => return None,
     })
 }
@@ -965,6 +980,7 @@ fn bin_op(tok: &str) -> Option<BinOp> {
 fn un_op(tok: &str) -> Option<UnOp> {
     match tok {
         "neg" => Some(UnOp::Neg),
+        "not" => Some(UnOp::Not),
         _ => None,
     }
 }

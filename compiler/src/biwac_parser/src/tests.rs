@@ -758,48 +758,52 @@ import package::*;
     }
 }
 
-/// 同じ優先順位の二項演算子は左結合である (issue #33)。
+/// 二項演算子の優先順位と結合 (issue #33、Rust 準拠の優先順位)。
 ///
 /// 木を括弧の付いた文字列にして、どちらに結合したかを見る。
 mod binary_operator_associativity {
-    use biwac_ast::{BinOperator, Exprs, Globals, Literal, Primary};
+    use biwac_ast::{Exprs, Globals, Literal, Primary, Stmt, TypReprVal};
     use biwac_base::{IdentInterner, ModId, ModPath};
+
+    fn parse_module(src: &str) -> Result<biwac_ast::ModAst, String> {
+        let mod_id = ModId::new_in_self(0);
+        let mut interner = IdentInterner::new();
+        let tokens = biwac_lexer::lex(&mut interner, mod_id, src).unwrap();
+        crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner)
+            .try_parse()
+            .map_err(|e| format!("{e:?}"))
+    }
 
     /// `fn f() -> Int { <expr> }` を読み、末尾の式を括弧付きの文字列にする。
     fn parse_expr(expr: &str) -> String {
-        let src = format!("fn f() -> Int {{ {expr} }}");
-        let mod_id = ModId::new_in_self(0);
-        let mut interner = IdentInterner::new();
-        let tokens = biwac_lexer::lex(&mut interner, mod_id, &src).unwrap();
-        let module = crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner)
-            .try_parse()
-            .unwrap_or_else(|e| panic!("parse failed: {e:#?}"));
+        let module = parse_module(&format!("fn f() -> Int {{ {expr} }}"))
+            .unwrap_or_else(|e| panic!("parse failed: {e}"));
         let Some(Globals::FnDef(f)) = module.globals.into_iter().next() else {
             panic!("not a function");
         };
         render(f.expr.as_ref().expect("the function has a tail expression"))
     }
 
-    fn render(e: &Exprs) -> String {
+    /// 読めずにエラーになるなら、そのエラー (Debug 表示)。
+    fn parse_error(expr: &str) -> String {
+        parse_module(&format!("fn f() -> Int {{ {expr} }}")).expect_err("should not parse")
+    }
+
+    pub(super) fn render(e: &Exprs) -> String {
         match e {
-            Exprs::Binary(b) => {
-                let op = match b.op {
-                    BinOperator::Add => "+",
-                    BinOperator::Sub => "-",
-                    BinOperator::Mul => "*",
-                    BinOperator::Div => "/",
-                    BinOperator::Mod => "%",
-                    BinOperator::Gt => ">",
-                    BinOperator::Lt => "<",
-                    BinOperator::Ge => ">=",
-                    BinOperator::Le => "<=",
-                    BinOperator::Eq => "==",
-                    BinOperator::Ne => "!=",
-                    BinOperator::SceneChain => "-->",
+            Exprs::Binary(b) => format!("({} {} {})", render(&b.left), b.op, render(&b.right)),
+            Exprs::Unary(u) => format!("({}{})", u.op, render(&u.right)),
+            Exprs::Cast(c) => {
+                let typ = match &c.typ.val {
+                    TypReprVal::Primitive(p) => format!("{p:?}"),
+                    other => format!("{other:?}"),
                 };
-                format!("({} {op} {})", render(&b.left), render(&b.right))
+                format!("({} as {typ})", render(&c.expr))
             }
             Exprs::Primary(Primary::Literal(Literal::Integer(i))) => i.val.to_string(),
+            Exprs::Primary(Primary::Literal(Literal::Bool(b))) => {
+                if b.val { "T" } else { "F" }.to_string()
+            }
             other => panic!("unexpected expression: {other:#?}"),
         }
     }
@@ -819,14 +823,10 @@ mod binary_operator_associativity {
     }
 
     #[test]
-    fn equality_operators_associate_to_the_left() {
-        assert_eq!("((1 == 2) != 3)", parse_expr("1 == 2 != 3"));
-    }
-
-    #[test]
     fn scene_chain_associates_to_the_left_with_the_lowest_precedence() {
         assert_eq!("((1 --> 2) --> 3)", parse_expr("1 --> 2 --> 3"));
         assert_eq!("((1 == 2) --> (3 - 4))", parse_expr("1 == 2 --> 3 - 4"));
+        assert_eq!("((T || F) --> 1)", parse_expr("TRUE || FALSE --> 1"));
         // `-->` は空白を挟まなくても 1 つの記号である。
         assert_eq!("(1 --> 2)", parse_expr("1-->2"));
     }
@@ -838,12 +838,85 @@ mod binary_operator_associativity {
             parse_expr("10 - 2 * 3 + 8 / 4")
         );
         assert_eq!("((1 + 2) < (3 - 1))", parse_expr("1 + 2 < 3 - 1"));
-        assert_eq!("((1 < 2) == (3 > 4))", parse_expr("1 < 2 == 3 > 4"));
+    }
+
+    #[test]
+    fn logical_operators_follow_rust() {
+        // `&&` は `||` より強い。どちらも左結合。
+        assert_eq!("(T || (F && T))", parse_expr("TRUE || FALSE && TRUE"));
+        assert_eq!("((T && F) || T)", parse_expr("TRUE && FALSE || TRUE"));
+        assert_eq!("((T && F) && T)", parse_expr("TRUE && FALSE && TRUE"));
+        assert_eq!("((T || F) || T)", parse_expr("TRUE || FALSE || TRUE"));
+        // 比較は `&&` より強い。
+        assert_eq!("((1 < 2) && (3 == 4))", parse_expr("1 < 2 && 3 == 4"));
+        // `!` は前置で最も強い。
+        assert_eq!("((!T) && (!(!F)))", parse_expr("!TRUE && !!FALSE"));
+    }
+
+    #[test]
+    fn bitwise_operators_follow_rust() {
+        // `|` < `^` < `&` < シフト < 加減 の順に強くなる。
+        assert_eq!("(1 | (2 ^ (3 & 4)))", parse_expr("1 | 2 ^ 3 & 4"));
+        assert_eq!("(((1 & 2) ^ 3) | 4)", parse_expr("1 & 2 ^ 3 | 4"));
+        assert_eq!("((1 << (2 + 3)) & 4)", parse_expr("1 << 2 + 3 & 4"));
+        assert_eq!("((1 >> 2) >> 3)", parse_expr("1 >> 2 >> 3"));
+        // ビット演算は比較より強い (C と違う)。
+        assert_eq!("((1 & 2) == 0)", parse_expr("1 & 2 == 0"));
+    }
+
+    #[test]
+    fn cast_binds_tighter_than_binary_and_looser_than_unary() {
+        assert_eq!("(1 + (2 as Float))", parse_expr("1 + 2 as Float"));
+        assert_eq!("((1 as Uint) * 2)", parse_expr("1 as Uint * 2"));
+        assert_eq!("((-1) as Uint)", parse_expr("-1 as Uint"));
+        assert_eq!("((1 as Int) as Float)", parse_expr("1 as Int as Float"));
+        // 型引数が `[]` なので、`as Int < x` の `<` が型引数の開きと紛れない。
+        assert_eq!("((1 as Int) < 2)", parse_expr("1 as Int < 2"));
+    }
+
+    #[test]
+    fn comparisons_cannot_be_chained() {
+        for src in [
+            "1 == 2 == 3",
+            "1 == 2 != 3",
+            "1 < 2 < 3",
+            "1 < 2 == 3 > 4",
+            "1 <= 2 >= 3",
+        ] {
+            let e = parse_error(src);
+            assert!(e.contains("ChainedComparison"), "{src}: {e}");
+        }
+        // 括弧で区切れば書ける。
+        assert_eq!("((1 == 2) == T)", parse_expr("(1 == 2) == TRUE"));
+        assert_eq!("((1 < 2) && (2 < 3))", parse_expr("1 < 2 && 2 < 3"));
     }
 
     #[test]
     fn parentheses_still_group_to_the_right() {
         assert_eq!("(10 - (3 - 2))", parse_expr("10 - (3 - 2)"));
+    }
+
+    #[test]
+    fn compound_assignments_are_statements() {
+        let module = parse_module(
+            "fn f() { x += 1; x -= 1; x *= 2; x /= 2; x %= 3; x &= 1; x |= 2; x ^= 3; x <<= 1; x >>= 1; x = 0; a.b += 1; }",
+        )
+        .unwrap();
+        let Some(Globals::FnDef(f)) = module.globals.into_iter().next() else {
+            panic!("not a function");
+        };
+        let ops: Vec<String> = f
+            .stmts
+            .iter()
+            .map(|s| match s {
+                Stmt::Assign(a) => a.op.map(|o| o.to_string()).unwrap_or("=".into()),
+                other => panic!("not an assignment: {other:#?}"),
+            })
+            .collect();
+        assert_eq!(
+            ops,
+            ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "=", "+"]
+        );
     }
 }
 

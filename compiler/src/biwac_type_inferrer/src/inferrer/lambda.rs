@@ -242,6 +242,7 @@ fn walk_expr(expr: &Expr, f: &mut impl FnMut(ExprId, &Lambda)) {
             walk_expr(&b.left, f);
             walk_expr(&b.right, f);
         }
+        ExprVal::Cast(c) => walk_expr(&c.expr, f),
     }
 }
 

@@ -570,6 +570,20 @@ fn parse_scene_def(p: &mut Parser) {
     p.expect(SyntaxKind::KwScene);
     p.skip_trivia();
     p.expect(SyntaxKind::Ident);
+    // `scene a = b --> c;` (連結で定義した scene)。右辺は scene のパスを `-->` でつないだものだけ。
+    if p.at(SyntaxKind::Eq) {
+        p.skip_trivia();
+        p.bump(); // =
+        parse_identifier_path(p);
+        while p.at(SyntaxKind::SceneArrow) {
+            p.skip_trivia();
+            p.bump(); // -->
+            parse_identifier_path(p);
+        }
+        p.expect(SyntaxKind::Semi);
+        p.finish_node();
+        return;
+    }
     parse_function_arg_decl(p);
     parse_optional_return_type(p);
     // novel mode: {{ ... }}
@@ -685,6 +699,7 @@ fn parse_novel_command_line(p: &mut Parser) {
         SyntaxKind::KwIf => parse_novel_if_stmt(p),
         SyntaxKind::KwLet => parse_novel_let_stmt(p),
         SyntaxKind::KwEndScene => parse_novel_end_scene_stmt(p),
+        SyntaxKind::SceneArrow => parse_novel_scene_goto_stmt(p),
         _ => parse_novel_expr_or_assign_stmt(p),
     }
     p.finish_node();
@@ -731,6 +746,15 @@ fn parse_novel_let_stmt(p: &mut Parser) {
     p.finish_node();
 }
 
+/// ノベル `#--> <expr>` (`#--> s2 --> s3` も書ける)。
+fn parse_novel_scene_goto_stmt(p: &mut Parser) {
+    p.start_node(SyntaxKind::NovelSceneGotoStmt);
+    p.skip_trivia();
+    p.expect(SyntaxKind::SceneArrow);
+    parse_expression(p);
+    p.finish_node();
+}
+
 /// ノベル `#endscene <expr>`。
 fn parse_novel_end_scene_stmt(p: &mut Parser) {
     p.start_node(SyntaxKind::NovelEndSceneStmt);
@@ -746,11 +770,11 @@ fn parse_novel_expr_or_assign_stmt(p: &mut Parser) {
     let checkpoint = p.builder.checkpoint();
     parse_expression(p);
     p.skip_trivia();
-    if p.current_non_trivia() == SyntaxKind::Eq {
+    if is_assign_op(p.current_non_trivia()) {
         p.builder
             .start_node_at(checkpoint, SyntaxKind::AssignStmt.into());
         p.skip_trivia();
-        p.bump(); // =
+        p.bump(); // = / op=
         parse_expression(p);
         p.finish_node();
     } else {
@@ -1166,19 +1190,37 @@ fn parse_for_stmt(p: &mut Parser) {
     p.finish_node();
 }
 
+/// 代入の記号 (`=` と複合代入 `+=` など)。
+pub(crate) fn is_assign_op(k: SyntaxKind) -> bool {
+    matches!(
+        k,
+        SyntaxKind::Eq
+            | SyntaxKind::PlusEq
+            | SyntaxKind::MinusEq
+            | SyntaxKind::StarEq
+            | SyntaxKind::SlashEq
+            | SyntaxKind::PercentEq
+            | SyntaxKind::AmpEq
+            | SyntaxKind::PipeEq
+            | SyntaxKind::CaretEq
+            | SyntaxKind::LtLtEq
+            | SyntaxKind::GtGtEq
+    )
+}
+
 fn parse_expr_or_assign_stmt(p: &mut Parser) {
-    // 式をパースした後、`=` が来たら代入文、`;` が来たら式文、
+    // 式をパースした後、`=` (か複合代入) が来たら代入文、`;` が来たら式文、
     // どちらでもなければ block expression として扱う
     let checkpoint = p.builder.checkpoint();
     parse_expression(p);
 
     p.skip_trivia();
     match p.current_non_trivia() {
-        SyntaxKind::Eq => {
+        k if is_assign_op(k) => {
             p.builder
                 .start_node_at(checkpoint, SyntaxKind::AssignStmt.into());
             p.skip_trivia();
-            p.bump(); // =
+            p.bump(); // = / op=
             parse_expression(p);
             p.expect(SyntaxKind::Semi);
             p.finish_node();
@@ -1205,7 +1247,7 @@ pub(crate) fn parse_expression(p: &mut Parser) {
     } else if p.current_non_trivia() == SyntaxKind::KwMatch {
         parse_match_expr(p);
     } else {
-        parse_logical_or(p);
+        parse_scene_chain(p);
     }
 }
 
@@ -1274,20 +1316,69 @@ macro_rules! parse_binary {
     };
 }
 
+// 優先順位は biwac (`biwac_parser/src/symbols/expressions/binary.rs`) と同じく Rust に合わせる
+// (`docs/operators.md`)。弱いものから順に並ぶ。
+parse_binary!(parse_scene_chain, parse_logical_or, SceneArrow);
 parse_binary!(parse_logical_or, parse_logical_and, PipePipe);
-parse_binary!(parse_logical_and, parse_relational, AmpAmp);
-parse_binary!(
-    parse_relational,
-    parse_additive,
-    Lt,
-    Gt,
-    LtEq,
-    GtEq,
-    EqEq,
-    BangEq
-);
+parse_binary!(parse_logical_and, parse_comparison, AmpAmp);
+parse_binary!(parse_bit_or, parse_bit_xor, Pipe);
+parse_binary!(parse_bit_xor, parse_bit_and, Caret);
+parse_binary!(parse_bit_and, parse_shift, Amp);
+parse_binary!(parse_shift, parse_additive, LtLt, GtGt);
 parse_binary!(parse_additive, parse_multiplicative, Plus, Minus);
-parse_binary!(parse_multiplicative, parse_unary, Star, Slash, Percent);
+parse_binary!(parse_multiplicative, parse_cast, Star, Slash, Percent);
+
+fn is_comparison(k: SyntaxKind) -> bool {
+    matches!(
+        k,
+        SyntaxKind::Lt
+            | SyntaxKind::Gt
+            | SyntaxKind::LtEq
+            | SyntaxKind::GtEq
+            | SyntaxKind::EqEq
+            | SyntaxKind::BangEq
+    )
+}
+
+/// 比較 (`== != < > <= >=`) は 1 つの段で、連鎖できない (`a < b < c` はエラー)。
+/// エラーにしたうえで、続きも同じ段として読んで木は作り続ける (エラー耐性)。
+fn parse_comparison(p: &mut Parser) {
+    let checkpoint = p.builder.checkpoint();
+    parse_bit_or(p);
+    p.skip_trivia();
+    let mut chained = false;
+    while is_comparison(p.current_non_trivia()) {
+        if chained {
+            p.push_error(
+                "comparison operators cannot be chained; split it with `&&` (`a < b && b < c`) or add parentheses",
+            );
+        }
+        p.builder
+            .start_node_at(checkpoint, SyntaxKind::BinaryExpr.into());
+        p.skip_trivia();
+        p.bump();
+        parse_bit_or(p);
+        p.finish_node();
+        p.skip_trivia();
+        chained = true;
+    }
+}
+
+/// `<式> as <型>`。左結合で、単項演算子より弱い (`-x as Uint` は `(-x) as Uint`)。
+fn parse_cast(p: &mut Parser) {
+    let checkpoint = p.builder.checkpoint();
+    parse_unary(p);
+    p.skip_trivia();
+    while p.current_non_trivia() == SyntaxKind::KwAs {
+        p.builder
+            .start_node_at(checkpoint, SyntaxKind::CastExpr.into());
+        p.skip_trivia();
+        p.bump(); // as
+        parse_type_repr(p);
+        p.finish_node();
+        p.skip_trivia();
+    }
+}
 
 fn parse_unary(p: &mut Parser) {
     p.skip_trivia();
@@ -1296,7 +1387,7 @@ fn parse_unary(p: &mut Parser) {
             p.start_node(SyntaxKind::UnaryExpr);
             p.skip_trivia();
             p.bump();
-            parse_postfix(p);
+            parse_unary(p);
             p.finish_node();
         }
         _ => parse_postfix(p),
@@ -1546,6 +1637,11 @@ impl Point {
         no_errors("fn f() -> Int { 1 + 2 * 3 }");
         no_errors("fn f() -> Bool { TRUE && FALSE || TRUE }");
         no_errors("fn f(x: Int) -> Int { -x }");
+        no_errors("fn f(x: Int) -> Bool { !(x < 1) && !!TRUE || x & 1 == 0 }");
+        no_errors("fn f(x: Uint) -> Int { (x << 2 | x >> 1 ^ 3) as Int }");
+        no_errors("fn f() { run(a --> b --> c); }");
+        no_errors("scene story = a --> b::c --> d;");
+        no_errors("fn f() { x += 1; x <<= 2; x >>= 1; x |= 4; x ^= 1; x &= 3; x %= 2; }");
     }
 
     #[test]

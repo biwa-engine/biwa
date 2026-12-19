@@ -172,6 +172,8 @@ pub enum Exprs {
     Primary(Primary),
     Unary(UnaryExpr),
     Binary(BinaryExpr),
+    /// 型変換 `<式> as <型>`。
+    Cast(CastExpr),
 }
 
 impl Exprs {
@@ -180,8 +182,21 @@ impl Exprs {
             Self::Primary(p) => p.span(),
             Self::Unary(u) => u.span.clone(),
             Self::Binary(b) => b.span(),
+            Self::Cast(c) => c.span.clone(),
         }
     }
+}
+
+/// 型変換 `<式> as <型>`。
+///
+/// いま書けるのは数値の型 (`Int` / `Uint` / `Float`) どうしの変換だけで、
+/// それ以外の組は型推論が弾く。構文としては変換先に型全般を読む
+/// (将来、トレイトを実装した値として扱う注釈などにも使うため)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CastExpr {
+    pub expr: Box<Exprs>,
+    pub typ: crate::TypRepr,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,10 +212,48 @@ pub enum BinOperator {
     Le,  // <=
     Eq,  // ==
     Ne,  // !=
+    /// `a && b`。短絡評価する (`a` が偽なら `b` を評価しない)。
+    And, // &&
+    /// `a || b`。短絡評価する (`a` が真なら `b` を評価しない)。
+    Or, // ||
+    BitAnd, // &
+    BitOr, // |
+    BitXor, // ^
+    /// 左シフト。右辺は左辺と別の整数型でもよく、結果は左辺の型になる。
+    Shl, // <<
+    /// 右シフト。`Int` は算術シフト、`Uint` は論理シフト。
+    Shr, // >>
     /// `a --> b`: scene の連結 (`Scene[S]` を 2 つ取って `Scene[S]` を返す)。
     /// 名前解決の後に `biwac_scene` が lang item `scene_chain` の呼び出しに置き換えるので、
     /// 型推論より後の段には現れない。
     SceneChain, // -->
+}
+
+impl BinOperator {
+    /// 比較演算子 (`== != < > <= >=`) か。比較は連鎖できない (`a < b < c` はエラー)。
+    pub fn is_comparison(&self) -> bool {
+        matches!(
+            self,
+            Self::Eq | Self::Ne | Self::Lt | Self::Gt | Self::Le | Self::Ge
+        )
+    }
+
+    /// 複合代入 (`op=`) にできる演算子か。
+    pub fn is_compound_assignable(&self) -> bool {
+        matches!(
+            self,
+            Self::Add
+                | Self::Sub
+                | Self::Mul
+                | Self::Div
+                | Self::Mod
+                | Self::BitAnd
+                | Self::BitOr
+                | Self::BitXor
+                | Self::Shl
+                | Self::Shr
+        )
+    }
 }
 
 impl std::fmt::Display for BinOperator {
@@ -217,6 +270,13 @@ impl std::fmt::Display for BinOperator {
             Self::Le => "<=",
             Self::Eq => "==",
             Self::Ne => "!=",
+            Self::And => "&&",
+            Self::Or => "||",
+            Self::BitAnd => "&",
+            Self::BitOr => "|",
+            Self::BitXor => "^",
+            Self::Shl => "<<",
+            Self::Shr => ">>",
             Self::SceneChain => "-->",
         };
         f.write_str(s)
@@ -239,13 +299,15 @@ impl BinaryExpr {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnOperator {
     Neg, // -
-         // Not, // !
+    /// 論理否定。`Bool` だけに使える (整数のビット反転には使わない)。
+    Not, // !
 }
 
 impl std::fmt::Display for UnOperator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Neg => f.write_str("-"),
+            Self::Not => f.write_str("!"),
         }
     }
 }

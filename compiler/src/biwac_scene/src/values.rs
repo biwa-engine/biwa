@@ -208,10 +208,10 @@ struct LangFns {
 fn rewrite_body(body: &mut FnBody, scenes: &HashMap<ValDefId, SceneVersion>, fns: &LangFns) {
     let mut max = 0usize;
     for stmt in &body.stmts {
-        visit_stmt(stmt, &mut |e| max = max.max(e.id.value()));
+        visit_stmt(stmt, &mut |id| max = max.max(id.value()));
     }
     if let Some(expr) = &body.expr {
-        visit_expr(expr, &mut |e| max = max.max(e.id.value()));
+        visit_expr(expr, &mut |id| max = max.max(id.value()));
     }
     let mut cx = Cx { next: max + 1, scenes, fns };
     for stmt in &mut body.stmts {
@@ -316,6 +316,7 @@ impl Cx<'_> {
                 self.expr(&mut b.left);
                 self.expr(&mut b.right);
             }
+            ExprVal::Cast(c) => self.expr(&mut c.expr),
         }
 
         // `a --> b` → `scene_chain(a, b)`
@@ -436,7 +437,7 @@ fn placeholder(span: &Span) -> Literal {
 
 // ---- 読むだけの走査 (最大の式の id を求める) ----
 
-fn visit_stmt(stmt: &Stmt, f: &mut impl FnMut(&Expr)) {
+fn visit_stmt(stmt: &Stmt, f: &mut impl FnMut(ExprId)) {
     match stmt {
         Stmt::Block(b) => b.stmts.iter().for_each(|s| visit_stmt(s, f)),
         Stmt::Expr(e) => visit_expr(&e.expr, f),
@@ -460,6 +461,8 @@ fn visit_stmt(stmt: &Stmt, f: &mut impl FnMut(&Expr)) {
         }
         Stmt::VarDecl(v) => visit_expr(&v.init, f),
         Stmt::Assign(a) => {
+            // 左辺は式ではないが、型を記録するための番号を持っている。
+            f(a.dst_id);
             visit_primary(&a.dst, f);
             visit_expr(&a.src, f);
         }
@@ -467,13 +470,13 @@ fn visit_stmt(stmt: &Stmt, f: &mut impl FnMut(&Expr)) {
     }
 }
 
-fn visit_block_expr(b: &BlockExpr, f: &mut impl FnMut(&Expr)) {
+fn visit_block_expr(b: &BlockExpr, f: &mut impl FnMut(ExprId)) {
     b.stmts.iter().for_each(|s| visit_stmt(s, f));
     visit_expr(&b.expr, f);
 }
 
-fn visit_expr(expr: &Expr, f: &mut impl FnMut(&Expr)) {
-    f(expr);
+fn visit_expr(expr: &Expr, f: &mut impl FnMut(ExprId)) {
+    f(expr.id);
     match &expr.expr {
         ExprVal::Primary(p) => visit_primary(p, f),
         ExprVal::Unary(u) => visit_expr(&u.right, f),
@@ -481,10 +484,11 @@ fn visit_expr(expr: &Expr, f: &mut impl FnMut(&Expr)) {
             visit_expr(&b.left, f);
             visit_expr(&b.right, f);
         }
+        ExprVal::Cast(c) => visit_expr(&c.expr, f),
     }
 }
 
-fn visit_primary(primary: &Primary, f: &mut impl FnMut(&Expr)) {
+fn visit_primary(primary: &Primary, f: &mut impl FnMut(ExprId)) {
     match primary {
         Primary::Call(c) => {
             visit_expr(&c.callee, f);

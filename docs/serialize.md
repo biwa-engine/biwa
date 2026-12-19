@@ -20,7 +20,8 @@ enum Route { Common, Akane(Int), Biwa { affection: Int } }
 - すべてのフィールド (バリアントのペイロードも) が `Serialize` / `Deserialize` を満たさなければならない。満たさなければ、
   生成した impl の位置 (モジュールの末尾) で型エラーになる。
 - ジェネリックな型は、型引数に制限を付けた impl になる (`impl[T: Serialize] Foo[T]: Serialize`)。
-- std が実装している型: `Int` (`Uint` も。trait の impl では同じ型)・`Float`・`Bool`・`String`・`Vec[T]`・`Map[K, V]`・`Option[T]`・`Result[V, E]`。
+- std が実装している型: `Int`・`Uint`・`Float`・`Bool`・`String`・`Vec[T]`・`Map[K, V]`・`Option[T]`・`Result[V, E]`。
+  `Uint` は `Int` と同じ形 (tag 1、i32 のビット列) で書く。`Uint` が `Int` の別名だった頃に書いたデータもそのまま読める。
 - **直列化できないもの:** 関数・ホストの id (`UiId` など)・`Game[S]`・std の出力の値 (`CanvasObject` など)。std がこれらに `Serialize` を実装しないことで弾く。
 - `std::serialize::to_bytes(value)` で `Serialized` を作り、`from_bytes(data)` で `Result[T, DeserializeError]` に戻す。
 
@@ -46,7 +47,7 @@ enum Route { Common, Akane(Int), Biwa { affection: Int } }
 
 ```
 値   := tag:u8 中身
-Int (1)     := i32 (リトルエンディアン)
+Int (1)     := i32 (リトルエンディアン)。`Uint` もこれで書く (ビット列はそのまま)
 Float (3)   := f32 のビット列 (10 進にしないので往復で値がずれない)
 Bool (4)    := u8
 String (5)  := 長さ:i32 UTF-8

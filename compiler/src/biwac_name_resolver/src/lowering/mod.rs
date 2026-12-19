@@ -227,7 +227,7 @@ pub(crate) fn ty_kind_from_typ_repr(typ: &TypRepr, self_typ: Option<&TyKind>) ->
     match &typ.val {
         TypReprVal::Primitive(p) => match p {
             PrimTyp::Int => TyKind::Int,
-            PrimTyp::Uint => TyKind::Int, // TODO: proper Uint type
+            PrimTyp::Uint => TyKind::Uint,
             PrimTyp::Float => TyKind::Float,
             PrimTyp::Bool => TyKind::Bool,
         },

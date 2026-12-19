@@ -1,8 +1,8 @@
 use biwa_lsp_lexer::SyntaxKind;
 use biwac_ast::{
-    BinOperator, BinaryExpr, BoolLiteral, CallExpr, Exprs, FloatLiteral, FnLiteral, FnLiteralArg,
-    IntegerLiteral, Literal, MatchExpr, MatchExprArm, MemberAccess, Primary, StringLiteral,
-    StructLiteral, UnOperator, UnaryExpr, Variable,
+    BinOperator, BinaryExpr, BoolLiteral, CallExpr, CastExpr, Exprs, FloatLiteral, FnLiteral,
+    FnLiteralArg, IntegerLiteral, Literal, MatchExpr, MatchExprArm, MemberAccess, Primary,
+    StringLiteral, StructLiteral, UnOperator, UnaryExpr, Variable,
 };
 use biwac_base::{IdentInterner, ModId};
 use biwac_span::Span;
@@ -278,12 +278,10 @@ fn lower_unary_expr(
 
     let op = match op_tok.kind() {
         SyntaxKind::Minus => UnOperator::Neg,
-        SyntaxKind::Plus | SyntaxKind::Bang => {
+        SyntaxKind::Bang => UnOperator::Not,
+        SyntaxKind::Plus => {
             errors.push(LowerError::new(
-                format!(
-                    "unary `{}` has no representation in the compiler AST yet (only unary `-` exists)",
-                    op_tok.text()
-                ),
+                "unary `+` does not exist (only unary `-` and `!`)",
                 token_span(mod_id, &op_tok),
             ));
             return None;
@@ -335,16 +333,14 @@ fn lower_binary_expr(
         SyntaxKind::GtEq => BinOperator::Ge,
         SyntaxKind::EqEq => BinOperator::Eq,
         SyntaxKind::BangEq => BinOperator::Ne,
-        SyntaxKind::AmpAmp | SyntaxKind::PipePipe => {
-            errors.push(LowerError::new(
-                format!(
-                    "logical `{}` has no representation in the compiler AST yet",
-                    op_tok.text()
-                ),
-                token_span(mod_id, &op_tok),
-            ));
-            return None;
-        }
+        SyntaxKind::SceneArrow => BinOperator::SceneChain,
+        SyntaxKind::AmpAmp => BinOperator::And,
+        SyntaxKind::PipePipe => BinOperator::Or,
+        SyntaxKind::Amp => BinOperator::BitAnd,
+        SyntaxKind::Pipe => BinOperator::BitOr,
+        SyntaxKind::Caret => BinOperator::BitXor,
+        SyntaxKind::LtLt => BinOperator::Shl,
+        SyntaxKind::GtGt => BinOperator::Shr,
         _ => {
             errors.push(LowerError::new("unexpected binary operator", span));
             return None;
@@ -355,6 +351,27 @@ fn lower_binary_expr(
         op,
         left: Box::new(left),
         right: Box::new(right),
+    }))
+}
+
+/// `CastExpr` ノード (`<式> as <型>`)。
+fn lower_cast_expr(
+    mod_id: ModId,
+    interner: &mut IdentInterner,
+    node: &SyntaxNode,
+    errors: &mut Vec<LowerError>,
+) -> Option<Exprs> {
+    let span = node_span(mod_id, node);
+    let mut children = Children::of(node);
+    let expr_node = children.next_node()?;
+    let expr = lower_expr(mod_id, interner, &expr_node, errors)?;
+    children.eat_token(SyntaxKind::KwAs);
+    let typ_node = children.next_node()?;
+    let typ = crate::path_ty::lower_type_repr(mod_id, interner, &typ_node, errors)?;
+    Some(Exprs::Cast(CastExpr {
+        expr: Box::new(expr),
+        typ,
+        span,
     }))
 }
 
@@ -547,6 +564,7 @@ pub(crate) fn lower_expr(
     match node.kind() {
         SyntaxKind::BinaryExpr => lower_binary_expr(mod_id, interner, node, errors),
         SyntaxKind::UnaryExpr => lower_unary_expr(mod_id, interner, node, errors),
+        SyntaxKind::CastExpr => lower_cast_expr(mod_id, interner, node, errors),
         SyntaxKind::PostfixExpr => lower_postfix_expr(mod_id, interner, node, errors),
         SyntaxKind::IfExpr => lower_if_expr(mod_id, interner, node, errors)
             .map(|e| Exprs::Primary(Primary::IfExpr(e))),

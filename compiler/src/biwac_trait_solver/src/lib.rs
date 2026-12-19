@@ -108,6 +108,7 @@ pub fn solve_method<E: TraitEnv + ?Sized>(
     let ty_def_id = match receiver_ty {
         TyKind::Defined(defined_ty) => defined_ty.def_id,
         TyKind::Int => TyDefId::INT_TY_DEF_ID,
+        TyKind::Uint => TyDefId::UINT_TY_DEF_ID,
         TyKind::Float => TyDefId::FLOAT_TY_DEF_ID,
         TyKind::Bool => TyDefId::BOOL_TY_DEF_ID,
         TyKind::Void => TyDefId::VOID_TY_DEF_ID,

@@ -326,7 +326,6 @@ AliasOther::new("a", "b", BiwaCharacterProps {}, img, img)
 
 ### 式の書き方の制限 (音の std を書いていて気付いたもの)
 
-- 単項の `!` は無い。`if x { } else { .. }` と書く。
 - `if` は文の末尾 (ブロックの値) には書けるが、関数の引数の位置には書けない。小さな関数に分ける
   (`fn flag(b: Bool) -> Uint { if b { 1 } else { 0 } }`)。
 - `return` は無い。
@@ -336,7 +335,8 @@ AliasOther::new("a", "b", BiwaCharacterProps {}, img, img)
   (`transition.as_fval_with(fn(v) { v.as_db() }, ..)` は `_` に `as_db` が無いと言われる)。
   `fn(v: Volume) { v.as_db() }` のように注釈を書く。
 - 文として書いた (値を使わない) `match` の腕を `{ 文; }` にすると、続きによっては構文エラーになる。値を返す小さな関数に分ける。
-- `&&` も無い。`package::panic::abort()` は型を注釈しないと型が決まらない (`let _never: Uint = package::panic::abort();`)。
+- `package::panic::abort()` は型を注釈しないと型が決まらない (`let _never: Uint = package::panic::abort();`)。
+- (`!` と `&&` は書けるようになった。演算子は `docs/operators.md`)
 
 ### `if` / `while` の条件式に構造体リテラルは置けない
 

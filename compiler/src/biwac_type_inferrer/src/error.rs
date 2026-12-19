@@ -59,6 +59,12 @@ pub enum TyError {
         op: UnOperator,
         expr: Box<Expr>,
     },
+    /// `as` で変換できない型の組。いまは `Int` / `Uint` / `Float` どうしだけ。
+    InvalidCast {
+        from: Box<Ty>,
+        to: Box<Ty>,
+        expr: Box<Expr>,
+    },
     InvalidAssignOperation {
         ass: Box<AssignStmt>,
         // only variable and struct member access left hand side is assignable
@@ -212,6 +218,7 @@ impl TyNames {
     pub fn render(&self, kind: &TyKind) -> String {
         match kind {
             TyKind::Int => "Int".to_string(),
+            TyKind::Uint => "Uint".to_string(),
             TyKind::Float => "Float".to_string(),
             TyKind::Bool => "Bool".to_string(),
             TyKind::Void => "void".to_string(),
@@ -436,6 +443,16 @@ impl BiwacError for TyErrorReport {
 
                 ctx.diagnostic(format!("`{op}` cannot be applied to `{ty}`."))
                     .label(at(&expr.span()), format!("this is `{ty}`"))
+                    .print();
+            }
+
+            TyError::InvalidCast { from, to, expr } => {
+                let from = names.render(&from.kind);
+                let to = names.render(&to.kind);
+
+                ctx.diagnostic(format!("`{from}` cannot be cast to `{to}` with `as`."))
+                    .label(at(&expr.span()), format!("this is `{from}`"))
+                    .note("`as` converts only between `Int`, `Uint` and `Float`")
                     .print();
             }
 
@@ -730,6 +747,7 @@ pub(crate) fn error_tys(error: &TyError) -> Vec<&Ty> {
         | TyError::OccursCheckFailed { ty, .. } => vec![ty],
 
         TyError::TypeConfliced { t1, t2 } => vec![t1, t2],
+        TyError::InvalidCast { from, to, .. } => vec![from, to],
         TyError::MatchOnNonEnum { ty, .. } | TyError::VariantOfAnotherEnum { ty, .. } => vec![ty],
         TyError::ReturnTypeRequired { rty } => vec![rty],
 

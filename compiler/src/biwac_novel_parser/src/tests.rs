@@ -311,23 +311,15 @@ mod binary_operator_associativity {
     fn render(e: &Exprs) -> String {
         match e {
             Exprs::Binary(b) => {
-                let op = match b.op {
-                    BinOperator::Add => "+",
-                    BinOperator::Sub => "-",
-                    BinOperator::Mul => "*",
-                    BinOperator::Div => "/",
-                    BinOperator::Mod => "%",
-                    BinOperator::Gt => ">",
-                    BinOperator::Lt => "<",
-                    BinOperator::Ge => ">=",
-                    BinOperator::Le => "<=",
-                    BinOperator::Eq => "==",
-                    BinOperator::Ne => "!=",
-                    BinOperator::SceneChain => "-->",
-                };
+                let op = b.op;
                 format!("({} {op} {})", render(&b.left), render(&b.right))
             }
+            Exprs::Unary(u) => format!("({}{})", u.op, render(&u.right)),
+            Exprs::Cast(c) => format!("({} as {:?})", render(&c.expr), c.typ.val),
             Exprs::Primary(Primary::Literal(Literal::Integer(i))) => i.val.to_string(),
+            Exprs::Primary(Primary::Literal(Literal::Bool(b))) => {
+                if b.val { "T" } else { "F" }.to_string()
+            }
             other => panic!("unexpected expression: {other:#?}"),
         }
     }
@@ -344,7 +336,31 @@ mod binary_operator_associativity {
         assert_eq!("((10 - 2) + 3)", parse_expr("10 - 2 + 3"));
         assert_eq!("((100 / 10) / 5)", parse_expr("100 / 10 / 5"));
         assert_eq!("((20 % 7) * 3)", parse_expr("20 % 7 * 3"));
-        assert_eq!("((1 == 2) != 3)", parse_expr("1 == 2 != 3"));
+    }
+
+    #[test]
+    fn operators_follow_the_same_precedence_as_ordinary_code() {
+        assert_eq!("(T || (F && T))", parse_expr("TRUE || FALSE && TRUE"));
+        assert_eq!("((1 < 2) && (!F))", parse_expr("1 < 2 && !FALSE"));
+        assert_eq!("(1 | (2 ^ (3 & 4)))", parse_expr("1 | 2 ^ 3 & 4"));
+        assert_eq!("((1 << (2 + 3)) & 4)", parse_expr("1 << 2 + 3 & 4"));
+        assert_eq!("((1 & 2) == 0)", parse_expr("1 & 2 == 0"));
+        assert_eq!("((-1) as Primitive(Uint))", parse_expr("-1 as Uint"));
+        assert_eq!(
+            "(1 + (2 as Primitive(Float)))",
+            parse_expr("1 + 2 as Float")
+        );
+    }
+
+    #[test]
+    fn comparisons_cannot_be_chained() {
+        for src in ["1 == 2 != 3", "1 < 2 < 3", "1 < 2 == TRUE"] {
+            let e = super::parse(&format!("$({src})\n")).expect_err(src);
+            assert!(
+                matches!(e, super::NovelParseError::ChainedComparison { .. }),
+                "{src}: {e:?}"
+            );
+        }
     }
 
     #[test]
@@ -354,5 +370,60 @@ mod binary_operator_associativity {
             parse_expr("10 - 2 * 3 + 8 / 4")
         );
         assert_eq!("(10 - (3 - 2))", parse_expr("10 - (3 - 2)"));
+    }
+}
+
+/// 地の文の待ち `>>` と、式の中の右シフト `>>` は紛れない。
+///
+/// 待ちは地の文の行末でだけ意味を持ち、埋め込み式は必ず `)` で終わるので、
+/// 行末の `>>` が式の中に入ることはない。
+mod wait_and_shift {
+    use super::shape;
+
+    #[test]
+    fn shift_inside_an_embedded_expression_is_not_a_wait() {
+        assert_eq!(vec!["expr", "text(\n)"], shape("$(8 >> 1)\n"));
+        assert_eq!(vec!["text(a)", "expr", "text(b\n)"], shape("a$(8 >> 1)b\n"));
+    }
+
+    #[test]
+    fn wait_right_after_an_embedded_shift() {
+        assert_eq!(vec!["expr", "text(\n)", "wait"], shape("$(8 >> 1)>>\n"));
+        assert_eq!(vec!["expr", "text( \n)", "wait"], shape("$(8 >> 1) >>\n"));
+    }
+}
+
+/// コマンド行 (`#`) の複合代入と論理演算。
+mod command_line_operators {
+    use biwac_ast::NovelStmt;
+
+    #[test]
+    fn compound_assignments() {
+        for (src, op) in [
+            ("# x += 1\n", "+"),
+            ("# x >>= 1\n", ">>"),
+            ("# x <<= 2\n", "<<"),
+            ("# a.b |= 4\n", "|"),
+            ("# x = 1\n", "="),
+        ] {
+            let stmts = super::parse(src).expect(src);
+            let Some(NovelStmt::Assign(a)) = stmts.first() else {
+                panic!("{src}: not an assignment: {stmts:#?}");
+            };
+            assert_eq!(
+                a.op.map(|o| o.to_string()).unwrap_or("=".into()),
+                op,
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn logical_operators_in_an_if_condition() {
+        let stmts = super::parse("# if a && !b || c >> 1 == 0 {\nx\n}\n").expect("should parse");
+        assert!(
+            matches!(stmts.first(), Some(NovelStmt::If(_))),
+            "{stmts:#?}"
+        );
     }
 }

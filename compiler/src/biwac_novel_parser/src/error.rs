@@ -36,6 +36,14 @@ pub enum NovelParseError {
         span: Span,
     },
 
+    /// 比較演算子の連鎖 (`a < b < c`、`a == b == c`)。
+    ChainedComparison {
+        first: biwac_ast::BinOperator,
+        first_span: Span,
+        second: biwac_ast::BinOperator,
+        second_span: Span,
+    },
+
     /// 文字列リテラルの中の `\` に、知らない文字が続いている。
     ///
     /// 黙って `\` を残さないのは、あとから `\u` のような形を足したときに
@@ -141,6 +149,12 @@ impl BiwacError for NovelParseError {
                     .print((file_name.as_str(), Source::from(&modsrc.src)))
                     .unwrap();
             }
+            Self::ChainedComparison {
+                first,
+                first_span,
+                second,
+                second_span,
+            } => print_chained_comparison(ctx, *first, first_span, *second, second_span),
             Self::StringLiteralNotClosed { span } => {
                 let modsrc = ctx.srcs.mods.get(&span.module()).unwrap();
 
@@ -388,4 +402,40 @@ fn format_char_kinds(kinds: &[CharKind]) -> String {
             kinds[kinds.len() - 1..][0].pattern()
         )
     }
+}
+
+/// 比較の連鎖の診断。通常コードとノベル DSL で同じ文面にする。
+pub fn print_chained_comparison(
+    ctx: &biwac_base::ErrorContext,
+    first: biwac_ast::BinOperator,
+    first_span: &Span,
+    second: biwac_ast::BinOperator,
+    second_span: &Span,
+) {
+    let modsrc = ctx.srcs.mods.get(&second_span.module()).unwrap();
+
+    let file_name = modsrc.modu.file_name();
+    let first_range = modsrc.char_offset(first_span.begin())..modsrc.char_offset(first_span.end());
+    let second_range =
+        modsrc.char_offset(second_span.begin())..modsrc.char_offset(second_span.end());
+
+    Report::build(
+        ReportKind::Error,
+        (file_name.as_str(), second_range.clone()),
+    )
+    .with_message("Comparison operators cannot be chained.")
+    .with_label(
+        Label::new((file_name.as_str(), first_range))
+            .with_message(format!("`{first}` is here"))
+            .with_color(Color::Blue),
+    )
+    .with_label(
+        Label::new((file_name.as_str(), second_range))
+            .with_message(format!("`{second}` cannot follow another comparison"))
+            .with_color(Color::Red),
+    )
+    .with_note("Split it with `&&` (`a < b && b < c`) or add parentheses.")
+    .finish()
+    .print((file_name.as_str(), Source::from(&modsrc.src)))
+    .unwrap();
 }

@@ -34,6 +34,8 @@ pub enum ExprVal {
     Primary(Primary),
     Unary(UnaryExpr),
     Binary(BinaryExpr),
+    /// 型変換 `<式> as <型>`。
+    Cast(CastExpr),
 }
 
 impl Expr {
@@ -42,6 +44,7 @@ impl Expr {
             ExprVal::Primary(p) => p.span(),
             ExprVal::Unary(u) => u.span.clone(),
             ExprVal::Binary(b) => b.span(),
+            ExprVal::Cast(c) => c.span.clone(),
         }
     }
 }
@@ -376,6 +379,17 @@ impl BinaryExpr {
     pub fn span(&self) -> Span {
         Span::merge(&self.left.span(), &self.right.span())
     }
+}
+
+/// 型変換 `<式> as <型>`。
+///
+/// いま書けるのは `Int` / `Uint` / `Float` どうしの変換だけで、型推論が検査する。
+#[derive(Debug, Clone)]
+pub struct CastExpr {
+    pub expr: Box<Expr>,
+    /// 変換先の型。
+    pub ty: crate::Ty,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
