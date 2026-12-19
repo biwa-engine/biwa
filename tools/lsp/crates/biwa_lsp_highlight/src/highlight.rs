@@ -206,6 +206,7 @@ fn token_type_for(kind: SyntaxKind, parent: Option<SyntaxKind>) -> Option<TokenT
         | SyntaxKind::GtGtEq
         | SyntaxKind::Bang
         | SyntaxKind::Arrow
+        | SyntaxKind::SceneArrow
         | SyntaxKind::ColonColon => Some(TokenType::Operator),
 
         // ── novel mode ────────────────────────────────────────────────────────

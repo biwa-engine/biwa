@@ -329,6 +329,10 @@ fn classify_novel_scene(s: &NovelScene, out: &mut Vec<Classification>) {
         .filter_map(|a| a.var_id.get().copied())
         .collect();
     classify_novel_stmts(&s.stmts, &param_ids, out);
+    // `scene a = b --> c;` の右辺。
+    for part in s.chain.iter().flatten() {
+        classify_exprs(part, &param_ids, out);
+    }
 }
 
 fn classify_novel_stmts(

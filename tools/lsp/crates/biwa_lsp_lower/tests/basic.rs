@@ -889,3 +889,73 @@ fn lowers_operators_in_scene_code() {
             .any(|s| matches!(s, NovelStmt::ContentFlushAndWait(_)))
     );
 }
+
+// ── scene の連結 `-->` (`docs/scene-chain.md`) ───────────────────────────────
+
+fn path_name(e: &Exprs) -> String {
+    match e {
+        Exprs::Primary(Primary::Variable(biwac_ast::Variable::Path(p))) => {
+            format!("{:?}", p.segments.len())
+        }
+        other => panic!("not a path: {other:#?}"),
+    }
+}
+
+#[test]
+fn scene_chain_expression_is_the_weakest_and_left_associative() {
+    let (ast, errors) = lower("fn f() { run(a --> b --> c); }");
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    let Globals::FnDef(f) = &ast.globals[0] else {
+        panic!("expected fn def");
+    };
+    let Some(Stmt::Expr(e)) = f.stmts.first() else {
+        panic!("expected an expression statement");
+    };
+    let Exprs::Primary(Primary::Call(call)) = &e.expr else {
+        panic!("expected a call");
+    };
+    // (a --> b) --> c
+    let Exprs::Binary(outer) = &call.args[0] else {
+        panic!("expected a binary expression: {:#?}", call.args[0]);
+    };
+    assert_eq!(outer.op, biwac_ast::BinOperator::SceneChain);
+    assert!(matches!(&*outer.left, Exprs::Binary(b) if b.op == biwac_ast::BinOperator::SceneChain));
+
+    // `||` より弱い。
+    assert_eq!("((T || F) --> 1)", tail_of("TRUE || FALSE --> 1"));
+    // `-->` は空白が無くても 1 つの記号 (`-` と `->` に切らない)。
+    assert_eq!("(1 --> 2)", tail_of("1-->2"));
+}
+
+#[test]
+fn lowers_scene_goto_statement() {
+    use biwac_ast::NovelStmt;
+    let src = "scene s(g: G) -> G {{\n    #if done(g) {\n        #--> s2 --> s3\n    }\n    #endscene g\n}}\n";
+    let (ast, errors) = lower(src);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    let Globals::NovelScene(scene) = &ast.globals[0] else {
+        panic!("expected a scene");
+    };
+    let Some(NovelStmt::If(i)) = scene.stmts.first() else {
+        panic!("expected an if: {:#?}", scene.stmts);
+    };
+    let Some(NovelStmt::SceneGoto(g)) = i.then.stmts.first() else {
+        panic!("expected `#-->`: {:#?}", i.then.stmts);
+    };
+    assert!(matches!(&g.expr, Exprs::Binary(b) if b.op == biwac_ast::BinOperator::SceneChain));
+}
+
+#[test]
+fn lowers_scene_defined_by_a_chain() {
+    let (ast, errors) =
+        lower("scene story = prologue --> chapter::one --> ending;\nstruct After {}");
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    assert_eq!(ast.globals.len(), 2, "{:#?}", ast.globals);
+    let Globals::NovelScene(scene) = &ast.globals[0] else {
+        panic!("expected a scene");
+    };
+    let parts = scene.chain.as_ref().expect("a chain");
+    let lens: Vec<String> = parts.iter().map(path_name).collect();
+    assert_eq!(lens, ["1", "2", "1"]);
+    assert!(scene.stmts.is_empty());
+}

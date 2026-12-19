@@ -570,6 +570,20 @@ fn parse_scene_def(p: &mut Parser) {
     p.expect(SyntaxKind::KwScene);
     p.skip_trivia();
     p.expect(SyntaxKind::Ident);
+    // `scene a = b --> c;` (連結で定義した scene)。右辺は scene のパスを `-->` でつないだものだけ。
+    if p.at(SyntaxKind::Eq) {
+        p.skip_trivia();
+        p.bump(); // =
+        parse_identifier_path(p);
+        while p.at(SyntaxKind::SceneArrow) {
+            p.skip_trivia();
+            p.bump(); // -->
+            parse_identifier_path(p);
+        }
+        p.expect(SyntaxKind::Semi);
+        p.finish_node();
+        return;
+    }
     parse_function_arg_decl(p);
     parse_optional_return_type(p);
     // novel mode: {{ ... }}
@@ -685,6 +699,7 @@ fn parse_novel_command_line(p: &mut Parser) {
         SyntaxKind::KwIf => parse_novel_if_stmt(p),
         SyntaxKind::KwLet => parse_novel_let_stmt(p),
         SyntaxKind::KwEndScene => parse_novel_end_scene_stmt(p),
+        SyntaxKind::SceneArrow => parse_novel_scene_goto_stmt(p),
         _ => parse_novel_expr_or_assign_stmt(p),
     }
     p.finish_node();
@@ -727,6 +742,15 @@ fn parse_novel_let_stmt(p: &mut Parser) {
         parse_type_repr(p);
     }
     p.expect(SyntaxKind::Eq);
+    parse_expression(p);
+    p.finish_node();
+}
+
+/// ノベル `#--> <expr>` (`#--> s2 --> s3` も書ける)。
+fn parse_novel_scene_goto_stmt(p: &mut Parser) {
+    p.start_node(SyntaxKind::NovelSceneGotoStmt);
+    p.skip_trivia();
+    p.expect(SyntaxKind::SceneArrow);
     parse_expression(p);
     p.finish_node();
 }
@@ -1223,7 +1247,7 @@ pub(crate) fn parse_expression(p: &mut Parser) {
     } else if p.current_non_trivia() == SyntaxKind::KwMatch {
         parse_match_expr(p);
     } else {
-        parse_logical_or(p);
+        parse_scene_chain(p);
     }
 }
 
@@ -1294,6 +1318,7 @@ macro_rules! parse_binary {
 
 // 優先順位は biwac (`biwac_parser/src/symbols/expressions/binary.rs`) と同じく Rust に合わせる
 // (`docs/operators.md`)。弱いものから順に並ぶ。
+parse_binary!(parse_scene_chain, parse_logical_or, SceneArrow);
 parse_binary!(parse_logical_or, parse_logical_and, PipePipe);
 parse_binary!(parse_logical_and, parse_comparison, AmpAmp);
 parse_binary!(parse_bit_or, parse_bit_xor, Pipe);
@@ -1614,6 +1639,8 @@ impl Point {
         no_errors("fn f(x: Int) -> Int { -x }");
         no_errors("fn f(x: Int) -> Bool { !(x < 1) && !!TRUE || x & 1 == 0 }");
         no_errors("fn f(x: Uint) -> Int { (x << 2 | x >> 1 ^ 3) as Int }");
+        no_errors("fn f() { run(a --> b --> c); }");
+        no_errors("scene story = a --> b::c --> d;");
         no_errors("fn f() { x += 1; x <<= 2; x >>= 1; x |= 4; x ^= 1; x &= 3; x %= 2; }");
     }
 

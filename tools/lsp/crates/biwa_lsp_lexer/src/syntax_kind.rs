@@ -69,6 +69,7 @@ pub enum SyntaxKind {
     Comma,        // ,
     Dot,          // .
     Arrow,        // ->
+    SceneArrow,   // -->  (scene の連結)
     FatArrow,     // =>
     Eq,           // =
     EqEq,         // ==
@@ -153,6 +154,8 @@ pub enum SyntaxKind {
     NovelCharaLine,
     /// ノベルモードの `#endscene <expr>`。
     NovelEndSceneStmt,
+    /// ノベルモードの `#--> <expr>` (今の scene を終えて別の scene を始める)。
+    NovelSceneGotoStmt,
     FunctionArgDecl,
     MethodArgDecl,
     GenericsArgDecl,

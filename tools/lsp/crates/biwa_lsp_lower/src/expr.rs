@@ -333,6 +333,7 @@ fn lower_binary_expr(
         SyntaxKind::GtEq => BinOperator::Ge,
         SyntaxKind::EqEq => BinOperator::Eq,
         SyntaxKind::BangEq => BinOperator::Ne,
+        SyntaxKind::SceneArrow => BinOperator::SceneChain,
         SyntaxKind::AmpAmp => BinOperator::And,
         SyntaxKind::PipePipe => BinOperator::Or,
         SyntaxKind::Amp => BinOperator::BitAnd,

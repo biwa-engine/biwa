@@ -118,6 +118,8 @@ enum CodeToken {
     // multi-char punctuation (longer must come first)
     #[token("::")]
     ColonColon,
+    #[token("-->")]
+    SceneArrow,
     #[token("->")]
     Arrow,
     #[token("=>")]
@@ -271,6 +273,7 @@ fn code_token_to_syntax_kind(t: &CodeToken) -> SyntaxKind {
         CodeToken::Ident => SyntaxKind::Ident,
         CodeToken::ColonColon => SyntaxKind::ColonColon,
         CodeToken::Arrow => SyntaxKind::Arrow,
+        CodeToken::SceneArrow => SyntaxKind::SceneArrow,
         CodeToken::FatArrow => SyntaxKind::FatArrow,
         CodeToken::EqEq => SyntaxKind::EqEq,
         CodeToken::BangEq => SyntaxKind::BangEq,
