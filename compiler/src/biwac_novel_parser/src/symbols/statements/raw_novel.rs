@@ -61,8 +61,14 @@ impl<'src> NovelSourceStream<'src> {
             None => (vec![(base, end)], None),
         };
 
+        // 行末コメントを切り落とした行は、コメントの後ろにあった改行を書き足す。
+        // 行コメントは行の終わりまでを消すだけで、行そのものは消さない
+        // (コードの行末コメントと同じ)。
+        // `>>` だけの行は改行も出さないので、コメントが付いていても足さない。
+        let newline = (line_handler.newline_cut_by_comment() && !ranges.is_empty()).then_some("\n");
+
         let mut stmts = Vec::new();
-        self.consume_novel_content(&ranges, &mut stmts)?;
+        self.consume_novel_content(&ranges, newline, &mut stmts)?;
         stmts.extend(wait);
 
         Ok(ParsedNovelStmt::Stmts { stmts })
@@ -73,9 +79,12 @@ impl<'src> NovelSourceStream<'src> {
     /// 範囲が複数になるのは `>>` を取り除いたときで、
     /// その前後は**地続きのテキストとして扱う**
     /// (`です。>>` と改行が別々の出力にならないようにする)。
+    ///
+    /// `suffix` は範囲の後ろに地続きで足すテキスト (行末コメントで切れた改行)。
     fn consume_novel_content(
         &mut self,
         ranges: &[(usize, usize)],
+        suffix: Option<&str>,
         out: &mut Vec<NovelStmt>,
     ) -> Result<(), NovelParseError> {
         // 生テキストは切り貼りするので所有権ごと持つ。
@@ -90,6 +99,13 @@ impl<'src> NovelSourceStream<'src> {
             }
             self.consume_novel_content_range(begin, end, &mut text, &mut text_begin, out)?;
             text_end = end;
+        }
+
+        if let Some(suffix) = suffix {
+            if text.is_empty() {
+                text_begin = text_end;
+            }
+            text.push_str(suffix);
         }
 
         push_text(out, &mut text, self.span_of(text_begin, text_end));

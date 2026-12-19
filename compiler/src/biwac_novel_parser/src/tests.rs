@@ -130,7 +130,10 @@ fn a_comment_marker_inside_an_embedded_string_is_not_a_comment() {
 
 #[test]
 fn a_real_comment_after_an_embedded_string_still_ends_the_line() {
-    assert_eq!(vec!["expr"], shape("$gray(\"// not\") // ここはコメント\n"));
+    assert_eq!(
+        vec!["expr", "text(\n)"],
+        shape("$gray(\"// not\") // ここはコメント\n")
+    );
 }
 
 #[test]
@@ -138,7 +141,7 @@ fn a_quote_in_prose_does_not_open_a_string() {
     // 地の文の `"` はただの文字である。文字列と見てしまうと、
     // 後ろの `//` がコメントだと分からなくなる。
     assert_eq!(
-        vec!["text(彼は \"そうだ\" と言った)"],
+        vec!["text(彼は \"そうだ\" と言った\n)"],
         shape("彼は \"そうだ\" と言った // コメント\n")
     );
 }
@@ -426,4 +429,88 @@ mod command_line_operators {
             "{stmts:#?}"
         );
     }
+}
+
+// ---- 空行 ----
+//
+// 空行は区切りのためだけにあり、改行として表示しない。
+// 空白の数 (インデントより多いか少ないか) で結果が変わってはいけない。
+
+#[test]
+fn blank_lines_are_ignored() {
+    let expected = vec!["text(a\n)", "text(b\n)"];
+    assert_eq!(expected, shape("    a\n\n    b\n"));
+    assert_eq!(expected, shape("    a\n  \n    b\n"));
+    assert_eq!(expected, shape("    a\n    \n    b\n"));
+    assert_eq!(expected, shape("    a\n        \t\n    b\n"));
+    assert_eq!(expected, shape("    a\n\n\n\n    b\n"));
+}
+
+#[test]
+fn the_rest_of_the_opening_line_is_not_a_blank_line_of_text() {
+    // 本文は `{{` の直後から始まる。`{{` の後ろに空白が残っていても、
+    // 最初の行は空行として無視される (example の prologue の先頭に空行が出ていた原因)。
+    assert_eq!(vec!["text(Hello\n)"], shape("    \n    Hello\n"));
+    assert_eq!(vec!["text(Hello\n)"], shape("\n    Hello\n"));
+}
+
+#[test]
+fn blank_lines_inside_an_if_block_are_ignored() {
+    let stmts =
+        parse("    #if x {\n        a\n\n        \n        b\n    }\n").expect("should parse");
+    let [NovelStmt::If(if_stmt)] = stmts.as_slice() else {
+        panic!("expected one if statement: {stmts:?}");
+    };
+    assert_eq!(if_stmt.then.stmts.len(), 2, "{:?}", if_stmt.then.stmts);
+}
+
+#[test]
+fn a_command_continues_over_blank_and_comment_lines() {
+    // 継続トークン (`(` `,`) の後ろの空行・コメント行は飛ばして、次の行を続きとして読む。
+    for src in [
+        "    #f(\n        1,\n\n        2)\n    a\n",
+        "    #f(\n        1,\n            \n        2)\n    a\n",
+        "    #f(\n        1,\n        // c\n        2)\n    a\n",
+        "    #f(\n\n        1,\n        2)\n    a\n",
+    ] {
+        let stmts = parse(src).expect("should parse");
+        let [NovelStmt::Expr(e), NovelStmt::ContentPush(_)] = stmts.as_slice() else {
+            panic!("expected a call and one line of text for {src:?}: {stmts:?}");
+        };
+        let biwac_ast::Exprs::Primary(biwac_ast::Primary::Call(call)) = &e.expr else {
+            panic!("expected a call: {e:?}");
+        };
+        assert_eq!(call.args.len(), 2, "{src:?}");
+    }
+}
+
+#[test]
+fn an_argument_list_that_never_closes_is_an_error() {
+    // 以前は `f(1,` のまま閉じたことになり、続く行が地の文になっていた。
+    assert!(matches!(
+        parse("    #f(\n        1,\n"),
+        Err(NovelParseError::InvalidLineEnd { .. })
+    ));
+    assert!(matches!(
+        parse("    #f(1\n    a\n"),
+        Err(NovelParseError::InvalidLineEnd { .. })
+    ));
+}
+
+// ---- 行末コメント ----
+//
+// 行コメントは行の終わりまでを消すだけで、行 (の改行) は消さない。
+
+#[test]
+fn a_trailing_comment_keeps_the_line_break() {
+    assert_eq!(vec!["text(a\n)", "text(b\n)"], shape("    a // c\n    b\n"));
+    // コメントの前の空白は本文ではない。
+    assert_eq!(vec!["text(a\n)"], shape("    a    // c\n"));
+    // `>>` の後ろでも同じ。
+    assert_eq!(vec!["text(a \n)", "wait"], shape("    a >> // c\n"));
+}
+
+#[test]
+fn a_wait_only_line_with_a_comment_writes_nothing() {
+    assert_eq!(vec!["wait"], shape("    >> // c\n"));
 }

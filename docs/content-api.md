@@ -992,6 +992,10 @@ fn scale_size(content: Content, mul: Float) -> Content {
 使う側が `import std::game::content::red;` のように取り込む。
 埋め込み式は普通の式なので、名前解決も普通に働く。
 
+装飾ではないが、同じモジュールに `endl()` (改行 1 つだけの content) がある。
+scene の空行は区切りとして無視されるので、空行を表示したいときに `$endl()` と埋め込む
+(`lexical.md` の「空行」)。
+
 ## 落とし穴
 
 - **式の範囲の測り方**。文字列リテラルの中の括弧を数えないこと。

@@ -68,6 +68,7 @@ import std::game::content::bold;
 import std::game::content::big;
 import std::game::content::slow;
 import std::game::content::fonted;
+import std::game::content::endl;
 
 [[serialize]]
 struct MyGameState {}
@@ -551,7 +552,7 @@ fn main() {
 scene scenario = prologue --> ending;
 
 // シナリオ
-scene prologue(g: MyGame) -> MyGame {{    
+scene prologue(g: MyGame) -> MyGame {{
     // キャラクターを初期化する(琵琶というキャラクター)
     #let biwa_normal = Image::new("images/character/biwa/josei_20_a.png")
     #let biwa = CharacterBiwa::new(
@@ -584,6 +585,7 @@ scene prologue(g: MyGame) -> MyGame {{
         SoundPosition::center(),
         SoundLoopRange::whole()),
         ms(2000))
+    
     // 本文開始
     Hello, Biwa World!
     こんにちは、Biwaの世界。
@@ -593,10 +595,11 @@ scene prologue(g: MyGame) -> MyGame {{
     $aqua("https://github.com/biwa-engine/") にてオープンソースライセンスで開発されています。
     ゲームの記述に用いられる Biwa言語 はノベルゲームを容易に記述する機能と汎用プログラミング言語に近い機能を併せ持ち、
     初学者にもシナリオは記述しやすく、経験者はライブラリ構築をしやすいことを目指しています。
-    ツールチェーンの充実も目指しており、Biwa CLI(npmみたいな)やLSP(エディタの色付け、文法チェック、補完を支援するやつ)も開発中です。
-    >>
+    ツールチェーンの充実も目指しており、Biwa CLI(npmみたいな)やLSP(エディタの色付け、文法チェック、補完を支援するやつ)も開発中です。 >>
+    
     まあ、そんな説明はともかく。
     とりあえず、デモとして(フリーの拾い絵ですが)美少女が動く様子を見てもらいましょう。 >>
+    
     // 琵琶が右から現れる (足音は右寄りから聞こえる)
     #g.se_play(Sound::new("sounds/se/steps.wav", Volume::db(0.0), SoundPosition::at(0.6, 0.0), SoundLoopRange::whole()))
     #biwa.
@@ -629,8 +632,7 @@ scene prologue(g: MyGame) -> MyGame {{
     $gray("揺れながら左へ歩いていきます。") >>
 
     #biwa.voice("sounds/voice/biwa/biwa-003-current-code-is.wav")
-    今のコードはこんな感じ:
-    
+    今のコードはこんな感じ:$endl()
     $yellow("#")$aqua("biwa")$silver(".")$aqua("and")$silver("().")
         $aqua("x_move_and")$silver("(")$aqua("cx")$silver("(-")$orange("20.0")$silver(")).")$aqua("y_sin_and")$silver("(")$aqua("ch")$silver("(")$orange("2.5")$silver("), ")$aqua("ms")$silver("(")$orange("500")$silver(")).")$aqua("animate_for")$silver("(")$aqua("ms")$silver("(")$orange("2000")$silver("))")
     $white("揺れながら左へ歩いていきます。") $red(">>")
@@ -689,7 +691,7 @@ scene ending(g: MyGame) -> MyGame {{
         Cw::Auto,
         ch(100.0),
         Alpha::opaque())
-    
+
     // コメントです
     #biwa.smile() // ここもコメント
     // チャイムが鳴り終わるまで待つ (クリックで飛ばせる)。BGM は 3 秒かけて夕方の曲へ替わる。
@@ -713,6 +715,7 @@ scene ending(g: MyGame) -> MyGame {{
     #g.bgm_stop(ms(1500))
     #g.sound().buses().ambient().stop_all(ms(1500))
     おしまい。 >>
+
     Credit:
     - キャラクターイラスト: 立ち絵素材　女性20（パーカーワンピ） / わたおきば($aqua("https://wataokiba.net/"))
     - 背景イラスト: 田舎道２（日中） / みんちりえ（ $aqua("https://min-chi.material.jp/") ）

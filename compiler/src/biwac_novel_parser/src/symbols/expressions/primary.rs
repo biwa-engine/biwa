@@ -185,17 +185,25 @@ impl<'src> NovelSourceStream<'src> {
             .must_consume_next(vec![NCodeTkKindName::MarkLPare])?
             .span
             .clone();
-        let mut span = begin.clone();
-
         let mut args: Vec<Exprs> = vec![];
 
-        while let NCodeTokenOption::Some(t3) = self.peek_token()? {
+        let span = loop {
+            // 行が尽きたら閉じていない。継続トークン (`(` `,`) の後ろでは
+            // 空行やコメント行を飛ばして次の行を読むので、ここに来るのは
+            // 本当に続きが無いときである。
+            let t3 = match self.peek_token()? {
+                NCodeTokenOption::Some(t3) => t3,
+                NCodeTokenOption::None { idx } => {
+                    return Err(NovelParseError::InvalidLineEnd {
+                        expecteds: vec![NCodeTkKindName::MarkRPare],
+                        span: self.span_from(idx, 1),
+                    });
+                }
+            };
             if let NCodeTkKind::MarkRPare = t3.kind {
-                let end = t3.span.clone();
-                span = Span::merge(&begin, &end);
-
+                let span = Span::merge(&begin, &t3.span);
                 self.next_token()?;
-                break;
+                break span;
             } else {
                 let expr = self.consume_delimited_expression()?;
                 args.push(expr);
@@ -225,7 +233,7 @@ impl<'src> NovelSourceStream<'src> {
                     }
                 }
             }
-        }
+        };
 
         Ok((args, span))
     }
@@ -237,16 +245,25 @@ impl<'src> NovelSourceStream<'src> {
             .must_consume_next(vec![NCodeTkKindName::MarkLBrace])?
             .span
             .clone();
-        let mut span = begin.clone();
-
         let mut members: Vec<(Ident, Box<Exprs>)> = vec![];
 
-        while let NCodeTokenOption::Some(t3) = self.peek_token()? {
+        let span = loop {
+            // 行が尽きたら閉じていない。継続トークン (`(` `,`) の後ろでは
+            // 空行やコメント行を飛ばして次の行を読むので、ここに来るのは
+            // 本当に続きが無いときである。
+            let t3 = match self.peek_token()? {
+                NCodeTokenOption::Some(t3) => t3,
+                NCodeTokenOption::None { idx } => {
+                    return Err(NovelParseError::InvalidLineEnd {
+                        expecteds: vec![NCodeTkKindName::MarkRBrace],
+                        span: self.span_from(idx, 1),
+                    });
+                }
+            };
             if let NCodeTkKind::MarkRBrace = t3.kind {
-                let end = t3.span.clone();
-                span = Span::merge(&begin, &end);
+                let span = Span::merge(&begin, &t3.span);
                 self.next_token()?;
-                break;
+                break span;
             } else {
                 let member = self.consume_identifier()?;
                 let _ = self.must_consume_next(vec![NCodeTkKindName::MarkAssign])?;
@@ -282,7 +299,7 @@ impl<'src> NovelSourceStream<'src> {
                     }
                 }
             }
-        }
+        };
 
         Ok((members, span))
     }
