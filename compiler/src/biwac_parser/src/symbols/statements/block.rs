@@ -42,6 +42,8 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
             match t.kind {
                 TkKind::KwIf => Ok(Stmt::If(self.consume_if_statement()?)),
                 TkKind::KwWhile => Ok(Stmt::While(self.consume_while_statement()?)),
+                TkKind::KwFor => Ok(Stmt::For(self.consume_for_statement()?)),
+                TkKind::KwBreak | TkKind::KwContinue => self.consume_loop_control_statement(),
                 // 文の位置の `match`。アームがブロック文なら `match` 文、値を返すなら式の文 (`;` は省ける)。
                 // 以前は式としてしか読まなかったので、文のブロックの中ではアームに代入などを書けなかった。
                 TkKind::KwMatch => match self.consume_match_expression_or_statement()? {

@@ -2478,6 +2478,12 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
 
                 Ok(None)
             }
+            Stmt::For(for_stmt) => {
+                self.infer_for(for_stmt)?;
+                Ok(None)
+            }
+            // ループを抜けても関数からは返らないので、ブロックの型には寄与しない。
+            Stmt::Break(_) | Stmt::Continue(_) => Ok(None),
             // novel statement は lowering の時点で
             // lang item の呼び出し式になっている。
             // 制限つきジェネリクスの検査も含め、普通の呼び出しとして推論する。
@@ -2487,6 +2493,11 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 Ok(None)
             }
         }
+    }
+
+    /// `for x in iterable { .. }` (関連型を入れてから実装する)。
+    fn infer_for(&mut self, _for_stmt: &biwac_hir::ForStmt) -> TyResult<()> {
+        Err(TyError::InsufficientContext)
     }
 
     fn infer_block_stmt(&mut self, block: &BlockStmt) -> TyResult<Option<Ty>> {

@@ -35,6 +35,10 @@ pub enum TkKind<'src> {
     KwIf,                  // if
     KwElse,                // else
     KwWhile,               // while
+    KwFor, // for
+    KwIn, // in
+    KwBreak, // break
+    KwContinue, // continue
     KwReturn,              // return
     KwUint,                // Uint (reserved word of type)
     KwInt,                 // Int (reserved word of type)
@@ -117,6 +121,10 @@ impl TkKind<'_> {
             Self::KwIf => "if".to_string(),
             Self::KwElse => "else".to_string(),
             Self::KwWhile => "while".to_string(),
+            Self::KwFor => "for".to_string(),
+            Self::KwIn => "in".to_string(),
+            Self::KwBreak => "break".to_string(),
+            Self::KwContinue => "continue".to_string(),
             Self::KwReturn => "return".to_string(),
             Self::KwUint => "Uint".to_string(),
             Self::KwInt => "Int".to_string(),
@@ -200,6 +208,10 @@ pub enum TkKindName {
     KwIf,                // if
     KwElse,              // else
     KwWhile,             // while
+    KwFor, // for
+    KwIn, // in
+    KwBreak, // break
+    KwContinue, // continue
     KwReturn,            // return
     KwUint,              // Uint (reserved word of type)
     KwInt,               // Int (reserved word of type)
@@ -282,6 +294,10 @@ impl TkKind<'_> {
             Self::KwIf => TkKindName::KwIf,      // if
             Self::KwElse => TkKindName::KwElse,  // else
             Self::KwWhile => TkKindName::KwWhile, // while
+            Self::KwFor => TkKindName::KwFor, // for
+            Self::KwIn => TkKindName::KwIn, // in
+            Self::KwBreak => TkKindName::KwBreak, // break
+            Self::KwContinue => TkKindName::KwContinue, // continue
             Self::KwReturn => TkKindName::KwReturn, // return
             Self::KwUint => TkKindName::KwUint,  // Uint (reserved word of type)
             Self::KwInt => TkKindName::KwInt,    // Int (reserved word of type)
@@ -366,6 +382,10 @@ impl TkKindName {
             Self::KwIf => "if".to_string(),
             Self::KwElse => "else".to_string(),
             Self::KwWhile => "while".to_string(),
+            Self::KwFor => "for".to_string(),
+            Self::KwIn => "in".to_string(),
+            Self::KwBreak => "break".to_string(),
+            Self::KwContinue => "continue".to_string(),
             Self::KwReturn => "return".to_string(),
             Self::KwUint => "Uint".to_string(),
             Self::KwInt => "Int".to_string(),

@@ -23,7 +23,7 @@ pub use symbols::{
     },
     statements::{
         AssignStmt, BlockStmt, ExprStmt, IfStmt, MatchStmt, MatchStmtArm, ReturnStmt, Stmt,
-        VarDecl, WhileStmt,
+        VarDecl, WhileStmt, ForStmt,
     },
 };
 pub use types::{DefTyp, FnTyp, GenArg, PrimTyp, RetTypRepr, TypDecl, TypRepr, TypReprVal};

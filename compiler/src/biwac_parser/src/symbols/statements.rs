@@ -38,6 +38,10 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                 TkKind::KwWhile => Ok(ExprOrStmt::Stmt(Stmt::While(
                     self.consume_while_statement()?,
                 ))),
+                TkKind::KwFor => Ok(ExprOrStmt::Stmt(Stmt::For(self.consume_for_statement()?))),
+                TkKind::KwBreak | TkKind::KwContinue => {
+                    Ok(ExprOrStmt::Stmt(self.consume_loop_control_statement()?))
+                }
                 TkKind::KwReturn => {
                     // "return" <expression> ";"
                     self.next();

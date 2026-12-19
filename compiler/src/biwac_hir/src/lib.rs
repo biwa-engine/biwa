@@ -24,7 +24,7 @@ pub use crate::hir::{
         },
         statements::{
             AssignStmt, BlockStmt, DecledVar, ExprStmt, IfStmt, MatchStmt, MatchStmtArm,
-            NovelSyscallStmt, ReturnStmt, Stmt, VarDecl, WhileStmt,
+            NovelSyscallStmt, ReturnStmt, Stmt, VarDecl, WhileStmt, ForStmt, ForResolved,
         },
         visibility::{DeclaredVisibility, Visibility, VisibilityScope},
     },

@@ -210,6 +210,11 @@ fn walk_stmt(stmt: &Stmt, f: &mut impl FnMut(ExprId, &Lambda)) {
             walk_expr(&w.cond, f);
             walk_block_stmt(&w.stmts, f);
         }
+        Stmt::For(fs) => {
+            walk_expr(&fs.iterable, f);
+            walk_block_stmt(&fs.stmts, f);
+        }
+        Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::Match(m) => {
             walk_expr(&m.scrutinee, f);
             for arm in &m.arms {

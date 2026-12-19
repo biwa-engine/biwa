@@ -279,6 +279,11 @@ impl Cx<'_> {
                 self.expr(&mut w.cond);
                 self.block_stmt(&mut w.stmts);
             }
+            Stmt::For(f) => {
+                self.expr(&mut f.iterable);
+                self.block_stmt(&mut f.stmts);
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
             Stmt::Match(m) => {
                 self.expr(&mut m.scrutinee);
                 for arm in &mut m.arms {
@@ -453,6 +458,14 @@ fn visit_stmt(stmt: &Stmt, f: &mut impl FnMut(ExprId)) {
             visit_expr(&w.cond, f);
             w.stmts.stmts.iter().for_each(|s| visit_stmt(s, f));
         }
+        Stmt::For(fs) => {
+            // 展開先の 2 つの呼び出しも、型を記録するための番号を持っている。
+            f(fs.iter_call_id);
+            f(fs.next_call_id);
+            visit_expr(&fs.iterable, f);
+            fs.stmts.stmts.iter().for_each(|s| visit_stmt(s, f));
+        }
+        Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::Match(m) => {
             visit_expr(&m.scrutinee, f);
             for arm in &m.arms {

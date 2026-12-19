@@ -254,6 +254,12 @@ pub enum ResolveError {
         span: Span,
     },
 
+    /// `break` / `continue` がループの外にある (無名関数の本体から外側のループは見えない)。
+    LoopControlOutsideLoop {
+        is_break: bool,
+        span: Span,
+    },
+
     /// trait が宣言した項目が実装されていない。
     MissingTraitItem {
         name: InternedIdent,
@@ -825,6 +831,14 @@ impl BiwacError for ResolveError {
                 ctx.diagnostic("This trait is implemented twice for the same type.")
                     .label(at(span2), "implemented again here")
                     .sub_label(at(span1), "first implemented here")
+                    .print();
+            }
+
+            Self::LoopControlOutsideLoop { is_break, span } => {
+                let kw = if *is_break { "break" } else { "continue" };
+                ctx.diagnostic(format!("`{kw}` is outside of a loop."))
+                    .label(at(span), format!("`{kw}` can only be used inside `while` or `for`"))
+                    .note("the body of an anonymous function is a separate function, so it cannot leave a loop around it")
                     .print();
             }
 
