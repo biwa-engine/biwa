@@ -1,0 +1,21 @@
+{
+  "name": "trait_args_user",
+  "version": "0.1.0",
+  "description": "picks the trait impls of trait_args_lib by the trait's generic arguments",
+  "dependencies": [
+    {
+      "name": "std",
+      "version": {
+        "min": "0.1.0",
+        "max": "0.2.0"
+      }
+    },
+    {
+      "name": "trait_args_lib",
+      "version": {
+        "min": "0.1.0",
+        "max": "0.2.0"
+      }
+    }
+  ]
+}

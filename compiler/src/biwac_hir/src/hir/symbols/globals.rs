@@ -52,6 +52,14 @@ pub struct FnDef {
     // 具体化が Ty::embody_by_loc_gen_ty_id で行われるためである。
     // LocalGenDefId 順に並ぶ。
     pub call_genargs: HashMap<ExprId, Vec<(LocalGenDefId, Ty)>>,
+
+    // trait 越しの呼び出し (`MethodTarget::Trait` / `CallTarget::TraitItem`) ごとの、
+    // trait のジェネリック引数 (`Into[A]` の `[A]`)。
+    //
+    // 単相化が、同じ trait の impl のうちどれを呼ぶかを選ぶのに使う
+    // (`impl W: Into[A]` と `impl W: Into[B]` は trait の引数でしか区別できない)。
+    // 受け手がジェネリック引数なら制限に書かれた引数、具体の型なら推論で決まった引数。
+    pub call_trait_genargs: HashMap<ExprId, Vec<Ty>>,
 }
 
 #[derive(Debug, Clone)]
@@ -382,6 +390,7 @@ pub struct NovelSceneDef {
 
     // FnDef と同じ。
     pub call_genargs: HashMap<ExprId, Vec<(LocalGenDefId, Ty)>>,
+    pub call_trait_genargs: HashMap<ExprId, Vec<Ty>>,
 }
 
 impl FnDef {
@@ -394,6 +403,7 @@ impl FnDef {
             expr_tys: HashMap::new(),
             var_tys: HashMap::new(),
             call_genargs: HashMap::new(),
+            call_trait_genargs: HashMap::new(),
         }
     }
 }
@@ -437,6 +447,7 @@ impl NovelSceneDef {
             expr_tys: HashMap::new(),
             var_tys: HashMap::new(),
             call_genargs: HashMap::new(),
+            call_trait_genargs: HashMap::new(),
         }
     }
 }

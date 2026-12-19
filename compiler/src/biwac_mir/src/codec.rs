@@ -64,6 +64,7 @@
 //!   bb 0
 //!     _2 = add _1 _1
 //!     call _0 = d p0:19 ga1 _1 _2 -> 1
+//!     call _0 = t p0:23 1 ga0 tg2,0 _1 -> 1   # trait 越し (self 型, 項目の型引数, trait の型引数)
 //!   bb 1
 //!     switch _2 0:2 else:3
 //!   bb 2
@@ -87,7 +88,7 @@ use biwac_hash::Hash64;
 
 use crate::Mir;
 
-pub const BIWAC_MIR_FORMAT_VERSION: u32 = 3;
+pub const BIWAC_MIR_FORMAT_VERSION: u32 = 4;
 
 pub const MIR_FILE_EXTENSION: &str = "biwamir";
 

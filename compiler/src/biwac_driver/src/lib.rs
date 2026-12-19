@@ -583,8 +583,15 @@ fn load_analyze_and_codegen_single_package(
                 .scenes(p.pkg_id)
                 .into_iter()
                 .map(move |(def_id, name, modu, raw)| {
-                    let id = biwac_scene::scene_id(&pkg_name, &biwac_scene::module_path(&modu), name);
-                    (def_id, biwac_scene::SceneVersion { id, version: biwac_scene::version_of(raw) })
+                    let id =
+                        biwac_scene::scene_id(&pkg_name, &biwac_scene::module_path(&modu), name);
+                    (
+                        def_id,
+                        biwac_scene::SceneVersion {
+                            id,
+                            version: biwac_scene::version_of(raw),
+                        },
+                    )
                 })
                 .collect::<Vec<_>>()
         })
@@ -1095,7 +1102,10 @@ mod tests {
             | "fn_value_not_a_method"
             | "fn_lib"
             | "fn_value_capture"
-            | "operators" => &["std"],
+            | "operators"
+            | "trait_impl_by_args"
+            | "trait_args_lib" => &["std"],
+            "trait_args_user" => &["std", "trait_args_lib"],
             "fn_user" | "fn_user_scene" => &["std", "fn_lib"],
             "vis_dep_user" | "vis_dep_field_user" | "vis_dep_method_user" => &["vis_dep"],
             "imp_dep" => &["vis_dep"],
@@ -1619,10 +1629,17 @@ mod tests {
         let result = with_build_lock(|_| {
             compile(
                 Path::new("../../assets/tests/scene_chain_def").to_path_buf(),
-                BuildOptions { force_rebuild: true, emit_mir: true, target: biwac_base::Target::Wasm },
+                BuildOptions {
+                    force_rebuild: true,
+                    emit_mir: true,
+                    target: biwac_base::Target::Wasm,
+                },
             )
         });
-        assert!(result.is_ok(), "a chained scene definition must be usable as a scene value");
+        assert!(
+            result.is_ok(),
+            "a chained scene definition must be usable as a scene value"
+        );
     }
 
     /// 連結で定義した scene の循環はエラー。
@@ -1632,7 +1649,11 @@ mod tests {
         let result = with_build_lock(|_| {
             compile(
                 Path::new("../../assets/tests/scene_chain_cycle").to_path_buf(),
-                BuildOptions { force_rebuild: true, emit_mir: true, target: biwac_base::Target::Wasm },
+                BuildOptions {
+                    force_rebuild: true,
+                    emit_mir: true,
+                    target: biwac_base::Target::Wasm,
+                },
             )
         });
         assert!(result.is_err(), "a cyclic scene chain must be rejected");
@@ -2226,6 +2247,130 @@ mod tests {
             "f32.convert_i32_u",
         ] {
             assert!(wat.contains(instr), "`{instr}` is not emitted:\n{wat}");
+        }
+    }
+
+    /// 同じ型に同じ trait を、trait のジェネリック引数違いで実装できること。
+    ///
+    /// 値は Node で実行して確かめた (fixture のコメント)。ここでは wasm を作れることと、
+    /// impl ごとに別の関数ができ (マングル名に trait の型引数が入る)、どちらも呼ばれることを見る。
+    #[test]
+    fn trait_impls_by_trait_genargs() {
+        ensure_fixture_deps("trait_impl_by_args");
+        let root = Path::new("../../assets/tests/trait_impl_by_args");
+        with_build_lock(|_| {
+            compile(
+                root.to_path_buf(),
+                BuildOptions {
+                    force_rebuild: true,
+                    emit_mir: false,
+                    target: biwac_base::Target::Wasm,
+                },
+            )
+            .expect("wasm build of trait_impl_by_args failed");
+        });
+
+        let dir = root
+            .join(biwac_base::BIWA_BUILD_DIRECTORY_NAME)
+            .join(biwac_base::Target::Wasm.build_subdir());
+        let wat = std::fs::read_to_string(dir.join("trait_impl_by_args.wat"))
+            .expect(".wat was not written");
+        for name in [
+            "_ZN18trait_impl_by_args1WR3std7convert4IntoIN18trait_impl_by_args1AEE4intoE",
+            "_ZN18trait_impl_by_args1WR3std7convert4IntoIN18trait_impl_by_args1BEE4intoE",
+            "_ZN18trait_impl_by_args1WR18trait_impl_by_args4MakeIiE4makeE",
+            "_ZN18trait_impl_by_args1WR18trait_impl_by_args4MakeIbE4makeE",
+            // 対象の型と trait の引数で番号を共有する (`impl[T] P[T]: Pick[T]`)。
+            "_ZN18trait_impl_by_args1PIT0_ER18trait_impl_by_args4PickIT0_E4pickE",
+        ] {
+            assert!(
+                wat.contains(&format!("call ${name}")),
+                "`{name}` is not called:\n{wat}"
+            );
+        }
+    }
+
+    /// 依存パッケージの、trait のジェネリック引数だけが違う impl を選べること。
+    #[test]
+    fn trait_impls_by_trait_genargs_across_packages() {
+        ensure_fixture_deps("trait_args_lib");
+        ensure_fixture_deps("trait_args_user");
+        let root = Path::new("../../assets/tests/trait_args_user");
+        with_build_lock(|_| {
+            compile(
+                root.to_path_buf(),
+                BuildOptions {
+                    force_rebuild: true,
+                    emit_mir: false,
+                    target: biwac_base::Target::Wasm,
+                },
+            )
+            .expect("wasm build of trait_args_user failed");
+        });
+
+        let dir = root
+            .join(biwac_base::BIWA_BUILD_DIRECTORY_NAME)
+            .join(biwac_base::Target::Wasm.build_subdir());
+        let wat =
+            std::fs::read_to_string(dir.join("trait_args_user.wat")).expect(".wat was not written");
+        for name in [
+            "_ZN14trait_args_lib1WR3std7convert4IntoIN14trait_args_lib1AEE4intoE",
+            "_ZN14trait_args_lib1WR3std7convert4IntoIN14trait_args_lib1BEE4intoE",
+            "_ZN14trait_args_lib1WR14trait_args_lib4MakeIiE4makeE",
+            "_ZN14trait_args_lib1WR14trait_args_lib4MakeIbE4makeE",
+        ] {
+            assert!(
+                wat.contains(&format!("call ${name}")),
+                "`{name}` is not called:\n{wat}"
+            );
+        }
+    }
+
+    /// trait のジェネリック引数で選べない・重なる impl はエラーになること。
+    #[test]
+    fn trait_impl_by_trait_genargs_errors() {
+        let prelude = "import std::convert::Into;
+struct A { v: Int }
+struct B { v: Int }
+struct W { v: Int }
+impl W: Into[A] { fn into(self) -> A { A { v = self.v } } }
+impl W: Into[B] { fn into(self) -> B { B { v = self.v } } }
+";
+        // (名前, 本体, 通るか)
+        let cases = [
+            ("pick_by_annotation", "fn f(w: W) -> A { w.into() }", true),
+            // trait の型引数が決まらない (型注釈が要る)。
+            ("not_inferable", "fn f(w: W) { let x = w.into(); }", false),
+            // その組み合わせの impl は無い。
+            ("no_impl", "fn f(w: W) -> Int { w.into() }", false),
+            // 同じ impl が 2 つ。
+            (
+                "duplicate",
+                "impl W: Into[A] { fn into(self) -> A { A { v = 0 } } }",
+                false,
+            ),
+            // 違う trait が同じ名前を生やすのは、今までどおり衝突。
+            (
+                "other_trait_same_name",
+                "trait Into2[T] { fn into(self) -> T; }
+impl W: Into2[Int] { fn into(self) -> Int { 0 } }",
+                false,
+            ),
+            // 全位置が重なりうる (`Into[T]` は `Into[A]` と重なる)。
+            (
+                "generic_overlaps",
+                "struct Q { v: Int }
+impl[T] Q: Into[T] { fn into(self) -> T { self.into() } }
+impl Q: Into[A] { fn into(self) -> A { A { v = 0 } } }",
+                false,
+            ),
+        ];
+        for (name, body, ok) in cases {
+            let result = compile_snippet(
+                &format!("trait_args_{name}"),
+                &snippet_with(&format!("{prelude}{body}")),
+            );
+            assert_eq!(result.is_ok(), ok, "{name}: `{body}`");
         }
     }
 

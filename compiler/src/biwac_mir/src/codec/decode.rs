@@ -603,6 +603,7 @@ impl Decoder<'_> {
             }
             "call" => {
                 // call <場所> = d <シンボル> ga<n> <被演算子>... -> <bb>
+                // call <場所> = t <シンボル> <型> ga<n> tg<型>,.. <被演算子>... -> <bb>
                 // call <場所> = i <被演算子>      <被演算子>... -> <bb>
                 if toks.get(2) != Some(&"=") {
                     return self.err("call must be `call <place> = ...`");
@@ -623,13 +624,16 @@ impl Decoder<'_> {
                         let assoc = TraitAssocDefId::new(self.parse_sym(toks.get(4))?);
                         let self_ty = self.ty_ref(toks.get(5).copied().unwrap_or(""))?;
                         let genargs = self.genargs_ref(toks.get(6).copied().unwrap_or(""))?;
+                        let trait_genargs =
+                            self.trait_genargs_ref(toks.get(7).copied().unwrap_or(""))?;
                         (
                             Callee::TraitAssoc {
                                 assoc,
                                 self_ty,
                                 genargs,
+                                trait_genargs,
                             },
-                            7,
+                            8,
                         )
                     }
                     Some("i") => {
@@ -810,6 +814,17 @@ impl Decoder<'_> {
             Some(t) => Ok(t.clone()),
             None => Err(self.error(format!("type {idx} is not defined"))),
         }
+    }
+
+    /// `tg<型索引>,<型索引>...` (trait 越しの呼び出しの trait の型引数)。空なら `tg`。
+    fn trait_genargs_ref(&self, tok: &str) -> Result<Vec<Ty>, MirDecodeError> {
+        let Some(list) = tok.strip_prefix("tg") else {
+            return Err(self.error(format!("`{tok}` is not a trait generic argument list")));
+        };
+        if list.is_empty() {
+            return Ok(Vec::new());
+        }
+        list.split(',').map(|t| self.ty_ref(t)).collect()
     }
 
     fn genargs_ref(&self, tok: &str) -> Result<GenArgs, MirDecodeError> {

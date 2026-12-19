@@ -208,6 +208,7 @@ impl ModuleResolveCtx<'_> {
             interner: self.interner,
             trait_env: ModuleTraitEnv {
                 trait_impls: self.trait_impls,
+                trait_items: self.trait_items,
                 ext_pkg_data: &self.global_tree.ext_pkg_data,
                 interner: self.interner,
                 in_scope: self.traits_in_scope.borrow().clone(),
@@ -488,6 +489,7 @@ fn with_visibility_error(
 /// 1 つのモジュールに閉じた [`TraitEnv`]。
 struct ModuleTraitEnv<'t> {
     trait_impls: Option<&'t HashMap<TyDefId, Vec<TyTraitImpl>>>,
+    trait_items: Option<&'t HashMap<TraitDefId, Vec<(InternedIdent, TraitAssocDefId)>>>,
     ext_pkg_data: &'t HashMap<PackageId, Arc<DepMetadata>>,
     interner: &'t IdentInterner,
     in_scope: Vec<TraitDefId>,
@@ -515,18 +517,29 @@ impl TraitEnv for ModuleTraitEnv<'_> {
         &self.in_scope
     }
 
-    // 名前解決の側では、これらは使わない。
+    // 同じ trait の impl が trait のジェネリック引数違いで複数ある (`W::make(..)`) ときに、
+    // solver がその trait の項目を返すのに使う。
+    fn trait_item(&self, trait_def_id: TraitDefId, name: InternedIdent) -> Option<TraitAssocDefId> {
+        if trait_def_id.pkg().is_self() {
+            return self
+                .trait_items?
+                .get(&trait_def_id)?
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, id)| *id);
+        }
+        self.ext_pkg_data.get(&trait_def_id.pkg())?.trait_item(
+            trait_def_id.local_idx(),
+            name,
+            trait_def_id.pkg(),
+            self.interner,
+        )
+    }
+
+    // 名前解決の側では使わない。
     //
     // `T::guee()` は `ModuleResolveCtx::lookup_trait_assoc` が直接引くので
     // solver を通らない (制限は fn / impl の文脈が持っているため)。
-
-    fn trait_item(
-        &self,
-        _trait_def_id: TraitDefId,
-        _name: InternedIdent,
-    ) -> Option<TraitAssocDefId> {
-        None
-    }
 
     fn bounds_of_local_gen(&self, _def_id: biwac_span::LocalGenDefId) -> Vec<biwac_hir::TraitCond> {
         Vec::new()
@@ -541,6 +554,10 @@ fn solve_assoc_fallback(
 ) -> Result<DefIdKind, ResolveError> {
     match biwac_trait_solver::solve_assoc(ty_def_id, segment.ident.id, &ctx.trait_env) {
         Ok(Solved::Impl(val_def_id)) => Ok(DefIdKind::Val(val_def_id)),
+        // 同じ trait の impl が trait のジェネリック引数違いで複数ある (`W::from(x)`)。
+        // どれを呼ぶかは型推論が trait のジェネリック引数を推論してから決まるので、
+        // `T::guee` と同じく trait の項目として残す。
+        Ok(Solved::ByTraitArgs { assoc, .. }) => Ok(DefIdKind::TraitAssoc(assoc)),
         // 具体の型に対する解決なので、実装が決まらないことはない。
         Ok(Solved::Deferred { .. }) => Err(ResolveError::TraitAssocNotFound {
             segment: segment.clone(),

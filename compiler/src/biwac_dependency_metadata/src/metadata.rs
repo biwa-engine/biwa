@@ -569,8 +569,16 @@ impl DepMetadata {
             // フラグはボディから導く。別々に渡すと食い違いうるため。
             let flags = match &body {
                 SymbolBody::Fn(d) => {
-                    let export = if d.host_export.0.is_empty() { 0 } else { SYMBOL_FLAG_HOST_EXPORT };
-                    let scene = if d.is_scene != 0 { SYMBOL_FLAG_SCENE } else { 0 };
+                    let export = if d.host_export.0.is_empty() {
+                        0
+                    } else {
+                        SYMBOL_FLAG_HOST_EXPORT
+                    };
+                    let scene = if d.is_scene != 0 {
+                        SYMBOL_FLAG_SCENE
+                    } else {
+                        0
+                    };
                     export | scene
                 }
                 _ => 0,
@@ -1198,12 +1206,24 @@ impl DepMetadata {
             // impl ブロックのジェネリック引数の序数。項目の関数の combined genargs (impl ブロックのぶんが先頭) の
             // 序数と同じにする。消費側の単相化は、この序数で対象型の突き合わせの結果を項目の関数の引数へ移す。
             let impl_loc_gen: HashMap<LocalGenDefId, u32> = if item.imp.impl_genargs.is_empty() {
-                let mut ids: Vec<LocalGenDefId> =
-                    item.imp.impl_block_genargs.values().map(|(id, _)| *id).collect();
+                let mut ids: Vec<LocalGenDefId> = item
+                    .imp
+                    .impl_block_genargs
+                    .values()
+                    .map(|(id, _)| *id)
+                    .collect();
                 ids.sort_by_key(|id| id.value());
-                ids.into_iter().enumerate().map(|(i, id)| (id, i as u32)).collect()
+                ids.into_iter()
+                    .enumerate()
+                    .map(|(i, id)| (id, i as u32))
+                    .collect()
             } else {
-                item.imp.impl_genargs.iter().enumerate().map(|(i, g)| (g.def_id, i as u32)).collect()
+                item.imp
+                    .impl_genargs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, g)| (g.def_id, i as u32))
+                    .collect()
             };
 
             let self_ty = impl_encode_ty(
@@ -2232,6 +2252,25 @@ impl DepMetadata {
         trait_def_id_of(&ty)
     }
 
+    /// trait impl の項目なら、その trait の型引数 (`impl W: Into[A]` の `[A]`)。
+    ///
+    /// 型引数は [`Self::assoc_impl_self_ty`] と同じ番号付けで読む
+    /// (マングル名で対象の型の型引数と番号を共有するため)。
+    pub fn assoc_trait_genargs(
+        &self,
+        sym_idx: u32,
+        pkg_id: biwac_base::PackageId,
+    ) -> Option<Vec<biwac_hir::Ty>> {
+        let SymbolBody::Fn(fn_data) = self.get_symbol_body(sym_idx as usize).ok()? else {
+            return None;
+        };
+        let ty = self.impl_decode_trait_of(fn_data, sym_idx, pkg_id)?;
+        match ty.kind {
+            biwac_hir::TyKind::Defined(dt) => Some(dt.genargs),
+            _ => Some(Vec::new()),
+        }
+    }
+
     /// このパッケージが持つ trait impl のうち、対象の型が `ty_def_id` のもの。
     ///
     /// trait impl は対象の型のパッケージに載るとは限らない
@@ -2841,8 +2880,17 @@ impl DepMetadata {
 
         // 引数を変換。`.biwameta` は `self` を引数として書かないので、
         // メソッドなら先頭に `self` (型は impl の対象型) を足す。
+        //
+        // trait の項目では対象の型が `Self` (`Gen`) なので、引数と同じく `gen_owner_sym` で読む。
+        // 読まないと `Self` の id が trait の `self_gen` と食い違い、置き換えられずに残る。
         let self_arg = if fn_data.has_self != 0 {
-            self.impl_decode_impl_self_ty(fn_data, fn_sym_idx, pkg_id)
+            fn_data
+                .impl_self_ty
+                .0
+                .first()
+                .map(|disk_ty| {
+                    self.impl_disk_ty_to_ty(disk_ty, pkg_id, gen_owner_sym, Some(fn_sym_idx))
+                })
                 .map(|ty| FnArgDecl {
                     id: Ident {
                         id: biwac_base::InternedIdent::SELF,

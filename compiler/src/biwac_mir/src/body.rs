@@ -255,10 +255,14 @@ pub enum Callee {
     ///
     /// `genargs` は **trait が宣言した項目**のジェネリック引数への割り当てで、
     /// 単相化が実装側の並びに移し替える。
+    ///
+    /// `trait_genargs` は trait 自身のジェネリック引数 (`Into[A]` の `[A]`)。
+    /// 同じ trait の impl が trait の引数違いで複数ありうるので、単相化はこれも突き合わせて選ぶ。
     TraitAssoc {
         assoc: TraitAssocDefId,
         self_ty: Ty,
         genargs: GenArgs,
+        trait_genargs: Vec<Ty>,
     },
 
     /// 関数を保持する値を通した呼び出し。

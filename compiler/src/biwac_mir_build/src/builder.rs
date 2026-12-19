@@ -30,6 +30,7 @@ pub(crate) fn build_fn(strings: &mut StringPool, def_id: ValDefId, f: &FnDef) ->
             &f.expr_tys,
             &f.var_tys,
             &f.call_genargs,
+            &f.call_trait_genargs,
             &f.body.vars,
         )
         .build(def_id, &f.signature, &f.body, genargs),
@@ -51,6 +52,7 @@ pub(crate) fn build_scene(
             &s.expr_tys,
             &s.var_tys,
             &s.call_genargs,
+            &s.call_trait_genargs,
             &s.body.vars,
         )
         .build(def_id, &s.signature, &s.body, genargs),
@@ -82,6 +84,7 @@ struct BodyBuilder<'a> {
     expr_tys: &'a HashMap<ExprId, Ty>,
     var_tys: &'a HashMap<VarId, Ty>,
     call_genargs: &'a HashMap<ExprId, GenArgs>,
+    call_trait_genargs: &'a HashMap<ExprId, Vec<Ty>>,
 
     locals: Vec<LocalDecl>,
     blocks: Vec<BasicBlockData>,
@@ -104,6 +107,7 @@ impl<'a> BodyBuilder<'a> {
         expr_tys: &'a HashMap<ExprId, Ty>,
         var_tys: &'a HashMap<VarId, Ty>,
         call_genargs: &'a HashMap<ExprId, GenArgs>,
+        call_trait_genargs: &'a HashMap<ExprId, Vec<Ty>>,
         vars: &'a HashMap<VarId, DecledVar>,
     ) -> Self {
         Self {
@@ -111,6 +115,7 @@ impl<'a> BodyBuilder<'a> {
             expr_tys,
             var_tys,
             call_genargs,
+            call_trait_genargs,
             vars,
             locals: Vec::new(),
             blocks: Vec::new(),
@@ -297,6 +302,14 @@ impl<'a> BodyBuilder<'a> {
 
     fn genargs_of(&self, expr_id: ExprId) -> GenArgs {
         self.call_genargs.get(&expr_id).cloned().unwrap_or_default()
+    }
+
+    /// trait 越しの呼び出しの、trait のジェネリック引数 (型推論が記録したもの)。
+    fn trait_genargs_of(&self, expr_id: ExprId) -> Vec<Ty> {
+        self.call_trait_genargs
+            .get(&expr_id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     // ---- 文 ----
@@ -800,6 +813,7 @@ impl<'a> BodyBuilder<'a> {
                             assoc,
                             self_ty: self_ty.clone(),
                             genargs: self.genargs_of(expr.id),
+                            trait_genargs: self.trait_genargs_of(expr.id),
                         };
                         (bb, callee, args)
                     }
@@ -818,6 +832,7 @@ impl<'a> BodyBuilder<'a> {
                                 assoc,
                                 self_ty: self.expr_ty(&m.left),
                                 genargs,
+                                trait_genargs: self.trait_genargs_of(expr.id),
                             },
                         };
                         (bb, callee, args)

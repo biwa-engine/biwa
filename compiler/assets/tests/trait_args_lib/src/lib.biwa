@@ -1,0 +1,28 @@
+// 1 つの型に、同じ trait を trait のジェネリック引数違いで実装するライブラリ。
+//
+// 依存元 (`trait_args_user`) が `.biwameta` / `.biwamir` 越しに impl を選ぶ。
+
+import std::convert::Into;
+
+pub struct A { pub v: Int }
+pub struct B { pub v: Int }
+pub struct W { pub v: Int }
+
+impl W: Into[A] {
+  fn into(self) -> A { A { v = self.v } }
+}
+impl W: Into[B] {
+  fn into(self) -> B { B { v = self.v + 1 } }
+}
+
+pub trait Make[T] {
+  fn make(value: T) -> Self;
+}
+impl W: Make[Int] {
+  fn make(value: Int) -> Self { W { v = value } }
+}
+impl W: Make[Bool] {
+  fn make(value: Bool) -> Self {
+    if value { W { v = 1 } } else { W { v = 0 } }
+  }
+}

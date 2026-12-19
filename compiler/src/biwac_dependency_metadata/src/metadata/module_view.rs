@@ -309,6 +309,13 @@ impl PackageModuleView for DepMetadataModuleView {
             let SymbolBody::Fn(ref fn_data) = *assoc_body else {
                 continue;
             };
+            // trait impl の項目は直接は引けない。スコープにある trait を経由してしか引けない
+            // (自パッケージの型と同じ import 規則。名前解決の trait 越しのフォールバックが引く)。
+            // 同じ trait の impl が trait のジェネリック引数違いで複数あると、ここで最初の 1 つを
+            // 返してしまい、引数の型で選べなくなる。
+            if !fn_data.trait_of.0.is_empty() {
+                continue;
+            }
             let assoc_name = self.dep.strings.get(fn_data.name).unwrap_or("");
             if assoc_name == name_str {
                 return Some(ExternalChildRef {
