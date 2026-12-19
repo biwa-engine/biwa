@@ -130,7 +130,10 @@ fn a_comment_marker_inside_an_embedded_string_is_not_a_comment() {
 
 #[test]
 fn a_real_comment_after_an_embedded_string_still_ends_the_line() {
-    assert_eq!(vec!["expr"], shape("$gray(\"// not\") // ここはコメント\n"));
+    assert_eq!(
+        vec!["expr", "text(\n)"],
+        shape("$gray(\"// not\") // ここはコメント\n")
+    );
 }
 
 #[test]
@@ -138,7 +141,7 @@ fn a_quote_in_prose_does_not_open_a_string() {
     // 地の文の `"` はただの文字である。文字列と見てしまうと、
     // 後ろの `//` がコメントだと分からなくなる。
     assert_eq!(
-        vec!["text(彼は \"そうだ\" と言った)"],
+        vec!["text(彼は \"そうだ\" と言った\n)"],
         shape("彼は \"そうだ\" と言った // コメント\n")
     );
 }
@@ -492,4 +495,22 @@ fn an_argument_list_that_never_closes_is_an_error() {
         parse("    #f(1\n    a\n"),
         Err(NovelParseError::InvalidLineEnd { .. })
     ));
+}
+
+// ---- 行末コメント ----
+//
+// 行コメントは行の終わりまでを消すだけで、行 (の改行) は消さない。
+
+#[test]
+fn a_trailing_comment_keeps_the_line_break() {
+    assert_eq!(vec!["text(a\n)", "text(b\n)"], shape("    a // c\n    b\n"));
+    // コメントの前の空白は本文ではない。
+    assert_eq!(vec!["text(a\n)"], shape("    a    // c\n"));
+    // `>>` の後ろでも同じ。
+    assert_eq!(vec!["text(a \n)", "wait"], shape("    a >> // c\n"));
+}
+
+#[test]
+fn a_wait_only_line_with_a_comment_writes_nothing() {
+    assert_eq!(vec!["wait"], shape("    >> // c\n"));
 }

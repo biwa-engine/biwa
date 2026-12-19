@@ -19,6 +19,10 @@ pub(crate) struct NovelLineHandler {
     end_idx: usize,
     kind: NovelLineKind,
     last_token_continues_over_line: bool,
+    // 行末コメントを切り落としたために、範囲の外に出てしまった地の文の改行があるか。
+    // 範囲はソースの連続したバイト列なので、コメントの後ろの改行は範囲に入れられない。
+    // 地の文はこれを見て改行を書き足す (`text // c` が次の行とつながらないように)。
+    newline_cut_by_comment: bool,
 }
 
 impl NovelLineHandler {
@@ -28,7 +32,13 @@ impl NovelLineHandler {
             end_idx,
             kind,
             last_token_continues_over_line: false,
+            newline_cut_by_comment: false,
         }
+    }
+
+    #[inline]
+    pub(crate) fn newline_cut_by_comment(&self) -> bool {
+        self.newline_cut_by_comment
     }
 
     #[inline]
@@ -175,16 +185,18 @@ impl<'src> NovelSourceStream<'src> {
                 NovelLineKind::RawNovel => LineMode::Novel,
                 _ => LineMode::Code,
             };
-            let next_line = match find_line_comment(trimmed_next_line, mode) {
-                Some(at) => trimmed_next_line[..at].trim_end(),
-                None => trimmed_next_line,
+            let (next_line, comment_cut) = match find_line_comment(trimmed_next_line, mode) {
+                Some(at) => (trimmed_next_line[..at].trim_end(), true),
+                None => (trimmed_next_line, false),
             };
 
-            let line_handler = NovelLineHandler::new(
+            let mut line_handler = NovelLineHandler::new(
                 self.next_line_begin_idx + start_trimmed_len,
                 self.next_line_begin_idx + start_trimmed_len + next_line.len(),
                 kind,
             );
+            line_handler.newline_cut_by_comment =
+                kind == NovelLineKind::RawNovel && comment_cut && raw_next_line.ends_with('\n');
 
             self.next_line_begin_idx += raw_next_line.len();
             self.current_line = line_handler.clone();
