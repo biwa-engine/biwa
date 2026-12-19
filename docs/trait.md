@@ -1566,7 +1566,7 @@ well-formedness のパスが要る。
 ## 今回やらないこと
 
 - 既定実装 (trait の項目に本体を書く)
-- 関連型 (`type Item;`)
+- 関連型 (`type Item;`) ← 後で入った (「関連型」の節)
 - blanket impl (`impl[T] T: Foo`)
 - `[T as Gyao]::guee()` の明示的な曖昧さ解消構文
 - `dyn` 相当 (動的ディスパッチ)。biwa の trait は常に静的に解決される
@@ -1633,3 +1633,52 @@ Rust と同じく、trait のジェネリック引数が重ならなければ同
   (依存の trait のメソッドを制限越しに呼ぶと型推論が panic する)。
 - 外部パッケージの型の関連項目をパスで引くとき (`lookup_assoc`)、trait impl の項目まで直接引けていた。
   自パッケージの型と同じく、trait 越しのフォールバックからしか引けないようにした。
+
+## 関連型
+
+```biwa
+trait Iterator {
+  type Item;
+  fn next(self) -> Option[Self::Item];
+}
+trait Iterable {
+  type Iter: Iterator;          // 制限を書ける (`&&` で複数)
+  fn iter(self) -> Self::Iter;
+}
+
+impl[T] Vec[T]: Iterable {
+  type Iter = VecIterator[T];
+  fn iter(self) -> VecIterator[T] { .. }
+}
+
+fn first[C: Iterable](c: C) -> Option[C::Iter::Item] { c.iter().next() }
+```
+
+`for` 文 (`docs/iteration.md`) のために入れた。関連型が要るのは「その型が Self (と trait の引数) の関数である」こと、
+つまり impl が決める出力の型であることを、型検査器に一意性と推論の両方で使わせたいときである。
+呼ぶ側が選ぶ入力の型 (`Into[T]` の `T`) はジェネリック引数のままにする。議論は `~/memo/biwa-for-loop.md`。
+
+### 書き方と規則
+
+- trait: `type Name;` / `type Name: Bound && Bound;`。impl: `type Name = Type;` (trait impl の中だけ)。
+- 射影: `Self::Name` (trait の宣言・trait impl の中)、`T::Name` (T は関数・impl のジェネリック引数)、入れ子 `T::Iter::Item`。
+  `T::Name` の trait は T の制限から、入れ子の外側の名前は内側の関連型の制限から引く。複数の trait が同じ名前を宣言していれば曖昧エラー。
+- trait impl は宣言されたすべての関連型を定義し、宣言に無いものは定義できない。定義は宣言の制限を満たさなければならない。
+- 限界: ジェネリック引数を持つ trait の関連型はまだ射影できない (名前解決が弾く)。表現 (`ProjTy::trait_genargs`) は用意してある。
+  関連型の等式制約 (`Iterator[Item = Int]`) はまだ無い。
+
+### 実装
+
+- HIR は `TyKind::Proj(ProjTy { base, trait_def_id, trait_genargs, assoc_index })`。関連型は名前ではなく trait の中での位置
+  (宣言順) で持つ。パッケージをまたいでも同じ値になり、名前の intern に頼らずに済む (trait の項目の `TraitAssocOwner::index` と同じ)。
+- 名前解決は、すべての trait の関連型の制限を先に解決してから (`resolve_trait_assoc_ty_bounds`)、表 (`TraitAssocTys`) を作って本番のパスに渡す。
+  入れ子の射影の外側の名前は内側の関連型の制限から引くので、どの関数のシグニチャよりも先にすべての trait の関連型の制限が要る。
+  `T::Item` は `resolve_path` (値のパス `T::guee` として読む) より前に `proj_head` で見る。解決した trait と位置は
+  AST (`DefTyp::proj_traits` / `SelfProjTyp::traits`) に残し、lowering が射影を組む。
+- 正規化: 基が具体の型の射影は、その型の trait impl の `type X = ..` に置き換える (impl の対象の型と trait の引数を突き合わせて
+  impl ブロックのジェネリック引数を束縛してから当てはめる)。型推論 (`apply` / `resolve_ty` / `call_embody`)、trait impl のシグニチャ検査、
+  単相化 (`subst_ty`) の 3 か所で行う。基がジェネリック引数なら射影のまま (rigid) 持ち、メソッドと制限の充足は関連型の宣言の制限
+  (`TraitEnv::bounds_of_proj`) から引く。基がまだ型変数の射影との等式は、基が決まってから突き合わせる (`deferred_projections`)。
+- `.biwameta` (形式 19): trait の関連型の宣言 (`DiskTraitData::assoc_tys`、名前と制限を `DiskGenArg` で)、trait impl の定義
+  (`DiskTraitImplData::assoc_tys`、宣言順)、型の `DiskTyKind::Proj` (`genargs = [基, trait]`、`sym_id` が位置)。
+  MIR (形式 5) の型表に `proj` を足した。マングル名は `P <基> <trait> <位置> _` (単相化の後には残らない)。
