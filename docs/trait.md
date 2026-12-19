@@ -19,7 +19,7 @@ enum のときと同じく、まず全体を決めてから段を切る。
 | `DefIdKind`                 | 増えるのは `Trait(TraitDefId)`。第 2 段で `TraitAssoc(TraitAssocDefId)` を足す                              |
 | trait impl の項目の置き場所 | 型の直接 impl と**同じ** `DefinedTyImpl::vals`。`trait_of: Option<TraitDefId>` で区別する                   |
 | 名前ツリー                  | trait impl の項目は `TyNameTree::children` に**載せない**。import 必須の規則がそこで効く                    |
-| 名前の衝突                  | ある型に対する関連名 (直接 impl・trait impl・バリアント) は**すべて一意**でなければならない                 |
+| 名前の衝突                  | ある型に対する関連名 (直接 impl・trait impl・バリアント) は**すべて一意**でなければならない。ただし同じ trait の impl (trait のジェネリック引数違い) どうしは例外 |
 | blanket impl                | 入れない (`impl[T] T: Foo` は禁止)。孤児則だけで重複検査が閉じるのはこの制限のおかげである                  |
 | 既定実装                    | 入れない。trait の項目はシグニチャだけ                                                                      |
 | trait solver の入口         | Rust の trait `TraitEnv` を受け取る。呼ぶ側 (name resolver / type inferrer) がそれぞれ実装する              |
@@ -145,6 +145,10 @@ C が両方 import する、という状況は起こりうる。これは C 側�
 
 将来 `[T as Gyao]::guee()` 構文 (型システムの文書のコメントに既に出ている) を入れれば
 この制限は緩められる。今回は入れない。
+
+**例外: 同じ trait の impl どうし。** `impl W: Into[A]` と `impl W: Into[B]` はどちらも `into` を生やすが、
+衝突にしない。名前は同じ trait の宣言から来るので、どれを呼ぶかは trait のジェネリック引数で決まる
+(「trait のジェネリック引数だけが違う impl」の節)。違う trait どうしの同じ名前は今までどおり禁止。
 
 ### 4. blanket impl を入れない
 
@@ -372,7 +376,8 @@ if !ty_def_id.pkg().is_self() && !trait_def_id.pkg().is_self() {
 
 #### 3. 名前の衝突
 
-判断 3 のとおり、その型にぶら下がる関連名は全部一意である。
+判断 3 のとおり、その型にぶら下がる関連名は全部一意である
+(同じ trait の impl が生やした同じ名前だけは例外)。
 `TyNameTree::children` を引いて、既に何かがあればエラーにする。
 `AssocNameTree::register_assoc` を再利用したいところだが、
 **trait impl の項目を `children` に登録してはならない** (import 規則が効かなくなる) ので、
@@ -549,7 +554,8 @@ pub enum Solved {
 
 4 の適合判定は、既存の直接 impl の探索
 (`TyCtx::get_method_def_id`) と同じく `is_duplicated_for_impl_genarg` を使う。
-重複が禁じられているので、重なるものは高々 1 つしかない。
+重複が禁じられているので、1 つの trait について重なるものは、trait のジェネリック引数違いのものしか残らない。
+それが複数残ったときは `Solved::ByTraitArgs` を返す (「trait のジェネリック引数だけが違う impl」の節)。
 
 `Gen` / `LocGen` の枝が `Solved::Deferred` を返すのは、
 モックのコメントが指摘しているとおり
@@ -725,7 +731,7 @@ package b:  trait Baz { fn bar(self) -> Int; }   impl std::String: Baz { .. }
 ```
 <path>  ::= <pkg> <mod>* <name>                     トップレベル関数 / 型定義
           | <owner> <name>                          関連関数 / メソッド
-          | <owner> "R" <trait-path> <name>         trait impl の項目
+          | <owner> "R" <trait-path> <genargs>? <name>   trait impl の項目
 ```
 
 `R` は今の文法で未使用の大文字で、名前の長さ前置 (数字始まり) とも
@@ -1567,3 +1573,63 @@ well-formedness のパスが要る。
 - スーパートレイト (`trait A: B`)
 - 演算子オーバーロード (`Add` などの lang item 化)
 - ノベル `#` コード行での trait 関連の構文
+
+## trait のジェネリック引数だけが違う impl
+
+```biwa
+impl W: Into[A] { fn into(self) -> A { .. } }
+impl W: Into[B] { fn into(self) -> B { .. } }
+
+let a: A = w.into();   // Into[A] の impl
+let b: B = w.into();   // Into[B] の impl
+let x = w.into();      // エラー: 型が決まらない
+```
+
+Rust と同じく、trait のジェネリック引数が重ならなければ同じ型に同じ trait を複数 impl できる。
+調査と経緯は `~/memo/biwa-trait-impl-generic-overlap.md`。
+
+### 重複
+
+同じ `(対象の型, trait)` の impl どうしで、**対象の型のジェネリック引数と trait のジェネリック引数を
+並べた列**を比べ、全位置が重なりうるときだけ重複とする。判定は直接 impl の同じ名前の項目どうし
+(`AssocNameTree::register_assoc`) と同じ `biwac_hir::genargs_overlap`。
+収集の時点では型エイリアスがまだ展開されていないので、エイリアスは何とでも重なるものとして扱う (安全側)。
+
+位置ごとの判定なので、impl ブロックのジェネリック引数の共有は見ない。
+`impl[T] P[T]: Tr[T]` と `impl P[Int]: Tr[Float]` は本当は重ならないが重複と判定される。
+直接 impl の判定と同じ限界で、誤って許すことはない。
+
+### どの impl を呼ぶか
+
+呼ぶ時点では trait のジェネリック引数はまだ決まっていない (`let a: A = w.into()` の `A` は呼び出しの後で
+単一化される) ので、その場では選ばない。
+
+1. **trait solver**: 候補がすべて同じ trait で 2 つ以上なら `Solved::ByTraitArgs { assoc, trait_def_id }`。
+   候補が 1 つなら今までどおりその場で `Solved::Impl`。
+2. **名前解決**: パス (`W::make(x)`) なら `DefIdKind::TraitAssoc` にして、`T::guee` と同じく
+   `VarIdKind::TraitAssoc { self_ty: W }` に落とす (`self_ty` が具体の型でもよい)。
+3. **型推論**: メソッドなら `MethodTarget::Trait(assoc)`。trait のジェネリック引数は
+   受け手がジェネリック引数なら制限から、具体の型なら**新しい型変数**にする
+   (`FnTyCtx::trait_call_genargs`)。具体の型なら制限 `W: Into[?]` を宿題に積み、推論の最後に
+   その組み合わせの impl が実在するかを見る。型変数が決まらなければ `TypeNotInferable`。
+   決まった引数は式ごとに `call_trait_genargs` に記録する。
+4. **MIR**: `Callee::TraitAssoc` が `trait_genargs` を運ぶ (MIR の版 3 → 4)。
+5. **単相化**: `resolve_trait_assoc` が対象の型引数に加えて `imp.trait_genargs` も突き合わせる。
+   束縛は共有する (`impl[T] W[T]: Into[T]`)。
+
+5 は制限越しの呼び出し (`fn f[C: Into[B]](c: C) { c.into() }`) も直す。以前は trait の型引数を見ずに
+最初の impl を返していたので、impl が 1 つに限られていなければ別の impl を呼ぶところだった。
+
+### マングル名
+
+`<owner> "R" <trait> <genargs>? <name>`。trait の型引数が無いと 2 つの `into` が同じ名前になる。
+番号付けは `<owner>` と共有する (`impl[T] P[T]: Pick[T]` は `..1PIT0_ER..4PickIT0_E4pickE`)。
+外部の項目は `.biwameta` の関数ごとの `trait_of` (`DiskTy`) が型引数まで持っているので、形式は変えていない。
+
+### ついでに直したもの
+
+- 外部パッケージの trait の項目のシグニチャを読むとき、`self` の型 (`Self`) を trait のシンボルで
+  読んでいなかった。`Self` の id が trait の `self_gen` と食い違い、置き換えられずに残る
+  (依存の trait のメソッドを制限越しに呼ぶと型推論が panic する)。
+- 外部パッケージの型の関連項目をパスで引くとき (`lookup_assoc`)、trait impl の項目まで直接引けていた。
+  自パッケージの型と同じく、trait 越しのフォールバックからしか引けないようにした。

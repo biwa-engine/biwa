@@ -202,13 +202,14 @@ struct TextContent {
 
 ここで **2 つの制約にぶつかる**。
 
-#### 制約 A: 1 つの型に `into` は 1 つしか置けない
+#### 制約 A: 1 つの型に `into` は 1 つしか置けない (解消済み)
 
 biwa は「1 つの型にぶら下がる関連名は一意」という規則を持つ
 (`[T as Trait]::foo()` の曖昧さ解消構文がまだ無いため)。
 
-したがって `impl String: Into[Content]` と `impl String: Into[Foo]` は**共存できない**。
-`Into[T]` は当面「その型にとって唯一の変換先」を表すものになる。
+当初はこのため `impl String: Into[Content]` と `impl String: Into[Foo]` が共存できなかった。
+今は同じ trait の impl どうしは例外で、trait のジェネリック引数が重ならなければ共存できる。
+どちらを呼ぶかは結果の型から決まる (`docs/trait.md` の「trait のジェネリック引数だけが違う impl」)。
 
 #### 制約 B: 制限つきジェネリクスは TypeScript で出力できない
 
