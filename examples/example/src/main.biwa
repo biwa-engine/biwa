@@ -585,6 +585,7 @@ scene prologue(g: MyGame) -> MyGame {{
         SoundPosition::center(),
         SoundLoopRange::whole()),
         ms(2000))
+    
     // 本文開始
     Hello, Biwa World!
     こんにちは、Biwaの世界。
@@ -594,10 +595,11 @@ scene prologue(g: MyGame) -> MyGame {{
     $aqua("https://github.com/biwa-engine/") にてオープンソースライセンスで開発されています。
     ゲームの記述に用いられる Biwa言語 はノベルゲームを容易に記述する機能と汎用プログラミング言語に近い機能を併せ持ち、
     初学者にもシナリオは記述しやすく、経験者はライブラリ構築をしやすいことを目指しています。
-    ツールチェーンの充実も目指しており、Biwa CLI(npmみたいな)やLSP(エディタの色付け、文法チェック、補完を支援するやつ)も開発中です。
-    >>
+    ツールチェーンの充実も目指しており、Biwa CLI(npmみたいな)やLSP(エディタの色付け、文法チェック、補完を支援するやつ)も開発中です。 >>
+    
     まあ、そんな説明はともかく。
     とりあえず、デモとして(フリーの拾い絵ですが)美少女が動く様子を見てもらいましょう。 >>
+    
     // 琵琶が右から現れる (足音は右寄りから聞こえる)
     #g.se_play(Sound::new("sounds/se/steps.wav", Volume::db(0.0), SoundPosition::at(0.6, 0.0), SoundLoopRange::whole()))
     #biwa.
@@ -713,6 +715,7 @@ scene ending(g: MyGame) -> MyGame {{
     #g.bgm_stop(ms(1500))
     #g.sound().buses().ambient().stop_all(ms(1500))
     おしまい。 >>
+
     Credit:
     - キャラクターイラスト: 立ち絵素材　女性20（パーカーワンピ） / わたおきば($aqua("https://wataokiba.net/"))
     - 背景イラスト: 田舎道２（日中） / みんちりえ（ $aqua("https://min-chi.material.jp/") ）
