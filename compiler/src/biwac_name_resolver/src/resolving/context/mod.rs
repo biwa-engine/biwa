@@ -21,7 +21,9 @@ pub(crate) trait ResolveCtx {
             TypReprVal::Primitive(PrimTyp::Bool) => Ok(()),
             // `T::Item`、`T::Iter::Item` (先頭がジェネリック引数の射影)。
             // `resolve_path` に渡すと値のパス (`T::guee`) として読まれるので、先に見る。
-            TypReprVal::Defined(def_typ) if let Some((head, bounds)) = self.proj_head(&def_typ.path) => {
+            TypReprVal::Defined(def_typ)
+                if let Some((head, bounds)) = self.proj_head(&def_typ.path) =>
+            {
                 if def_typ.path.segments[0].resolved_id.get().is_none() {
                     def_typ.path.segments[0]
                         .resolved_id

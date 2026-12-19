@@ -35,10 +35,10 @@ pub enum TkKind<'src> {
     KwIf,                  // if
     KwElse,                // else
     KwWhile,               // while
-    KwFor, // for
-    KwIn, // in
-    KwBreak, // break
-    KwContinue, // continue
+    KwFor,                 // for
+    KwIn,                  // in
+    KwBreak,               // break
+    KwContinue,            // continue
     KwReturn,              // return
     KwUint,                // Uint (reserved word of type)
     KwInt,                 // Int (reserved word of type)
@@ -208,10 +208,10 @@ pub enum TkKindName {
     KwIf,                // if
     KwElse,              // else
     KwWhile,             // while
-    KwFor, // for
-    KwIn, // in
-    KwBreak, // break
-    KwContinue, // continue
+    KwFor,               // for
+    KwIn,                // in
+    KwBreak,             // break
+    KwContinue,          // continue
     KwReturn,            // return
     KwUint,              // Uint (reserved word of type)
     KwInt,               // Int (reserved word of type)
@@ -294,8 +294,8 @@ impl TkKind<'_> {
             Self::KwIf => TkKindName::KwIf,      // if
             Self::KwElse => TkKindName::KwElse,  // else
             Self::KwWhile => TkKindName::KwWhile, // while
-            Self::KwFor => TkKindName::KwFor, // for
-            Self::KwIn => TkKindName::KwIn, // in
+            Self::KwFor => TkKindName::KwFor,    // for
+            Self::KwIn => TkKindName::KwIn,      // in
             Self::KwBreak => TkKindName::KwBreak, // break
             Self::KwContinue => TkKindName::KwContinue, // continue
             Self::KwReturn => TkKindName::KwReturn, // return

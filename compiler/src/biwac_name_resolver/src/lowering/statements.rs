@@ -1,6 +1,6 @@
 use biwac_hir::{
-    AssignStmt, BlockStmt, DecledVar, ExprStmt, Ident, IfStmt, MatchStmt, MatchStmtArm, ReturnStmt,
-    ForStmt, Stmt, Ty, TyKind, VarDecl, WhileStmt,
+    AssignStmt, BlockStmt, DecledVar, ExprStmt, ForStmt, Ident, IfStmt, MatchStmt, MatchStmtArm,
+    ReturnStmt, Stmt, Ty, TyKind, VarDecl, WhileStmt,
 };
 
 use crate::ResolveError;

@@ -56,7 +56,13 @@ pub fn lower_scene_values(
             let text = source
                 .and_then(|s| s.src.get(span.begin()..span.end()))
                 .unwrap_or("");
-            scenes.insert(*def_id, SceneVersion { id, version: version_of(text) });
+            scenes.insert(
+                *def_id,
+                SceneVersion {
+                    id,
+                    version: version_of(text),
+                },
+            );
         }
     }
 
@@ -85,7 +91,11 @@ pub fn lower_scene_values(
     ) else {
         return (own, errors);
     };
-    let fns = LangFns { scene_new, scene_chain, chains };
+    let fns = LangFns {
+        scene_new,
+        scene_chain,
+        chains,
+    };
 
     for val in hir.vals.values_mut() {
         match val {
@@ -118,19 +128,32 @@ fn flatten_chain(
     let def = &hir.scene_chains[&id];
     let name = interner.get_str(&def.name.id).unwrap_or("?").to_string();
     if visiting.contains(&id) {
-        return Err(crate::SceneError::ChainCycle { name, span: def.span.clone() });
+        return Err(crate::SceneError::ChainCycle {
+            name,
+            span: def.span.clone(),
+        });
     }
     visiting.push(id);
     let mut out = Vec::new();
     for part in &def.parts {
         let target = match &part.expr {
-            ExprVal::Primary(Primary::Variable(Variable { id: VarIdKind::Fn(t), .. })) => Some(*t),
+            ExprVal::Primary(Primary::Variable(Variable {
+                id: VarIdKind::Fn(t),
+                ..
+            })) => Some(*t),
             _ => None,
         };
         match target {
             Some(t) if scenes.contains_key(&t) => out.push(t),
-            Some(t) if hir.scene_chains.contains_key(&t) => out.extend(flatten_chain(t, hir, scenes, visiting, interner)?),
-            _ => return Err(crate::SceneError::ChainPartNotAScene { name, span: part.span() }),
+            Some(t) if hir.scene_chains.contains_key(&t) => {
+                out.extend(flatten_chain(t, hir, scenes, visiting, interner)?)
+            }
+            _ => {
+                return Err(crate::SceneError::ChainPartNotAScene {
+                    name,
+                    span: part.span(),
+                });
+            }
         }
     }
     visiting.pop();
@@ -213,7 +236,11 @@ fn rewrite_body(body: &mut FnBody, scenes: &HashMap<ValDefId, SceneVersion>, fns
     if let Some(expr) = &body.expr {
         visit_expr(expr, &mut |id| max = max.max(id.value()));
     }
-    let mut cx = Cx { next: max + 1, scenes, fns };
+    let mut cx = Cx {
+        next: max + 1,
+        scenes,
+        fns,
+    };
     for stmt in &mut body.stmts {
         cx.stmt(stmt);
     }
@@ -232,7 +259,10 @@ impl Cx<'_> {
     fn new_expr(&mut self, primary: Primary) -> Expr {
         let id = ExprId::new(self.next);
         self.next += 1;
-        Expr { expr: ExprVal::Primary(primary), id }
+        Expr {
+            expr: ExprVal::Primary(primary),
+            id,
+        }
     }
 
     fn call(&mut self, callee: ValDefId, args: Vec<Expr>, span: Span) -> Expr {
@@ -251,15 +281,22 @@ impl Cx<'_> {
     /// 葉の scene `def_id` の値 `scene_new(id, version, <本体>)`。
     fn scene_value(&mut self, def_id: ValDefId, span: &Span) -> Expr {
         let scene = self.scenes[&def_id].clone();
-        let id = self.new_expr(Primary::Literal(Literal::String(biwac_ast::StringLiteral {
-            val: scene.id,
+        let id = self.new_expr(Primary::Literal(Literal::String(
+            biwac_ast::StringLiteral {
+                val: scene.id,
+                span: span.clone(),
+            },
+        )));
+        let version = self.new_expr(Primary::Literal(Literal::Integer(
+            biwac_ast::IntegerLiteral {
+                val: u64::from(scene.version),
+                span: span.clone(),
+            },
+        )));
+        let body = self.new_expr(Primary::Variable(Variable {
+            id: VarIdKind::Fn(def_id),
             span: span.clone(),
-        })));
-        let version = self.new_expr(Primary::Literal(Literal::Integer(biwac_ast::IntegerLiteral {
-            val: u64::from(scene.version),
-            span: span.clone(),
-        })));
-        let body = self.new_expr(Primary::Variable(Variable { id: VarIdKind::Fn(def_id), span: span.clone() }));
+        }));
         self.call(self.fns.scene_new, vec![id, version, body], span.clone())
     }
 
@@ -329,11 +366,17 @@ impl Cx<'_> {
             && b.op == biwac_ast::BinOperator::SceneChain
         {
             let span = expr.span();
-            let ExprVal::Binary(b) = std::mem::replace(&mut expr.expr, ExprVal::Primary(Primary::Literal(placeholder(&span)))) else {
+            let ExprVal::Binary(b) = std::mem::replace(
+                &mut expr.expr,
+                ExprVal::Primary(Primary::Literal(placeholder(&span))),
+            ) else {
                 unreachable!()
             };
             let call = self.call(self.fns.scene_chain, vec![*b.left, *b.right], span);
-            *expr = Expr { expr: call.expr, id: expr.id };
+            *expr = Expr {
+                expr: call.expr,
+                id: expr.id,
+            };
             return;
         }
 
@@ -352,7 +395,10 @@ impl Cx<'_> {
                 });
             }
             if let Some(value) = acc {
-                *expr = Expr { expr: value.expr, id: expr.id };
+                *expr = Expr {
+                    expr: value.expr,
+                    id: expr.id,
+                };
             }
             return;
         }
@@ -363,14 +409,18 @@ impl Cx<'_> {
             && let Some(scene) = self.scenes.get(&def_id)
         {
             let span = v.span.clone();
-            let id = self.new_expr(Primary::Literal(Literal::String(biwac_ast::StringLiteral {
-                val: scene.id.clone(),
-                span: span.clone(),
-            })));
-            let version = self.new_expr(Primary::Literal(Literal::Integer(biwac_ast::IntegerLiteral {
-                val: u64::from(scene.version),
-                span: span.clone(),
-            })));
+            let id = self.new_expr(Primary::Literal(Literal::String(
+                biwac_ast::StringLiteral {
+                    val: scene.id.clone(),
+                    span: span.clone(),
+                },
+            )));
+            let version = self.new_expr(Primary::Literal(Literal::Integer(
+                biwac_ast::IntegerLiteral {
+                    val: u64::from(scene.version),
+                    span: span.clone(),
+                },
+            )));
             // 本体は、元の式 (scene を関数として指す変数) をそのまま使う。同じ id を引き継ぐと
             // 型推論の表で外側の呼び出しと衝突するので、新しい id にする。
             let body = self.new_expr(Primary::Variable(Variable {
@@ -378,7 +428,10 @@ impl Cx<'_> {
                 span: span.clone(),
             }));
             let call = self.call(self.fns.scene_new, vec![id, version, body], span);
-            *expr = Expr { expr: call.expr, id: expr.id };
+            *expr = Expr {
+                expr: call.expr,
+                id: expr.id,
+            };
         }
     }
 
@@ -437,7 +490,10 @@ impl Cx<'_> {
 
 /// 書き換えの間だけ置く、仮の値。
 fn placeholder(span: &Span) -> Literal {
-    Literal::Integer(biwac_ast::IntegerLiteral { val: 0, span: span.clone() })
+    Literal::Integer(biwac_ast::IntegerLiteral {
+        val: 0,
+        span: span.clone(),
+    })
 }
 
 // ---- 読むだけの走査 (最大の式の id を求める) ----
@@ -507,11 +563,14 @@ fn visit_primary(primary: &Primary, f: &mut impl FnMut(ExprId)) {
             visit_expr(&c.callee, f);
             c.args.iter().for_each(|a| visit_expr(a, f));
         }
-        Primary::Variable(_) | Primary::Literal(Literal::Integer(_))
+        Primary::Variable(_)
+        | Primary::Literal(Literal::Integer(_))
         | Primary::Literal(Literal::Float(_))
         | Primary::Literal(Literal::String(_))
         | Primary::Literal(Literal::Bool(_)) => {}
-        Primary::Literal(Literal::Struct(s)) => s.members.iter().for_each(|(_, m)| visit_expr(m, f)),
+        Primary::Literal(Literal::Struct(s)) => {
+            s.members.iter().for_each(|(_, m)| visit_expr(m, f))
+        }
         Primary::Match(m) => {
             visit_expr(&m.scrutinee, f);
             m.arms.iter().for_each(|a| visit_block_expr(&a.body, f));

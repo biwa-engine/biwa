@@ -234,10 +234,9 @@ impl Decoder<'_> {
             "proj" => {
                 let base = self.ty_ref(toks.get(1).copied().unwrap_or(""))?;
                 let trait_def_id = biwac_span::TraitDefId::new(self.parse_sym(toks.get(2))?);
-                let index: u32 = toks
-                    .get(3)
-                    .and_then(|t| t.parse().ok())
-                    .ok_or_else(|| self.error("projection needs the index of the associated type"))?;
+                let index: u32 = toks.get(3).and_then(|t| t.parse().ok()).ok_or_else(|| {
+                    self.error("projection needs the index of the associated type")
+                })?;
                 let mut trait_genargs = Vec::new();
                 for t in toks.get(4..).unwrap_or(&[]) {
                     trait_genargs.push(self.ty_ref(t)?);

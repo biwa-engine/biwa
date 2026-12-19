@@ -134,10 +134,7 @@ impl<'ctx, C: ResolveCtx> ResolveCtx for FnResolveCtx<'ctx, C> {
         self.ctx.opt_self_ty()
     }
 
-    fn proj_head(
-        &self,
-        path: &biwac_ast::Path,
-    ) -> Option<(DefIdKind, Vec<TraitDefId>)> {
+    fn proj_head(&self, path: &biwac_ast::Path) -> Option<(DefIdKind, Vec<TraitDefId>)> {
         if path.abs_header.is_none() && path.segments.len() >= 2 {
             if let Some(entry) = self.genargs.get(&path.segments[0].ident.id) {
                 return Some((DefIdKind::LocalGen(entry.def_id), entry.bounds.clone()));

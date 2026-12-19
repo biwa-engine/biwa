@@ -514,3 +514,28 @@ fn a_trailing_comment_keeps_the_line_break() {
 fn a_wait_only_line_with_a_comment_writes_nothing() {
     assert_eq!(vec!["wait"], shape("    >> // c\n"));
 }
+
+// ---- #for / #break / #continue ----
+
+#[test]
+fn parses_for_in_scene_code() {
+    let stmts = parse("    #for x in items() {\n        #if x {\n            #continue\n        }\n        $(x)\n        #break\n    }\n")
+        .expect("should parse");
+    let [NovelStmt::For(f)] = stmts.as_slice() else {
+        panic!("expected one for statement: {stmts:?}");
+    };
+    assert!(matches!(
+        f.body.stmts.as_slice(),
+        [
+            NovelStmt::If(_),
+            NovelStmt::ContentPush(_),
+            NovelStmt::ContentPush(_),
+            NovelStmt::Break(_)
+        ]
+    ));
+}
+
+#[test]
+fn an_unclosed_for_is_an_error() {
+    assert!(parse("    #for x in items() {\n        a\n").is_err());
+}

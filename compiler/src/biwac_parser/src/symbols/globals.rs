@@ -160,7 +160,10 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
     /// type Iter: Iterator;
     /// ```
     fn consume_trait_assoc_ty(&mut self) -> Result<biwac_ast::TraitAssocTyDecl, ParseError<'src>> {
-        let begin = self.must_consume_next(vec![TkKindName::KwType])?.span.clone();
+        let begin = self
+            .must_consume_next(vec![TkKindName::KwType])?
+            .span
+            .clone();
         let id = self.consume_identifier()?;
 
         // 制限の書き方はジェネリック引数の制限と同じ (`&&` 区切り)。
@@ -686,14 +689,20 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                     let id = self.consume_identifier()?;
 
                     // "scene" <identifier> "=" <path> ("-->" <path>)* ";"
-                    if self.consume_next_if_match(vec![TkKindName::MarkAssign]).is_some() {
+                    if self
+                        .consume_next_if_match(vec![TkKindName::MarkAssign])
+                        .is_some()
+                    {
                         let mut parts = Vec::new();
                         loop {
                             let path = self.consume_qualified_identifier()?;
                             parts.push(biwac_ast::Exprs::Primary(biwac_ast::Primary::Variable(
                                 biwac_ast::Variable::Path(path),
                             )));
-                            if self.consume_next_if_match(vec![TkKindName::MarkSceneArrow]).is_none() {
+                            if self
+                                .consume_next_if_match(vec![TkKindName::MarkSceneArrow])
+                                .is_none()
+                            {
                                 break;
                             }
                         }
@@ -703,7 +712,10 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                             vis,
                             id,
                             def_id: OnceCell::new(),
-                            args: biwac_ast::ArgDeclList { args: Vec::new(), span: empty.clone() },
+                            args: biwac_ast::ArgDeclList {
+                                args: Vec::new(),
+                                span: empty.clone(),
+                            },
                             rtype: RetTypRepr::Void(empty),
                             stmts: Vec::new(),
                             span: Span::merge(&begin, &end),

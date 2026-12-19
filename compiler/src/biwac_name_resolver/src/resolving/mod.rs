@@ -139,7 +139,9 @@ fn resolve_trait_assoc_ty_bounds(
     }
 
     for (module_name, child) in module.children_ordered() {
-        if let Some(crate::ModuleNameTreeItem::Mod(child_tree)) = module_tree.children.get(module_name) {
+        if let Some(crate::ModuleNameTreeItem::Mod(child_tree)) =
+            module_tree.children.get(module_name)
+        {
             resolve_trait_assoc_ty_bounds(
                 name_tree,
                 pkg_name,
@@ -167,7 +169,12 @@ fn collect_trait_assoc_tys(module: &LoadedModule, out: &mut HashMap<TraitDefId, 
         let decls = trait_def
             .assoc_tys
             .iter()
-            .map(|a| (a.id.id, crate::resolving::context::resolved_trait_ids(&a.bounds)))
+            .map(|a| {
+                (
+                    a.id.id,
+                    crate::resolving::context::resolved_trait_ids(&a.bounds),
+                )
+            })
             .collect();
         out.insert(
             *def_id,

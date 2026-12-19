@@ -1311,7 +1311,14 @@ impl DepMetadata {
                         let ty = item.imp.assoc_tys.get(&i).cloned().unwrap_or_else(|| {
                             biwac_hir::Ty::new(biwac_hir::TyKind::Void, item.imp.span.clone())
                         });
-                        impl_encode_ty(&ty, &ty_to_sym, &empty_gen_ord, &impl_loc_gen, &mod_to_file_idx, &mut ext_syms)
+                        impl_encode_ty(
+                            &ty,
+                            &ty_to_sym,
+                            &empty_gen_ord,
+                            &impl_loc_gen,
+                            &mod_to_file_idx,
+                            &mut ext_syms,
+                        )
                     })
                     .collect(),
             );
@@ -3125,8 +3132,12 @@ impl DepMetadata {
                 };
                 let base =
                     self.impl_disk_ty_to_ty(base, pkg_id, struct_gen_sym_idx, fn_loc_gen_sym_idx);
-                let trait_ref =
-                    self.impl_disk_ty_to_ty(trait_ref, pkg_id, struct_gen_sym_idx, fn_loc_gen_sym_idx);
+                let trait_ref = self.impl_disk_ty_to_ty(
+                    trait_ref,
+                    pkg_id,
+                    struct_gen_sym_idx,
+                    fn_loc_gen_sym_idx,
+                );
                 let TyKind::Defined(trait_ref) = trait_ref.kind else {
                     return biwac_hir::Ty::new(TyKind::Void, Span::dummy());
                 };
@@ -3377,7 +3388,7 @@ fn impl_encode_ty(
     gen_ord: &HashMap<biwac_span::GenDefId, u32>,
     loc_gen_ord: &HashMap<biwac_span::LocalGenDefId, u32>,
     mod_to_file_idx: &HashMap<biwac_base::ModId, DiskFileIndex>,
-    ext: &mut ExtSymBuilder
+    ext: &mut ExtSymBuilder,
 ) -> DiskTy {
     use biwac_hir::TyKind;
     let span = impl_to_disk_span(&ty.span, mod_to_file_idx);
@@ -3432,8 +3443,22 @@ fn impl_encode_ty(
                 }),
                 ty.span.clone(),
             );
-            let base = impl_encode_ty(&p.base, ty_to_sym, gen_ord, loc_gen_ord, mod_to_file_idx, ext);
-            let trait_ref = impl_encode_ty(&trait_ref, ty_to_sym, gen_ord, loc_gen_ord, mod_to_file_idx, ext);
+            let base = impl_encode_ty(
+                &p.base,
+                ty_to_sym,
+                gen_ord,
+                loc_gen_ord,
+                mod_to_file_idx,
+                ext,
+            );
+            let trait_ref = impl_encode_ty(
+                &trait_ref,
+                ty_to_sym,
+                gen_ord,
+                loc_gen_ord,
+                mod_to_file_idx,
+                ext,
+            );
             DiskTy {
                 hdr: DiskTyHeader {
                     kind: DiskTyKind::Proj as u32,

@@ -1104,6 +1104,7 @@ mod tests {
             | "fn_value_capture"
             | "operators"
             | "trait_impl_by_args"
+            | "for_loop"
             | "trait_args_lib" => &["std"],
             "trait_args_user" => &["std", "trait_args_lib"],
             "fn_user" | "fn_user_scene" => &["std", "fn_lib"],
@@ -2368,6 +2369,112 @@ impl Q: Into[A] { fn into(self) -> A { A { v = 0 } } }",
         for (name, body, ok) in cases {
             let result = compile_snippet(
                 &format!("trait_args_{name}"),
+                &snippet_with(&format!("{prelude}{body}")),
+            );
+            assert_eq!(result.is_ok(), ok, "{name}: `{body}`");
+        }
+    }
+
+    /// `for` / `break` / `continue`、関連型、`std::iter`、scene の `#for`。
+    ///
+    /// 値は Node で実行して確かめた (fixture のコメント)。ここでは wasm を作れることと、
+    /// `for` の展開先 (lang item と `Vec` の `Iterable` / `Iterator` の impl) が呼ばれていることを見る。
+    #[test]
+    fn for_loops_and_associated_types() {
+        ensure_fixture_deps("for_loop");
+        let root = Path::new("../../assets/tests/for_loop");
+        with_build_lock(|_| {
+            compile(
+                root.to_path_buf(),
+                BuildOptions {
+                    force_rebuild: true,
+                    emit_mir: false,
+                    target: biwac_base::Target::Wasm,
+                },
+            )
+            .expect("wasm build of for_loop failed");
+        });
+
+        let dir = root
+            .join(biwac_base::BIWA_BUILD_DIRECTORY_NAME)
+            .join(biwac_base::Target::Wasm.build_subdir());
+        let wat = std::fs::read_to_string(dir.join("for_loop.wat")).expect(".wat was not written");
+        for name in [
+            "_ZN3std4iter22iterator_from_iterableE",
+            "_ZN3std4iter13iterator_nextE",
+            "_ZN3std11collections3VecIT0_ER3std4iter8Iterable4iterE",
+            "_ZN3std11collections11VecIteratorIT0_ER3std4iter8Iterator4nextE",
+        ] {
+            assert!(
+                wat.contains(&format!("call ${name}")),
+                "`{name}` is not called:\n{wat}"
+            );
+        }
+    }
+
+    /// ループと関連型の誤りが報告されること。
+    #[test]
+    fn loop_and_associated_type_errors() {
+        let prelude = "import std::option::Option;
+import std::option::Option::None;
+trait It { type Item; fn next(self) -> Option[Self::Item]; }
+trait Its { type Iter: It; fn iter(self) -> Self::Iter; }
+struct C {}
+impl C: It { type Item = Int; fn next(self) -> Option[Int] { None } }
+";
+        // (名前, 本体, 通るか)
+        let cases = [
+            (
+                "ok",
+                "struct D {}\nimpl D: Its { type Iter = C; fn iter(self) -> C { C {} } }",
+                true,
+            ),
+            ("break_outside", "fn f() { break; }", false),
+            (
+                "continue_in_lambda",
+                "fn f() { while TRUE { let g = fn() { continue; }; } }",
+                false,
+            ),
+            ("for_over_int", "fn f() { for x in 5 { } }", false),
+            (
+                "missing_assoc",
+                "struct D {}\nimpl D: It { fn next(self) -> Option[Int] { None } }",
+                false,
+            ),
+            (
+                "unknown_assoc",
+                "struct D {}\nimpl D: It { type Item = Int; type Foo = Int; fn next(self) -> Option[Int] { None } }",
+                false,
+            ),
+            (
+                "assoc_in_inherent_impl",
+                "struct D {}\nimpl D { type Item = Int; }",
+                false,
+            ),
+            (
+                "assoc_signature_mismatch",
+                "struct D {}\nimpl D: It { type Item = Int; fn next(self) -> Option[Bool] { None } }",
+                false,
+            ),
+            (
+                "assoc_bound_unsatisfied",
+                "struct D {}\nimpl D: Its { type Iter = D; fn iter(self) -> D { D {} } }",
+                false,
+            ),
+            (
+                "projection_without_bound",
+                "fn f[T](x: T) -> T::Item { x }",
+                false,
+            ),
+            (
+                "rigid_projection_mismatch",
+                "fn f[I: It](x: I) -> I::Item { x }",
+                false,
+            ),
+        ];
+        for (name, body, ok) in cases {
+            let result = compile_snippet(
+                &format!("loops_{name}"),
                 &snippet_with(&format!("{prelude}{body}")),
             );
             assert_eq!(result.is_ok(), ok, "{name}: `{body}`");

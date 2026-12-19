@@ -12,19 +12,19 @@ pub use symbols::{
         UnOperator, UnaryExpr, Variable, VariantPattern,
     },
     globals::{
-        ArgDecl, ArgDeclList, EnumDef, FnDef, Globals, ImplBlock, ImportDecl, MethodArgDeclList,
-        MethodDef, ModDecl, NativeCode, NativeFnDef, NativeMethodDef, NativeTypeAlias, NovelScene,
-        StructDef, StructMemberDecl, TraitDef, TraitItemArgs, TraitItemDecl, TypeAlias, TypeDef,
-        TraitAssocTyDecl, ImplAssocTyDef,
-        VariantDecl, VariantFieldsDecl, VariantShape, Visibility,
+        ArgDecl, ArgDeclList, EnumDef, FnDef, Globals, ImplAssocTyDef, ImplBlock, ImportDecl,
+        MethodArgDeclList, MethodDef, ModDecl, NativeCode, NativeFnDef, NativeMethodDef,
+        NativeTypeAlias, NovelScene, StructDef, StructMemberDecl, TraitAssocTyDecl, TraitDef,
+        TraitItemArgs, TraitItemDecl, TypeAlias, TypeDef, VariantDecl, VariantFieldsDecl,
+        VariantShape, Visibility,
     },
     novel::{
-        NovelBlockStmt, NovelContent, NovelEndSceneStmt, NovelFlush, NovelIfStmt, NovelForStmt, NovelSceneGotoStmt,
-        NovelStmt,
+        NovelBlockStmt, NovelContent, NovelEndSceneStmt, NovelFlush, NovelForStmt, NovelIfStmt,
+        NovelSceneGotoStmt, NovelStmt,
     },
     statements::{
-        AssignStmt, BlockStmt, ExprStmt, IfStmt, MatchStmt, MatchStmtArm, ReturnStmt, Stmt,
-        VarDecl, WhileStmt, ForStmt,
+        AssignStmt, BlockStmt, ExprStmt, ForStmt, IfStmt, MatchStmt, MatchStmtArm, ReturnStmt,
+        Stmt, VarDecl, WhileStmt,
     },
 };
 pub use types::{

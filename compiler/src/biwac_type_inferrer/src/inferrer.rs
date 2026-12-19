@@ -9,8 +9,7 @@ use biwac_hir::{
     AssocValDefKind, BlockExpr, BlockStmt, Call, CallTarget, DefinedTy, Expr, ExprId, ExprVal,
     FnBody, FnSignature, FnTy, Hir, Ident, InferTy, Literal, MemberAccess, MethodTarget, Pattern,
     PatternFields, Primary, ProjTy, ResolvedVariant, Stmt, StructLiteral, TraitCond, Ty, TyDefKind,
-    TyKind,
-    TyVar, ValDefKind, VarIdKind, VariantCtor, VariantCtorFields, Visibility,
+    TyKind, TyVar, ValDefKind, VarIdKind, VariantCtor, VariantCtorFields, Visibility,
 };
 use biwac_lang_item::LangItem;
 use biwac_span::{GenDefId, LocalGenDefId, Span, TraitAssocDefId, TyDefId, VarId};
@@ -130,7 +129,11 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 let p = ProjTy {
                     base: self.apply_ty(p.base),
                     trait_def_id: p.trait_def_id,
-                    trait_genargs: p.trait_genargs.into_iter().map(|t| self.apply_ty(t)).collect(),
+                    trait_genargs: p
+                        .trait_genargs
+                        .into_iter()
+                        .map(|t| self.apply_ty(t))
+                        .collect(),
                     assoc_index: p.assoc_index,
                 };
                 match self.lookup_assoc_ty(&p) {
@@ -173,7 +176,10 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 continue;
             }
             let def = imp.assoc_tys.get(&p.assoc_index)?.clone();
-            return Some(Ty::new(def.embody_by_loc_gen_ty_id(&bound).kind, p.base.span.clone()));
+            return Some(Ty::new(
+                def.embody_by_loc_gen_ty_id(&bound).kind,
+                p.base.span.clone(),
+            ));
         }
         None
     }
@@ -333,7 +339,10 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             (TyKind::Proj(p1), TyKind::Proj(p2))
                 if p1.trait_def_id == p2.trait_def_id && p1.assoc_index == p2.assoc_index =>
             {
-                let base = Ty::new(self.unify(p1.base.clone(), p2.base.clone())?, p1.base.span.clone());
+                let base = Ty::new(
+                    self.unify(p1.base.clone(), p2.base.clone())?,
+                    p1.base.span.clone(),
+                );
                 let trait_genargs = p1
                     .trait_genargs
                     .iter()
@@ -350,7 +359,8 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             // 基がまだ型変数なので、何の型か決まらない。基が決まってから突き合わせる。
             (TyKind::Proj(p), other) | (other, TyKind::Proj(p)) if contains_infer(&p.base.kind) => {
                 let proj = Ty::new(TyKind::Proj(p), t1.span.clone());
-                self.deferred_projections.push((proj, Ty::new(other.clone(), t2.span.clone())));
+                self.deferred_projections
+                    .push((proj, Ty::new(other.clone(), t2.span.clone())));
                 Ok(other)
             }
             (TyKind::Gen(_), _) | (_, TyKind::Gen(_)) => {
@@ -2731,16 +2741,20 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             opt_ty,
         )?;
         let item_ty = self.apply_ty(item_ty);
-        self.tctx.hir.deps_recorder.borrow_mut().depends_on_ty(&item_ty);
+        self.tctx
+            .hir
+            .deps_recorder
+            .borrow_mut()
+            .depends_on_ty(&item_ty);
         self.vars.insert(f.var, item_ty);
 
         // `Some` の位置とフィールド名。MIR の構築が判別値の比較と取り出しに使う。
-        let enum_def = self
-            .tctx
-            .get_enum_definition(&option_def_id)
-            .ok_or(TyError::MissingLangItem {
-                item: LangItem::Option,
-            })?;
+        let enum_def =
+            self.tctx
+                .get_enum_definition(&option_def_id)
+                .ok_or(TyError::MissingLangItem {
+                    item: LangItem::Option,
+                })?;
         let interner = self.tctx.interner.borrow();
         let (index, some) = enum_def
             .variants
@@ -3100,7 +3114,10 @@ impl<'a> TyCtx<'a> {
                                     && g.bounds.iter().any(|b| {
                                         b.def_id == bound.def_id
                                             && b.genargs.len() == cond_genargs.len()
-                                            && b.genargs.iter().zip(&cond_genargs).all(|(x, y)| x.kind == y.kind)
+                                            && b.genargs
+                                                .iter()
+                                                .zip(&cond_genargs)
+                                                .all(|(x, y)| x.kind == y.kind)
                                     })
                             }),
                             kind if kind.def_id().is_some() => {
@@ -3118,7 +3135,9 @@ impl<'a> TyCtx<'a> {
                                             .iter()
                                             .zip(def_genargs)
                                             .chain(other.trait_genargs.iter().zip(&cond_genargs))
-                                            .all(|(p, a)| match_impl_pattern(&p.kind, &a.kind, &mut bound_map))
+                                            .all(|(p, a)| {
+                                                match_impl_pattern(&p.kind, &a.kind, &mut bound_map)
+                                            })
                                 })
                             }
                             _ => true,

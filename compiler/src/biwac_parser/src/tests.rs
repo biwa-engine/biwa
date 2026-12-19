@@ -928,7 +928,9 @@ mod match_in_statement_blocks {
         let mod_id = ModId::new_in_self(0);
         let mut interner = IdentInterner::new();
         let tokens = biwac_lexer::lex(&mut interner, mod_id, src).unwrap();
-        crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner).try_parse().is_ok()
+        crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner)
+            .try_parse()
+            .is_ok()
     }
 
     #[test]
@@ -936,9 +938,13 @@ mod match_in_statement_blocks {
         assert!(parses(
             "fn f(x: Option[Int]) { let w = TRUE; while w { match x { Some(v) => { w = FALSE; }, None => {} } } }"
         ));
-        assert!(parses("fn f(x: Option[Int]) { if TRUE { match x { Some(v) => { g(v); } _ => {} } } }"));
+        assert!(parses(
+            "fn f(x: Option[Int]) { if TRUE { match x { Some(v) => { g(v); } _ => {} } } }"
+        ));
         // 値を返す `match` も文として書ける (`;` は省ける)。
-        assert!(parses("fn f(x: Option[Int]) { while TRUE { match x { Some(v) => g(v), None => g(0), } } }"));
+        assert!(parses(
+            "fn f(x: Option[Int]) { while TRUE { match x { Some(v) => g(v), None => g(0), } } }"
+        ));
     }
 }
 
@@ -953,8 +959,12 @@ mod scene_chain_definition {
         let mut interner = IdentInterner::new();
         let src = "scene story = prologue --> chapters::one --> ending;";
         let tokens = biwac_lexer::lex(&mut interner, mod_id, src).unwrap();
-        let ast = crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner).try_parse().unwrap();
-        let Globals::NovelScene(scene) = &ast.globals[0] else { panic!("not a scene") };
+        let ast = crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner)
+            .try_parse()
+            .unwrap();
+        let Globals::NovelScene(scene) = &ast.globals[0] else {
+            panic!("not a scene")
+        };
         assert_eq!(scene.chain.as_ref().map(Vec::len), Some(3));
         assert!(scene.stmts.is_empty());
     }
@@ -965,7 +975,90 @@ mod scene_chain_definition {
         let mut interner = IdentInterner::new();
         for src in ["scene s = a --> f(1);", "scene s = a --> b", "scene s = ;"] {
             let tokens = biwac_lexer::lex(&mut interner, mod_id, src).unwrap();
-            assert!(crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner).try_parse().is_err(), "{src}");
+            assert!(
+                crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner)
+                    .try_parse()
+                    .is_err(),
+                "{src}"
+            );
         }
+    }
+}
+
+/// `for` / `break` / `continue` と、関連型の構文。
+mod loops_and_assoc_types {
+    use biwac_ast::{Globals, ModAst, Stmt, TypReprVal};
+    use biwac_base::{IdentInterner, ModId, ModPath};
+
+    fn parse(src: &str) -> Result<ModAst, String> {
+        let mod_id = ModId::new_in_self(0);
+        let mut interner = IdentInterner::new();
+        let tokens = biwac_lexer::lex(&mut interner, mod_id, src).unwrap();
+        crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner)
+            .try_parse()
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    fn fn_stmts(ast: &ModAst) -> &[Stmt] {
+        let Globals::FnDef(f) = &ast.globals[0] else {
+            panic!("not a function")
+        };
+        &f.stmts
+    }
+
+    #[test]
+    fn parses_for_break_and_continue() {
+        let ast = parse("fn f() { for x in v { if x { break; } continue; } }").unwrap();
+        let [Stmt::For(for_stmt)] = fn_stmts(&ast) else {
+            panic!("expected a for statement: {:?}", fn_stmts(&ast))
+        };
+        assert!(matches!(
+            for_stmt.stmts.stmts.as_slice(),
+            [Stmt::If(_), Stmt::Continue(_)]
+        ));
+    }
+
+    #[test]
+    fn the_iterable_is_not_a_struct_literal() {
+        // `v {` は構造体リテラルではなく、本体の始まりである。
+        assert!(parse("fn f() { for x in v {} }").is_ok());
+    }
+
+    #[test]
+    fn rejects_malformed_loops() {
+        for src in [
+            "fn f() { for in v {} }",
+            "fn f() { for x v {} }",
+            "fn f() { break }",
+            "fn f() { continue }",
+        ] {
+            assert!(parse(src).is_err(), "{src}");
+        }
+    }
+
+    #[test]
+    fn parses_associated_types() {
+        let ast = parse(
+            "trait It { type Item; type Iter: A && B; fn next(self) -> Self::Iter::Item; }
+             impl X: It { type Item = Int; type Iter = Y; fn next(self) -> Int { 1 } }",
+        )
+        .unwrap();
+        let Globals::TraitDef(t) = &ast.globals[0] else {
+            panic!("not a trait")
+        };
+        assert_eq!(t.assoc_tys.len(), 2);
+        assert_eq!(t.assoc_tys[1].bounds.len(), 2);
+        let biwac_ast::RetTypRepr::Typ(rty) = &t.items[0].rtype else {
+            panic!("no return type")
+        };
+        let TypReprVal::SelfProj(p) = &rty.val else {
+            panic!("not a projection: {rty:?}")
+        };
+        assert_eq!(p.names.len(), 2);
+
+        let Globals::ImplBlock(i) = &ast.globals[1] else {
+            panic!("not an impl")
+        };
+        assert_eq!(i.assoc_tys.len(), 2);
     }
 }

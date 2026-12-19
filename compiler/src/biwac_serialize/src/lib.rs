@@ -18,16 +18,27 @@ pub const ATTR: &str = "serialize";
 ///
 /// `std_path` は std を指すパスの頭 (std の中なら `package`、それ以外は `std`)。
 pub fn generate(ast: &ModAst, interner: &IdentInterner, std_path: &str) -> Option<String> {
-    let g = Gen { interner, p: std_path };
+    let g = Gen {
+        interner,
+        p: std_path,
+    };
     let mut out = String::new();
     for global in &ast.globals {
-        let Globals::TypeDef(def) = global else { continue };
+        let Globals::TypeDef(def) = global else {
+            continue;
+        };
         match def {
             TypeDef::Struct(s) if s.attrs.has(ATTR, interner) => {
                 let name = g.name(&s.id.id);
                 let params = g.params(s.genargs.as_ref());
-                let fields: Vec<Field> =
-                    s.members.iter().map(|m| Field { name: g.name(&m.id.id), ty: g.ty(&m.typ) }).collect();
+                let fields: Vec<Field> = s
+                    .members
+                    .iter()
+                    .map(|m| Field {
+                        name: g.name(&m.id.id),
+                        ty: g.ty(&m.typ),
+                    })
+                    .collect();
                 out.push_str(&g.struct_impls(&name, &params, &fields));
             }
             TypeDef::Enum(e) if e.attrs.has(ATTR, interner) => {
@@ -44,7 +55,12 @@ pub fn generate(ast: &ModAst, interner: &IdentInterner, std_path: &str) -> Optio
                                 Shape::Tuple(fs.iter().map(|(_, t)| g.ty(t)).collect())
                             }
                             VariantFieldsDecl::Struct(fs) => Shape::Named(
-                                fs.iter().map(|(id, t)| Field { name: g.name(&id.id), ty: g.ty(t) }).collect(),
+                                fs.iter()
+                                    .map(|(id, t)| Field {
+                                        name: g.name(&id.id),
+                                        ty: g.ty(t),
+                                    })
+                                    .collect(),
                             ),
                         },
                     })
@@ -81,9 +97,14 @@ impl Shape {
     fn fields(&self) -> Vec<Field> {
         match self {
             Shape::Unit => Vec::new(),
-            Shape::Tuple(tys) => {
-                tys.iter().enumerate().map(|(i, ty)| Field { name: format!("_{i}"), ty: ty.clone() }).collect()
-            }
+            Shape::Tuple(tys) => tys
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| Field {
+                    name: format!("_{i}"),
+                    ty: ty.clone(),
+                })
+                .collect(),
             Shape::Named(fields) => fields.clone(),
         }
     }
@@ -121,12 +142,23 @@ impl Gen<'_> {
             }
             TypReprVal::Defined(d) => {
                 let mut s = match &d.path.abs_header {
-                    Some(biwac_ast::symbols::AbsolutePathHeader::Package(_)) => "package::".to_string(),
-                    Some(biwac_ast::symbols::AbsolutePathHeader::Super { depth, .. }) => "super::".repeat(*depth),
-                    Some(biwac_ast::symbols::AbsolutePathHeader::SelfTyp(_)) => "Self::".to_string(),
+                    Some(biwac_ast::symbols::AbsolutePathHeader::Package(_)) => {
+                        "package::".to_string()
+                    }
+                    Some(biwac_ast::symbols::AbsolutePathHeader::Super { depth, .. }) => {
+                        "super::".repeat(*depth)
+                    }
+                    Some(biwac_ast::symbols::AbsolutePathHeader::SelfTyp(_)) => {
+                        "Self::".to_string()
+                    }
                     None => String::new(),
                 };
-                let segs: Vec<String> = d.path.segments.iter().map(|seg| self.name(&seg.ident.id)).collect();
+                let segs: Vec<String> = d
+                    .path
+                    .segments
+                    .iter()
+                    .map(|seg| self.name(&seg.ident.id))
+                    .collect();
                 s.push_str(&segs.join("::"));
                 if let Some(args) = &d.genargs {
                     let args: Vec<String> = args.iter().map(|a| self.ty(a)).collect();
@@ -144,7 +176,10 @@ impl Gen<'_> {
         }
     }
 
-    fn params(&self, genargs: Option<&biwac_ast::symbols::globals::GenArgsDecl<biwac_span::GenDefId>>) -> Vec<String> {
+    fn params(
+        &self,
+        genargs: Option<&biwac_ast::symbols::globals::GenArgsDecl<biwac_span::GenDefId>>,
+    ) -> Vec<String> {
         genargs
             .map(|g| g.genargs.iter().map(|a| self.name(&a.id.id)).collect())
             .unwrap_or_default()
@@ -156,19 +191,32 @@ impl Gen<'_> {
         if params.is_empty() {
             format!("impl {name}: {p}::serialize::{tr}")
         } else {
-            let bounds: Vec<String> =
-                params.iter().map(|t| format!("{t}: {p}::serialize::{tr}")).collect();
-            format!("impl[{}] {name}[{}]: {p}::serialize::{tr}", bounds.join(", "), params.join(", "))
+            let bounds: Vec<String> = params
+                .iter()
+                .map(|t| format!("{t}: {p}::serialize::{tr}"))
+                .collect();
+            format!(
+                "impl[{}] {name}[{}]: {p}::serialize::{tr}",
+                bounds.join(", "),
+                params.join(", ")
+            )
         }
     }
 
     fn self_ty(&self, name: &str, params: &[String]) -> String {
-        if params.is_empty() { name.to_string() } else { format!("{name}[{}]", params.join(", ")) }
+        if params.is_empty() {
+            name.to_string()
+        } else {
+            format!("{name}[{}]", params.join(", "))
+        }
     }
 
     fn result_ty(&self, name: &str, params: &[String]) -> String {
         let p = self.p;
-        format!("{p}::result::Result[{}, {p}::serialize::DeserializeError]", self.self_ty(name, params))
+        format!(
+            "{p}::result::Result[{}, {p}::serialize::DeserializeError]",
+            self.self_ty(name, params)
+        )
     }
 
     /// `fn serialize[BiwaW: <Serializer>](self, biwa_w: BiwaW)` の頭。
@@ -201,7 +249,9 @@ impl Gen<'_> {
                 "    {p}::serialize::struct_field(biwa_w, \"{f}\");\n    {p}::serialize::write(biwa_w, self.{f});\n"
             ));
         }
-        s.push_str(&format!("    {p}::serialize::struct_end(biwa_w);\n  }}\n}}\n"));
+        s.push_str(&format!(
+            "    {p}::serialize::struct_end(biwa_w);\n  }}\n}}\n"
+        ));
         // Deserialize
         s.push_str(&format!(
             "{} {{\n{}    {p}::serialize::read_struct_begin(biwa_r, \"{name}\");\n",
@@ -211,7 +261,10 @@ impl Gen<'_> {
         s.push_str(&self.read_fields(name, fields, "    ", "_"));
         s.push_str(&format!("    {p}::serialize::read_struct_end(biwa_r);\n"));
         s.push_str(&self.require_fields(name, fields, "    ", "_"));
-        let init: Vec<String> = fields.iter().map(|f| format!("{0} = biwa_s__{0}.take()", f.name)).collect();
+        let init: Vec<String> = fields
+            .iter()
+            .map(|f| format!("{0} = biwa_s__{0}.take()", f.name))
+            .collect();
         s.push_str(&format!(
             "    if {p}::serialize::read_failed(biwa_r) {{ {p}::serialize::read_err(biwa_r) }} else {{ {p}::serialize::read_ok(biwa_r, {name} {{ {} }}) }}\n  }}\n}}\n",
             init.join(", ")
@@ -248,7 +301,12 @@ impl Gen<'_> {
     fn require_fields(&self, owner: &str, fields: &[Field], indent: &str, tag: &str) -> String {
         fields
             .iter()
-            .map(|f| format!("{indent}biwa_s{tag}_{0}.require(biwa_r, \"{owner}\", \"{0}\");\n", f.name))
+            .map(|f| {
+                format!(
+                    "{indent}biwa_s{tag}_{0}.require(biwa_r, \"{owner}\", \"{0}\");\n",
+                    f.name
+                )
+            })
             .collect()
     }
 
@@ -268,16 +326,26 @@ impl Gen<'_> {
                 Shape::Tuple(tys) => format!(
                     "{name}::{}({})",
                     v.name,
-                    (0..tys.len()).map(|i| format!("biwa_v_{i}")).collect::<Vec<_>>().join(", ")
+                    (0..tys.len())
+                        .map(|i| format!("biwa_v_{i}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
                 Shape::Named(named) => format!(
                     "{name}::{} {{ {} }}",
                     v.name,
-                    named.iter().map(|f| format!("{0} = biwa_v{0}", f.name)).collect::<Vec<_>>().join(", ")
+                    named
+                        .iter()
+                        .map(|f| format!("{0} = biwa_v{0}", f.name))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
             };
-            let mut body =
-                format!("{p}::serialize::variant_begin(biwa_w, \"{name}\", \"{}\", {});", v.name, fields.len());
+            let mut body = format!(
+                "{p}::serialize::variant_begin(biwa_w, \"{name}\", \"{}\", {});",
+                v.name,
+                fields.len()
+            );
             for Field { name: f, .. } in &fields {
                 body.push_str(&format!(
                     " {p}::serialize::struct_field(biwa_w, \"{f}\"); {p}::serialize::write(biwa_w, biwa_v{f});"
@@ -306,11 +374,19 @@ impl Gen<'_> {
                 Shape::Unit => owner.clone(),
                 Shape::Tuple(_) => format!(
                     "{owner}({})",
-                    fields.iter().map(|f| format!("biwa_s{tag}_{}.take()", f.name)).collect::<Vec<_>>().join(", ")
+                    fields
+                        .iter()
+                        .map(|f| format!("biwa_s{tag}_{}.take()", f.name))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
                 Shape::Named(named) => format!(
                     "{owner} {{ {} }}",
-                    named.iter().map(|f| format!("{0} = biwa_s{tag}_{0}.take()", f.name)).collect::<Vec<_>>().join(", ")
+                    named
+                        .iter()
+                        .map(|f| format!("{0} = biwa_s{tag}_{0}.take()", f.name))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
             };
             s.push_str(&format!(
@@ -335,7 +411,9 @@ mod tests {
     fn parse(src: &str, interner: &mut IdentInterner) -> ModAst {
         let id = ModId::new_in_self(0);
         let tokens = biwac_lexer::lex(interner, id, src).expect("lex");
-        biwac_parser::Parser::new(id, ModPath::Main, tokens, interner).try_parse().expect("parse")
+        biwac_parser::Parser::new(id, ModPath::Main, tokens, interner)
+            .try_parse()
+            .expect("parse")
     }
 
     #[test]
@@ -356,11 +434,17 @@ struct NotMarked { n: Int }
         let whole = format!("{src}\n{generated}");
         parse(&whole, &mut interner);
 
-        assert!(generated.contains("impl[T: std::serialize::Serialize] State[T]: std::serialize::Serialize"));
+        assert!(
+            generated
+                .contains("impl[T: std::serialize::Serialize] State[T]: std::serialize::Serialize")
+        );
         assert!(generated.contains("Slot[Vec[T]]"));
         assert!(generated.contains("Slot[package::string::String]"));
         assert!(generated.contains("std::serialize::struct_field(biwa_w, \"items\")"));
-        assert!(generated.contains("fn serialize[BiwaW: std::serialize::Serializer](self, biwa_w: BiwaW)"));
+        assert!(
+            generated
+                .contains("fn serialize[BiwaW: std::serialize::Serializer](self, biwa_w: BiwaW)")
+        );
         assert!(generated.contains("Shape::Pair(biwa_v_0, biwa_v_1)"));
         assert!(generated.contains("std::serialize::read_variant_is(biwa_r, \"Named\")"));
         assert!(!generated.contains("NotMarked"));

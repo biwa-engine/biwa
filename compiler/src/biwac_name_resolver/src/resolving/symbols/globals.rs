@@ -352,7 +352,12 @@ impl NameResolve<ModuleResolveCtx<'_>> for biwac_ast::ImplBlock {
         }
         // trait が宣言した関連型は、すべて定義されていなければならない。
         if let Some(trait_def_id) = ctx.trait_def_id() {
-            for name in ctx.mctx().trait_assoc_ty_names(trait_def_id).into_iter().flatten() {
+            for name in ctx
+                .mctx()
+                .trait_assoc_ty_names(trait_def_id)
+                .into_iter()
+                .flatten()
+            {
                 if !self.assoc_tys.iter().any(|a| a.id.id == name) {
                     errors.push(ResolveError::MissingAssocTy {
                         name,

@@ -29,10 +29,10 @@ pub enum NCodeTkKind {
     KwIf,                  // if
     KwElse,                // else
     KwWhile,               // while
-    KwFor, // for
-    KwIn, // in
-    KwBreak, // break
-    KwContinue, // continue
+    KwFor,                 // for
+    KwIn,                  // in
+    KwBreak,               // break
+    KwContinue,            // continue
     KwEndScene,            // endscene
     KwUint,                // Uint (reserved word of type)
     KwInt,                 // Int (reserved word of type)
@@ -99,10 +99,10 @@ pub enum NCodeTkKindName {
     KwIf,                // if
     KwElse,              // else
     KwWhile,             // while
-    KwFor, // for
-    KwIn, // in
-    KwBreak, // break
-    KwContinue, // continue
+    KwFor,               // for
+    KwIn,                // in
+    KwBreak,             // break
+    KwContinue,          // continue
     KwEndScene,          // endscene
     KwUint,              // Uint (reserved word of type)
     KwInt,               // Int (reserved word of type)
@@ -689,8 +689,8 @@ impl NCodeTkKind {
             Self::KwIf => NCodeTkKindName::KwIf,      // if
             Self::KwElse => NCodeTkKindName::KwElse,  // else
             Self::KwWhile => NCodeTkKindName::KwWhile, // while
-            Self::KwFor => NCodeTkKindName::KwFor, // for
-            Self::KwIn => NCodeTkKindName::KwIn, // in
+            Self::KwFor => NCodeTkKindName::KwFor,    // for
+            Self::KwIn => NCodeTkKindName::KwIn,      // in
             Self::KwBreak => NCodeTkKindName::KwBreak, // break
             Self::KwContinue => NCodeTkKindName::KwContinue, // continue
             Self::KwEndScene => NCodeTkKindName::KwEndScene, // endscene

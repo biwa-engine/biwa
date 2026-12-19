@@ -116,7 +116,12 @@ impl<'a> TyCtx<'a> {
                 if let Some(name) = self
                     .get_trait_def(&p.trait_def_id)
                     .and_then(|t| t.assoc_tys.get(p.assoc_index as usize))
-                    .and_then(|a| self.interner.borrow().get_str(&a.name.id).map(str::to_string))
+                    .and_then(|a| {
+                        self.interner
+                            .borrow()
+                            .get_str(&a.name.id)
+                            .map(str::to_string)
+                    })
                 {
                     out.insert((p.trait_def_id, p.assoc_index), name);
                 }
@@ -558,7 +563,10 @@ impl<'a> TyCtx<'a> {
         };
 
         // ジェネリック引数 (と、射影のまま残る関連型) には直接の impl が無い。制限から探す。
-        if matches!(ty.kind, TyKind::LocGen(_) | TyKind::Gen(_) | TyKind::Proj(_)) {
+        if matches!(
+            ty.kind,
+            TyKind::LocGen(_) | TyKind::Gen(_) | TyKind::Proj(_)
+        ) {
             return self.solve_method_by_trait(ty, method, module, bounds);
         }
 

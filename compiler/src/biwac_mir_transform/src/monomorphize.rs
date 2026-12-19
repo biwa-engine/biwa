@@ -754,7 +754,11 @@ impl<'a> Collector<'a> {
                 let p = biwac_hir::ProjTy {
                     base: self.subst_ty(&p.base, subst),
                     trait_def_id: p.trait_def_id,
-                    trait_genargs: p.trait_genargs.iter().map(|t| self.subst_ty(t, subst)).collect(),
+                    trait_genargs: p
+                        .trait_genargs
+                        .iter()
+                        .map(|t| self.subst_ty(t, subst))
+                        .collect(),
                     assoc_index: p.assoc_index,
                 };
                 match self.resolve_assoc_ty(&p) {

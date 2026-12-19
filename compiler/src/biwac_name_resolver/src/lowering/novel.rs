@@ -129,7 +129,10 @@ fn build_novel_body(
             id: VarIdKind::Local(game_var),
             span: goto.span.clone(),
         }));
-        lowered_stmts.push(Stmt::Return(ReturnStmt { expr: game, span: goto.span.clone() }));
+        lowered_stmts.push(Stmt::Return(ReturnStmt {
+            expr: game,
+            span: goto.span.clone(),
+        }));
     }
 
     FnBody {

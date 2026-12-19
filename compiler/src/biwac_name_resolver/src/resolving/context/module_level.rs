@@ -137,7 +137,10 @@ impl<'t> ModuleResolveCtx<'t> {
     }
 
     /// trait が宣言した関連型の名前 (宣言順)。自パッケージは表から、外部は `.biwameta` から引く。
-    pub(crate) fn trait_assoc_ty_names(&self, trait_def_id: TraitDefId) -> Vec<Option<InternedIdent>> {
+    pub(crate) fn trait_assoc_ty_names(
+        &self,
+        trait_def_id: TraitDefId,
+    ) -> Vec<Option<InternedIdent>> {
         if trait_def_id.pkg().is_self() {
             return self
                 .trait_assoc_tys

@@ -468,10 +468,9 @@ impl<'a> BodyBuilder<'a> {
             }
 
             Stmt::Break(span) | Stmt::Continue(span) => {
-                let &(continue_bb, break_bb) = self
-                    .loops
-                    .last()
-                    .expect("compiler bug: `break` / `continue` outside of a loop passed name resolution");
+                let &(continue_bb, break_bb) = self.loops.last().expect(
+                    "compiler bug: `break` / `continue` outside of a loop passed name resolution",
+                );
                 let target = if matches!(stmt, Stmt::Break(_)) {
                     break_bb
                 } else {
@@ -1147,7 +1146,11 @@ impl<'a> BodyBuilder<'a> {
             test_bb,
             TerminatorKind::SwitchInt {
                 discr: Operand::from_local(discr_local),
-                targets: SwitchTargets::new(vec![resolved.some.index as u128], vec![body_bb], exit_bb),
+                targets: SwitchTargets::new(
+                    vec![resolved.some.index as u128],
+                    vec![body_bb],
+                    exit_bb,
+                ),
             },
             span.clone(),
         );
@@ -1157,7 +1160,12 @@ impl<'a> BodyBuilder<'a> {
             .vars
             .get(&f.var)
             .map(|d| d.ty.clone())
-            .unwrap_or_else(|| panic!("compiler bug: the loop variable {:?} is not in the body", f.var));
+            .unwrap_or_else(|| {
+                panic!(
+                    "compiler bug: the loop variable {:?} is not in the body",
+                    f.var
+                )
+            });
         let x_ty = self.var_ty(f.var, &decl_ty);
         let x_local = self.new_local(x_ty.clone(), span.clone());
         self.var_map.insert(f.var, x_local);
@@ -1182,7 +1190,11 @@ impl<'a> BodyBuilder<'a> {
         self.loops.push((head_bb, exit_bb));
         let body_end = self.lower_stmts(body_bb, &f.stmts.stmts);
         self.loops.pop();
-        self.terminate(body_end, TerminatorKind::Goto { target: head_bb }, f.stmts.span.clone());
+        self.terminate(
+            body_end,
+            TerminatorKind::Goto { target: head_bb },
+            f.stmts.span.clone(),
+        );
 
         exit_bb
     }

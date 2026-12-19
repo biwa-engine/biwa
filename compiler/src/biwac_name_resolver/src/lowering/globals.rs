@@ -619,7 +619,10 @@ pub(super) fn lower_impl_block(
                         .assoc_tys
                         .iter()
                         .filter_map(|a| {
-                            Some((*a.index.get()?, ty_from_typ_repr(&a.typ, Some(&self_ty_kind))))
+                            Some((
+                                *a.index.get()?,
+                                ty_from_typ_repr(&a.typ, Some(&self_ty_kind)),
+                            ))
                         })
                         .collect(),
                     span: impl_block.span.clone(),
@@ -1101,7 +1104,8 @@ fn normalize_signature(
             _ => &[],
         };
         for other in &tys.get(&def_id)?.trait_impls {
-            if other.trait_def_id != p.trait_def_id || other.ty_genargs.len() != base_genargs.len() {
+            if other.trait_def_id != p.trait_def_id || other.ty_genargs.len() != base_genargs.len()
+            {
                 continue;
             }
             let mut bound: HashMap<LocalGenDefId, TyKind> = HashMap::new();
@@ -1139,7 +1143,11 @@ fn normalize_signature(
 }
 
 /// impl の対象の型 (`pattern`) を `actual` に突き合わせ、impl ブロックのジェネリック引数を束縛する。
-fn bind_loc_gens(pattern: &TyKind, actual: &TyKind, bound: &mut HashMap<LocalGenDefId, TyKind>) -> bool {
+fn bind_loc_gens(
+    pattern: &TyKind,
+    actual: &TyKind,
+    bound: &mut HashMap<LocalGenDefId, TyKind>,
+) -> bool {
     match (pattern, actual) {
         (TyKind::LocGen(id), _) => match bound.get(id) {
             Some(prev) => prev == actual,

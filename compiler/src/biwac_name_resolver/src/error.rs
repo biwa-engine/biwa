@@ -255,24 +255,41 @@ pub enum ResolveError {
     },
 
     /// 関連型の射影 (`T::Item`) の名前を宣言している trait が無い。
-    AssocTyNotFound { name: biwac_ast::Ident },
+    AssocTyNotFound {
+        name: biwac_ast::Ident,
+    },
     /// 関連型の射影の名前を、複数の trait が宣言している。
     AmbiguousAssocTy {
         name: biwac_ast::Ident,
         candidates: Vec<TraitDefId>,
     },
     /// ジェネリック引数を持つ trait の関連型の射影 (まだ扱えない)。
-    AssocTyOfGenericTraitUnsupported { name: biwac_ast::Ident },
+    AssocTyOfGenericTraitUnsupported {
+        name: biwac_ast::Ident,
+    },
     /// 関連型の射影にジェネリック引数を付けた (`T::Item[Int]`)。
-    GenericArgsOnAssocTy { span: Span },
+    GenericArgsOnAssocTy {
+        span: Span,
+    },
     /// trait impl でない impl に関連型を書いた。
-    AssocTyInInherentImpl { span: Span },
+    AssocTyInInherentImpl {
+        span: Span,
+    },
     /// trait impl が、trait の宣言した関連型を定義していない。
-    MissingAssocTy { name: InternedIdent, span: Span },
+    MissingAssocTy {
+        name: InternedIdent,
+        span: Span,
+    },
     /// trait impl が、trait の宣言していない関連型を定義した。
-    UnknownAssocTy { name: biwac_ast::Ident },
+    UnknownAssocTy {
+        name: biwac_ast::Ident,
+    },
     /// 同じ関連型を 2 回宣言・定義した。
-    DuplicatedAssocTy { name: InternedIdent, span1: Span, span2: Span },
+    DuplicatedAssocTy {
+        name: InternedIdent,
+        span1: Span,
+        span2: Span,
+    },
 
     /// `break` / `continue` がループの外にある (無名関数の本体から外側のループは見えない)。
     LoopControlOutsideLoop {
@@ -857,14 +874,20 @@ impl BiwacError for ResolveError {
             Self::AssocTyNotFound { name } => {
                 let n = ident_str(ctx, &name.id);
                 ctx.diagnostic(format!("No associated type `{n}` is found."))
-                    .label(at(&name.span), "no trait in the bounds declares this associated type")
+                    .label(
+                        at(&name.span),
+                        "no trait in the bounds declares this associated type",
+                    )
                     .print();
             }
 
             Self::AmbiguousAssocTy { name, .. } => {
                 let n = ident_str(ctx, &name.id);
                 ctx.diagnostic(format!("The associated type `{n}` is ambiguous."))
-                    .label(at(&name.span), "more than one trait in the bounds declares it")
+                    .label(
+                        at(&name.span),
+                        "more than one trait in the bounds declares it",
+                    )
                     .print();
             }
 
@@ -898,9 +921,11 @@ impl BiwacError for ResolveError {
 
             Self::UnknownAssocTy { name } => {
                 let n = ident_str(ctx, &name.id);
-                ctx.diagnostic(format!("The trait does not declare the associated type `{n}`."))
-                    .label(at(&name.span), "not declared in the trait")
-                    .print();
+                ctx.diagnostic(format!(
+                    "The trait does not declare the associated type `{n}`."
+                ))
+                .label(at(&name.span), "not declared in the trait")
+                .print();
             }
 
             Self::DuplicatedAssocTy { name, span1, span2 } => {

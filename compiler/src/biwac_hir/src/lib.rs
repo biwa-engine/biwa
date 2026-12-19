@@ -19,12 +19,12 @@ pub use crate::hir::{
         globals::{
             AssocValDefKind, DecledArg, EnumDef, FnArgDecl, FnBody, FnDef, FnSignature, GenArgDef,
             NativeCode, NativeFnArgDecl, NativeFnDef, NativeTypeAliasDef, NovelSceneDef, StructDef,
-            TraitAssocOwner, TraitAssocTyDef, TraitCond, TraitDef, TraitItemDef, TyDefKind, TypeAliasDef,
-            ValDefKind, VariantDef, VariantOwner,
+            TraitAssocOwner, TraitAssocTyDef, TraitCond, TraitDef, TraitItemDef, TyDefKind,
+            TypeAliasDef, ValDefKind, VariantDef, VariantOwner,
         },
         statements::{
-            AssignStmt, BlockStmt, DecledVar, ExprStmt, IfStmt, MatchStmt, MatchStmtArm,
-            NovelSyscallStmt, ReturnStmt, Stmt, VarDecl, WhileStmt, ForStmt, ForResolved,
+            AssignStmt, BlockStmt, DecledVar, ExprStmt, ForResolved, ForStmt, IfStmt, MatchStmt,
+            MatchStmtArm, NovelSyscallStmt, ReturnStmt, Stmt, VarDecl, WhileStmt,
         },
         visibility::{DeclaredVisibility, Visibility, VisibilityScope},
     },
