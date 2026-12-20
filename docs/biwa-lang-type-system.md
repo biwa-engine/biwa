@@ -222,6 +222,20 @@ impl[T: Gyao] Bbb[T] {
 }
 ```
 
+### trait object (`dyn Trait`)
+
+`dyn Trait` は「`Trait` を実装したいずれかの型の値」を表す型である。
+メソッドは実行時に、値と一緒に持っている実装の表 (vtable) から引いて呼ぶ。
+型の違う値を 1 つの列に入れたり (`Vec[dyn Shape]`、`fn total(xs: dyn Shape...)`)、
+実体化を 1 つにまとめたりするのに使う。詳しくは `docs/trait-object.md`。
+
+```biwa
+fn area_of(s: dyn Shape) -> Int { s.area() }
+
+area_of(Square { side = 2 });           // 引数で `dyn Shape` に変換される
+let s = Rect { w = 2, h = 3 } as dyn Shape;
+```
+
 `trait` は、`trait`自体か実装対象の型のいずれかがそのpackageで定義されていれば実装できる。
 つまり、他のpackageで定義された型についても`trait`により独自の関連関数やメソッドを実装を追加可能である。
 

@@ -1569,7 +1569,7 @@ well-formedness のパスが要る。
 - 関連型 (`type Item;`) ← 後で入った (「関連型」の節)
 - blanket impl (`impl[T] T: Foo`)
 - `[T as Gyao]::guee()` の明示的な曖昧さ解消構文
-- `dyn` 相当 (動的ディスパッチ)。biwa の trait は常に静的に解決される
+- `dyn` 相当 (動的ディスパッチ) ← 後で入った (`docs/trait-object.md`)
 - スーパートレイト (`trait A: B`)
 - 演算子オーバーロード (`Add` などの lang item 化)
 - ノベル `#` コード行での trait 関連の構文
