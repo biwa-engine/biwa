@@ -5,6 +5,7 @@
 // テストは wasm を作れることと、展開先の関数が呼ばれていることを確かめる。
 
 import std::collections::Vec;
+import std::collections::Map;
 import std::iter::Iterable;
 import std::option::Option;
 import std::option::Option::Some;
@@ -75,6 +76,36 @@ fn for_nested() -> Int {
     }
   }
   n
+}
+
+// Map は入れた順にキーと値の組を回す。既存のキーへの insert は順番を変えない。
+// 10*1 + 20*2 + 30*3 = 140 に、キーの並び 1, 2, 3 を 1 + 2*10 + 3*100 = 321 として足す: 461
+[[host_export="for_map"]]
+fn for_map() -> Int {
+  let m: Map[Int, Int] = Map::new();
+  m.insert(1, 99);
+  m.insert(2, 20);
+  m.insert(3, 30);
+  m.insert(1, 10);
+  let sum = 0;
+  let order = 0;
+  let scale = 1;
+  for e in m {
+    sum += e.key * e.value;
+    order += e.key * scale;
+    scale *= 10;
+  }
+  sum + order
+}
+
+// Map も Iterable の制限越しに回せる。3
+[[host_export="for_map_generic"]]
+fn for_map_generic() -> Int {
+  let m: Map[Int, Int] = Map::new();
+  m.insert(5, 0);
+  m.insert(6, 0);
+  m.insert(7, 0);
+  count(m)
 }
 
 // ---- while と break / continue ----

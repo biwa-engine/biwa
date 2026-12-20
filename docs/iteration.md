@@ -87,8 +87,26 @@ fn count[C: Iterable](c: C) -> Int {
 }
 ```
 
-いま実装があるのは `Vec[T]` (`VecIterator[T]`、要素は `T`)。`VecIterator[T]` 自身も `Iterable` なので、
-途中まで回したイテレータの続きを `for` で回せる。
+いま実装があるのは次の 2 つ (`std::collections`)。
+
+| 型          | イテレータ          | 要素                     | 順番       |
+| ----------- | ------------------- | ------------------------ | ---------- |
+| `Vec[T]`    | `VecIterator[T]`    | `T`                      | 先頭から   |
+| `Map[K, V]` | `MapIterator[K, V]` | `MapIteratorItem[K, V]`  | 入れた順   |
+
+```biwa
+pub struct MapIteratorItem[K, V] {
+  pub key: K,
+  pub value: V,
+}
+
+for e in scores {        // scores: Map[String, Int]
+  total += e.value;
+}
+```
+
+既にあるキーへの `insert` は順番を変えない。回している途中で足した要素も、位置がまだ来ていなければ回る。
+イテレータ自身も `Iterable` なので、途中まで回したイテレータの続きを `for` で回せる。
 
 「要素が `Int` のイテレータ」を制限として書く方法 (関連型の等式制約 `Iterator[Item = Int]`) はまだ無い。
 

@@ -2404,6 +2404,7 @@ impl Q: Into[A] { fn into(self) -> A { A { v = 0 } } }",
             "_ZN3std4iter13iterator_nextE",
             "_ZN3std11collections3VecIT0_ER3std4iter8Iterable4iterE",
             "_ZN3std11collections11VecIteratorIT0_ER3std4iter8Iterator4nextE",
+            "_ZN3std11collections11MapIteratorIT0_T1_ER3std4iter8Iterator4nextE",
         ] {
             assert!(
                 wat.contains(&format!("call ${name}")),

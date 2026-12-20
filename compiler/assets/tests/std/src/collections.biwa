@@ -257,3 +257,48 @@ impl[K: Eq, V] Map[K, V] {
     }
   }
 }
+
+// `for e in map { .. }` で、キーと値の組を入れた順に回す。
+// 回している途中で `map` に足した組も回る (`Vec` と同じ)。
+//
+// Iterates over the entries of a `Map` in insertion order.
+pub struct MapIterator[K, V] {
+  map: Map[K, V],
+  index: Uint,
+}
+
+// `Map` を回したときの要素 (キーと値の組)。
+//
+// An entry of a `Map`, yielded by `MapIterator`.
+pub struct MapIteratorItem[K, V] {
+  pub key: K,
+  pub value: V,
+}
+
+impl[K, V] Map[K, V]: Iterable {
+  type Iter = MapIterator[K, V];
+  fn iter(self) -> MapIterator[K, V] {
+    MapIterator { map = self, index = 0 }
+  }
+}
+
+impl[K, V] MapIterator[K, V]: Iterator {
+  type Item = MapIteratorItem[K, V];
+  fn next(self) -> Option[MapIteratorItem[K, V]] {
+    match self.map.keys.get(self.index) {
+      Some(key) => {
+        let value = self.map.values.get(self.index).unwrap();
+        self.index += 1;
+        Some(MapIteratorItem { key = key, value = value })
+      },
+      None => None,
+    }
+  }
+}
+
+impl[K, V] MapIterator[K, V]: Iterable {
+  type Iter = MapIterator[K, V];
+  fn iter(self) -> MapIterator[K, V] {
+    self
+  }
+}

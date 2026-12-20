@@ -218,6 +218,7 @@ images.len()
 
 `Map[K, V]` も std の struct で、キーは `std::ops::Eq` で**中身で**比べる (今は線形に探す)。
 `Eq` は `Int` (`Uint`)、`Float`、`Bool`、`String` に実装してある。
+`Map[K, V]` も `Iterable` で、`for e in map { .. }` はキーと値の組 `MapIteratorItem { key, value }` を入れた順に回す。
 
 `Vec::new()` は要素の型が戻り値にしか現れないので、
 関数の中でどこからも決まらないと単相化できない (下記)。
