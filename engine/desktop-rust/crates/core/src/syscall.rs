@@ -33,22 +33,35 @@ pub enum Syscall {
         font: String,
     },
     /// 積まれた content を出し始める。
-    ContentFlush { ui: UiId },
+    ContentFlush {
+        ui: UiId,
+    },
     /// 枠を空にする。
-    ContentClear { ui: UiId },
+    ContentClear {
+        ui: UiId,
+    },
     /// イベント ([`crate::event`]) が来るまで止まり、それを返す。`mask` (`1 << kind` の和) に入るものだけを返す
     /// (入らないものは溜めたまま)。`timeout` [ms] が過ぎたら Timeout。負なら時間切れ無し、0 ならすぐ返る。
-    WaitEvent { timeout: i32, mask: i32 },
+    WaitEvent {
+        timeout: i32,
+        mask: i32,
+    },
     /// MessageArea の文字送りを完了させる。進行中だったかを返す。
-    RevealAll { ui: UiId },
+    RevealAll {
+        ui: UiId,
+    },
     /// MessageArea が文字送りの途中か。
-    IsRevealing { ui: UiId },
+    IsRevealing {
+        ui: UiId,
+    },
     /// sync 印の演出 (canvas と音) を終端にする。進行中だったかを返す。
     CompleteSynced,
     /// sync 印の演出が進行中か。
     HasSynced,
     /// 早送りモードを切り替える (`docs/save-data.md`)。早送りの間は待たず、時間で動くものは終端まで進め、音は鳴らさない。
-    SetSkip { on: bool },
+    SetSkip {
+        on: bool,
+    },
 
     /// canvas にオブジェクトを置く。`id` は vm が採番済み。
     CreateObject {
@@ -63,9 +76,14 @@ pub enum Syscall {
         alpha: i32,
         theta: f32,
     },
-    DeleteObject { id: UiId, after: i32 },
+    DeleteObject {
+        id: UiId,
+        after: i32,
+    },
     /// 出力先の Canvas のオブジェクトをすべて今すぐ消す。
-    ClearCanvas { canvas: UiId },
+    ClearCanvas {
+        canvas: UiId,
+    },
     AddTransition {
         id: UiId,
         param: i32,
@@ -75,10 +93,15 @@ pub enum Syscall {
         after: i32,
         duration: i32,
     },
-    StartTransitions { sync: i32 },
+    StartTransitions {
+        sync: i32,
+    },
 
     /// UI Element を作る。`id` は vm が採番済み。
-    UiCreate { id: UiId, kind: i32 },
+    UiCreate {
+        id: UiId,
+        kind: i32,
+    },
     UiSetProperty {
         id: UiId,
         kind: i32,
@@ -98,29 +121,89 @@ pub enum Syscall {
         f: f32,
         s: String,
     },
-    UiPushChild { parent: UiId, child: UiId },
+    UiPushChild {
+        parent: UiId,
+        child: UiId,
+    },
+    /// Element を子孫ごと木から外して捨てる (ABI 9)。
+    UiDelete {
+        ui: UiId,
+    },
     /// Element にハンドラを預けた。`handle` は vm の表の番号 (関数そのものは vm に残る)。
     /// Element に値を預けた。`handle` は vm の表の番号 (値そのものは vm に残る)。
 
     // --- 音 (`docs/sound.md`)。id は vm が SoundObject / Bus / Effect の空間ごとに採番済み。 ---
     /// バスを作る。
-    SoundBusCreate { bus: u32 },
+    SoundBusCreate {
+        bus: u32,
+    },
     /// バスの effect の列の末尾に、作ってある effect を挿す (繋ぐ前だけ)。
-    SoundBusAddEffect { bus: u32, effect: u32 },
+    SoundBusAddEffect {
+        bus: u32,
+        effect: u32,
+    },
     /// effect を作る (まだどのバスにも挿さない)。
-    SoundEffectCreate { effect: u32, kind: i32, cfg1: i32, cfg2: i32 },
-    SoundBusAttach { bus: u32, parent: u32 },
+    SoundEffectCreate {
+        effect: u32,
+        kind: i32,
+        cfg1: i32,
+        cfg2: i32,
+    },
+    SoundBusAttach {
+        bus: u32,
+        parent: u32,
+    },
     /// 根のバスを出力に繋ぐ。
-    SoundOutputAttach { bus: u32 },
-    SoundBusAddStopAll { bus: u32, after: i32 },
-    SoundBusDelete { bus: u32, after: i32 },
-    SoundBusAddTransition { bus: u32, param: i32, kind: i32, value: f32, after: i32, duration: i32 },
-    SoundBusSetParam { bus: u32, param: i32, value: f32 },
+    SoundOutputAttach {
+        bus: u32,
+    },
+    SoundBusAddStopAll {
+        bus: u32,
+        after: i32,
+    },
+    SoundBusDelete {
+        bus: u32,
+        after: i32,
+    },
+    SoundBusAddTransition {
+        bus: u32,
+        param: i32,
+        kind: i32,
+        value: f32,
+        after: i32,
+        duration: i32,
+    },
+    SoundBusSetParam {
+        bus: u32,
+        param: i32,
+        value: f32,
+    },
     /// effect にものをぶら下げる (duck の key など)。足した順に index が決まる。使わない引数は 0。
-    SoundEffectAddParam { effect: u32, param: i32, i1: i32, i2: i32, f1: f32, f2: f32, f3: f32 },
+    SoundEffectAddParam {
+        effect: u32,
+        param: i32,
+        i1: i32,
+        i2: i32,
+        f1: f32,
+        f2: f32,
+        f3: f32,
+    },
     /// `index` は、effect に 1 つだけあるパラメータなら 0、ぶら下げたもののパラメータならぶら下げた順。
-    SoundEffectAddTransition { effect: u32, param: i32, index: i32, kind: i32, value: f32, after: i32, duration: i32 },
-    SoundEffectSetParam { effect: u32, param: i32, index: i32, value: f32 },
+    SoundEffectAddTransition {
+        effect: u32,
+        param: i32,
+        index: i32,
+        kind: i32,
+        value: f32,
+        after: i32,
+        duration: i32,
+    },
+    SoundEffectSetParam {
+        effect: u32,
+        param: i32,
+        index: i32,
+        value: f32,
+    },
     /// SoundObject を作る。まだ鳴らない。`loop_end_ms` = 0 はファイルの終わり。
     SoundCreate {
         id: u32,
@@ -134,11 +217,27 @@ pub enum Syscall {
         normalize: i32,
     },
     /// 開始を積む。`repeat` = 0 は無限。
-    SoundAddStart { id: u32, after: i32, offset_ms: i32, repeat: i32 },
-    SoundAddStop { id: u32, after: i32 },
-    SoundAddTransition { id: u32, param: i32, kind: i32, value: f32, after: i32, duration: i32 },
-    SoundPreload { path: String },
-
+    SoundAddStart {
+        id: u32,
+        after: i32,
+        offset_ms: i32,
+        repeat: i32,
+    },
+    SoundAddStop {
+        id: u32,
+        after: i32,
+    },
+    SoundAddTransition {
+        id: u32,
+        param: i32,
+        kind: i32,
+        value: f32,
+        after: i32,
+        duration: i32,
+    },
+    SoundPreload {
+        path: String,
+    },
 }
 
 impl Syscall {
@@ -146,7 +245,11 @@ impl Syscall {
     pub fn blocks(&self) -> bool {
         matches!(
             self,
-            Self::WaitEvent { .. } | Self::RevealAll { .. } | Self::IsRevealing { .. } | Self::CompleteSynced | Self::HasSynced
+            Self::WaitEvent { .. }
+                | Self::RevealAll { .. }
+                | Self::IsRevealing { .. }
+                | Self::CompleteSynced
+                | Self::HasSynced
         )
     }
 
@@ -180,6 +283,7 @@ impl Syscall {
             Self::UiSetProperty { .. } => "sys_ui_set_property",
             Self::UiSetPropertyWithString { .. } => "sys_ui_set_property_with_string",
             Self::UiPushChild { .. } => "sys_ui_push_child",
+            Self::UiDelete { .. } => "sys_ui_delete",
             Self::SoundBusCreate { .. } => "sys_sound_bus_create",
             Self::SoundBusAddEffect { .. } => "sys_sound_bus_add_effect",
             Self::SoundEffectCreate { .. } => "sys_sound_effect_create",
@@ -200,5 +304,3 @@ impl Syscall {
         }
     }
 }
-
-

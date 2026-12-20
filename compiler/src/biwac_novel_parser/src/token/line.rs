@@ -204,6 +204,46 @@ impl<'src> NovelSourceStream<'src> {
         }
     }
 
+    // `#select { .. }` の中の次の行を、コードの行として返す (腕の行 `<式> => {` には `#` を付けない)。
+    //
+    // 空行とコメントだけの行は飛ばす。`}` で始まれば BlockClose、それ以外は GeneralCommand にする。
+    // `#` で始まる行はここでは書けないので `Err` に行の span を返す。
+    pub(crate) fn next_line_as_select_arm(&mut self) -> Result<NovelLineOption, Span> {
+        loop {
+            if self.next_line_begin_idx >= self.src.len() {
+                return Ok(self.next_line());
+            }
+            let remain_str = &self.src[self.next_line_begin_idx..];
+            let raw_next_line = match remain_str.find('\n') {
+                Some(line_end_idx) => &remain_str[..=line_end_idx],
+                None => remain_str,
+            };
+            let start_trimmed_line = raw_next_line.trim_start();
+            let start_trimmed_len = raw_next_line.len() - start_trimmed_line.len();
+            let code = match find_line_comment(start_trimmed_line, LineMode::Code) {
+                Some(at) => start_trimmed_line[..at].trim_end(),
+                None => start_trimmed_line.trim_end(),
+            };
+            if code.is_empty() {
+                self.next_line_begin_idx += raw_next_line.len();
+                continue;
+            }
+            let begin = self.next_line_begin_idx + start_trimmed_len;
+            if code.starts_with('#') {
+                return Err(self.span_of(begin, begin + code.len()));
+            }
+            let (kind, skip) = if code.starts_with('}') {
+                (NovelLineKind::BlockClose, 1)
+            } else {
+                (NovelLineKind::GeneralCommand, 0)
+            };
+            let line_handler = NovelLineHandler::new(begin + skip, begin + code.len(), kind);
+            self.next_line_begin_idx += raw_next_line.len();
+            self.current_line = line_handler.clone();
+            return Ok(NovelLineOption::Some(line_handler));
+        }
+    }
+
     // 継続トークンで終わった `#` 行の続きとして、次の行を返す。
     //
     // 空行とコメントだけの行は飛ばす (地の文の行と同じく、区切りのためだけにある)。

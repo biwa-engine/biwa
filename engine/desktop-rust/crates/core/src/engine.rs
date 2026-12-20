@@ -13,14 +13,16 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use crate::canvas::Canvas;
 use crate::content::{Fragment, MessageContent, SizeUnit};
 use crate::draw::{DrawItem, DrawList, RoundedMask};
-use crate::geometry::{Color, Rect, Viewport};
-use crate::image::{ImageHandle, ImageRequest, normalize_asset_path};
 use crate::event::{self, CallValue, Event};
 use crate::font::{FontStack, SharedFontStack};
+use crate::geometry::{Color, Rect, Viewport};
+use crate::image::{ImageHandle, ImageRequest, normalize_asset_path};
 use crate::layout::{LayoutBox, LayoutTree, Layouter};
 use crate::sound::{AudioCommand, Mixer, SoundHandle, SoundRequest};
 use crate::syscall::{Syscall, UiId};
-use crate::text::{DEFAULT_FONT_SIZE, ParagraphStyle, TextAlign, ShapedText, TextShaper, TextSpan, TextStyle};
+use crate::text::{
+    DEFAULT_FONT_SIZE, ParagraphStyle, ShapedText, TextAlign, TextShaper, TextSpan, TextStyle,
+};
 use crate::ui::{Background, ElementKind, LayoutSlot, UiError, UiTree};
 
 /// Message Window の文字の行の高さ (文字の大きさに対する倍率)。TypeScript 版の `line-height: 1.8` と揃える。
@@ -139,7 +141,9 @@ impl Engine {
                 a,
                 font,
             } => {
-                let font = FontStack::parse(&font).map_err(UiError)?.map(SharedFontStack::new);
+                let font = FontStack::parse(&font)
+                    .map_err(UiError)?
+                    .map(SharedFontStack::new);
                 self.content_mut(ui)?.push(Fragment {
                     text,
                     speed,
@@ -176,11 +180,23 @@ impl Engine {
             }
             Syscall::ContentClear { ui } => self.content_mut(ui)?.clear(),
 
-            Syscall::CreateObject { id, canvas, path, layer, x, y, width, height, alpha, theta } => {
+            Syscall::CreateObject {
+                id,
+                canvas,
+                path,
+                layer,
+                x,
+                y,
+                width,
+                height,
+                alpha,
+                theta,
+            } => {
                 if self.ui.kind(canvas) != Some(ElementKind::Canvas) {
                     return Err(UiError(format!("ui element {canvas} is not a Canvas")));
                 }
-                let image = register_image(&mut self.images, &mut self.image_requests, &path).map_err(UiError)?;
+                let image = register_image(&mut self.images, &mut self.image_requests, &path)
+                    .map_err(UiError)?;
                 let values = [
                     f64::from(x),
                     f64::from(y),
@@ -190,11 +206,23 @@ impl Engine {
                     f64::from(theta),
                 ];
                 let natural = self.image_sizes.get(&image).copied();
-                self.canvas.create(id, canvas, image, layer, values, natural).map_err(UiError)?;
+                self.canvas
+                    .create(id, canvas, image, layer, values, natural)
+                    .map_err(UiError)?;
             }
-            Syscall::DeleteObject { id, after } => self.canvas.remove(id, after, self.now).map_err(UiError)?,
+            Syscall::DeleteObject { id, after } => {
+                self.canvas.remove(id, after, self.now).map_err(UiError)?
+            }
             Syscall::ClearCanvas { canvas } => self.canvas.clear(canvas),
-            Syscall::AddTransition { id, param, kind, val_i, val_f, after, duration } => self
+            Syscall::AddTransition {
+                id,
+                param,
+                kind,
+                val_i,
+                val_f,
+                after,
+                duration,
+            } => self
                 .canvas
                 .add_transition(id, param, kind, val_i, val_f, after, duration)
                 .map_err(UiError)?,
@@ -210,41 +238,117 @@ impl Engine {
             }
 
             Syscall::SoundBusCreate { bus } => self.sound.bus_create(bus).map_err(UiError)?,
-            Syscall::SoundBusAddEffect { bus, effect } => self.sound.bus_add_effect(bus, effect).map_err(UiError)?,
-            Syscall::SoundEffectCreate { effect, kind, cfg1, cfg2 } => {
-                self.sound.effect_create(effect, kind, cfg1, cfg2).map_err(UiError)?
+            Syscall::SoundBusAddEffect { bus, effect } => {
+                self.sound.bus_add_effect(bus, effect).map_err(UiError)?
             }
-            Syscall::SoundBusAttach { bus, parent } => self.sound.bus_attach(bus, parent).map_err(UiError)?,
+            Syscall::SoundEffectCreate {
+                effect,
+                kind,
+                cfg1,
+                cfg2,
+            } => self
+                .sound
+                .effect_create(effect, kind, cfg1, cfg2)
+                .map_err(UiError)?,
+            Syscall::SoundBusAttach { bus, parent } => {
+                self.sound.bus_attach(bus, parent).map_err(UiError)?
+            }
             Syscall::SoundOutputAttach { bus } => self.sound.output_attach(bus).map_err(UiError)?,
-            Syscall::SoundBusAddStopAll { bus, after } => self.sound.bus_add_stop_all(bus, after).map_err(UiError)?,
-            Syscall::SoundBusDelete { bus, after } => self.sound.bus_delete(bus, after, self.now).map_err(UiError)?,
-            Syscall::SoundBusAddTransition { bus, param, kind, value, after, duration } => {
-                self.sound.bus_add_transition(bus, param, kind, value, after, duration).map_err(UiError)?
+            Syscall::SoundBusAddStopAll { bus, after } => {
+                self.sound.bus_add_stop_all(bus, after).map_err(UiError)?
             }
-            Syscall::SoundBusSetParam { bus, param, value } => {
-                self.sound.bus_set_param(bus, param, value).map_err(UiError)?
-            }
-            Syscall::SoundEffectAddParam { effect, param, i1, i2, f1, f2, f3 } => {
-                self.sound.effect_add_param(effect, param, i1, i2, f1, f2, f3).map_err(UiError)?
-            }
-            Syscall::SoundEffectAddTransition { effect, param, index, kind, value, after, duration } => {
-                self.sound.effect_add_transition(effect, param, index, kind, value, after, duration).map_err(UiError)?
-            }
-            Syscall::SoundEffectSetParam { effect, param, index, value } => {
-                self.sound.effect_set_param(effect, param, index, value).map_err(UiError)?
-            }
-            Syscall::SoundCreate { id, path, bus, volume_db, x, y, loop_start_ms, loop_end_ms, normalize: _ } => {
+            Syscall::SoundBusDelete { bus, after } => self
+                .sound
+                .bus_delete(bus, after, self.now)
+                .map_err(UiError)?,
+            Syscall::SoundBusAddTransition {
+                bus,
+                param,
+                kind,
+                value,
+                after,
+                duration,
+            } => self
+                .sound
+                .bus_add_transition(bus, param, kind, value, after, duration)
+                .map_err(UiError)?,
+            Syscall::SoundBusSetParam { bus, param, value } => self
+                .sound
+                .bus_set_param(bus, param, value)
+                .map_err(UiError)?,
+            Syscall::SoundEffectAddParam {
+                effect,
+                param,
+                i1,
+                i2,
+                f1,
+                f2,
+                f3,
+            } => self
+                .sound
+                .effect_add_param(effect, param, i1, i2, f1, f2, f3)
+                .map_err(UiError)?,
+            Syscall::SoundEffectAddTransition {
+                effect,
+                param,
+                index,
+                kind,
+                value,
+                after,
+                duration,
+            } => self
+                .sound
+                .effect_add_transition(effect, param, index, kind, value, after, duration)
+                .map_err(UiError)?,
+            Syscall::SoundEffectSetParam {
+                effect,
+                param,
+                index,
+                value,
+            } => self
+                .sound
+                .effect_set_param(effect, param, index, value)
+                .map_err(UiError)?,
+            Syscall::SoundCreate {
+                id,
+                path,
+                bus,
+                volume_db,
+                x,
+                y,
+                loop_start_ms,
+                loop_end_ms,
+                normalize: _,
+            } => {
                 // `normalize` (ラウドネス正規化) は段 2 で入れる。それまでは受け取って捨てる。
                 let sound = self.register_sound(&path).map_err(UiError)?;
-                self.sound.create(id, sound, bus, volume_db, x, y, loop_start_ms, loop_end_ms).map_err(UiError)?
+                self.sound
+                    .create(id, sound, bus, volume_db, x, y, loop_start_ms, loop_end_ms)
+                    .map_err(UiError)?
             }
-            Syscall::SoundAddStart { id, after, offset_ms, repeat } => {
-                self.sound.add_start(id, after, offset_ms, repeat).map_err(UiError)?
+            Syscall::SoundAddStart {
+                id,
+                after,
+                offset_ms,
+                repeat,
+            } => self
+                .sound
+                .add_start(id, after, offset_ms, repeat)
+                .map_err(UiError)?,
+            Syscall::SoundAddStop { id, after } => {
+                self.sound.add_stop(id, after).map_err(UiError)?
             }
-            Syscall::SoundAddStop { id, after } => self.sound.add_stop(id, after).map_err(UiError)?,
-            Syscall::SoundAddTransition { id, param, kind, value, after, duration } => {
-                self.sound.add_transition(id, param, kind, value, after, duration).map_err(UiError)?
-            }
+            Syscall::SoundAddTransition {
+                id,
+                param,
+                kind,
+                value,
+                after,
+                duration,
+            } => self
+                .sound
+                .add_transition(id, param, kind, value, after, duration)
+                .map_err(UiError)?,
             Syscall::SoundPreload { path } => {
                 self.register_sound(&path).map_err(UiError)?;
             }
@@ -255,14 +359,28 @@ impl Engine {
                     self.contents.insert(id, MessageContent::default());
                 }
             }
-            Syscall::UiSetProperty { id, kind, u1, u2, u3, u4, i1, i2, f } => {
-                self.ui.set_property(id, kind, [u1, u2, u3, u4], [i1, i2], f)?;
+            Syscall::UiSetProperty {
+                id,
+                kind,
+                u1,
+                u2,
+                u3,
+                u4,
+                i1,
+                i2,
+                f,
+            } => {
+                self.ui
+                    .set_property(id, kind, [u1, u2, u3, u4], [i1, i2], f)?;
             }
             Syscall::UiSetPropertyWithString { id, kind, s, .. } => {
                 let (images, requests) = (&mut self.images, &mut self.image_requests);
-                self.ui.set_string_property(id, kind, s, &mut |path| register_image(images, requests, path))?;
+                self.ui.set_string_property(id, kind, s, &mut |path| {
+                    register_image(images, requests, path)
+                })?;
             }
             Syscall::UiPushChild { parent, child } => self.ui.push_child(parent, child)?,
+            Syscall::UiDelete { ui } => self.ui.delete(ui)?,
 
             Syscall::WaitEvent { .. }
             | Syscall::RevealAll { .. }
@@ -310,7 +428,10 @@ impl Engine {
                 CallStatus::Done
             }
             Syscall::IsRevealing { ui } => {
-                let r = self.contents.get(&ui).is_some_and(MessageContent::is_revealing);
+                let r = self
+                    .contents
+                    .get(&ui)
+                    .is_some_and(MessageContent::is_revealing);
                 self.call_result = CallValue::Int(i32::from(r));
                 CallStatus::Done
             }
@@ -402,7 +523,11 @@ impl Engine {
             self.push_event(Event::new(event::kind::KEY_UP, key, 0));
         }
         for button in std::mem::take(&mut self.held_buttons) {
-            self.push_event(Event::new(event::kind::CLICK_UP, button | (event::target::NONE << 8), 0));
+            self.push_event(Event::new(
+                event::kind::CLICK_UP,
+                button | (event::target::NONE << 8),
+                0,
+            ));
         }
     }
 
@@ -424,23 +549,43 @@ impl Engine {
             }
             target
         };
-        let kind = if down { event::kind::CLICK_DOWN } else { event::kind::CLICK_UP };
+        let kind = if down {
+            event::kind::CLICK_DOWN
+        } else {
+            event::kind::CLICK_UP
+        };
         self.push_event(self.pointer_event(kind, button, target, x, y));
     }
 
     /// `id` property が `name` の要素を、その中央で押して離す (ヘッドレスの `--inputs click:#name`)。
     /// 描いていなくても使える。その要素が無ければ何もせず `false`。
     pub fn click_element(&mut self, button: i32, name: &str) -> bool {
-        let Some(id) = self.ui.resolve_name(name) else { return false };
+        let Some(id) = self.ui.resolve_name(name) else {
+            return false;
+        };
         let a = button | (event::target::UI << 8);
-        self.push_event(Event { kind: event::kind::CLICK_DOWN, a, b: id as i32, x: 0.0, y: 0.0 });
-        self.push_event(Event { kind: event::kind::CLICK_UP, a, b: id as i32, x: 0.0, y: 0.0 });
+        self.push_event(Event {
+            kind: event::kind::CLICK_DOWN,
+            a,
+            b: id as i32,
+            x: 0.0,
+            y: 0.0,
+        });
+        self.push_event(Event {
+            kind: event::kind::CLICK_UP,
+            a,
+            b: id as i32,
+            x: 0.0,
+            y: 0.0,
+        });
         true
     }
 
     /// ポインタが動いた。ボタンを押したままなら、つかんだ要素に対して `PointerMove` を出す。
     pub fn pointer_move(&mut self, x: f32, y: f32) {
-        let Some(&button) = self.held_buttons.iter().next() else { return };
+        let Some(&button) = self.held_buttons.iter().next() else {
+            return;
+        };
         let target = self.captured;
         self.push_event(self.pointer_event(event::kind::POINTER_MOVE, button, target, x, y));
     }
@@ -461,7 +606,13 @@ impl Engine {
 
     /// 要素の中の座標 (中央が原点、-50〜50、y は上が正) を添えたポインタのイベント。
     fn pointer_event(&self, kind: i32, button: i32, target: Option<UiId>, x: f32, y: f32) -> Event {
-        let rect = target.and_then(|id| self.hits.iter().rev().find(|(h, _)| *h == id).map(|(_, r)| *r));
+        let rect = target.and_then(|id| {
+            self.hits
+                .iter()
+                .rev()
+                .find(|(h, _)| *h == id)
+                .map(|(_, r)| *r)
+        });
         let (cx, cy) = match rect {
             Some(r) if r.width > 0.0 && r.height > 0.0 => (
                 (x - (r.x + r.width / 2.0)) / r.width * 100.0,
@@ -473,7 +624,13 @@ impl Engine {
             Some(id) => (event::target::UI, id as i32),
             None => (event::target::NONE, 0),
         };
-        Event { kind, a: button | (target_kind << 8), b: id, x: cx, y: cy }
+        Event {
+            kind,
+            a: button | (target_kind << 8),
+            b: id,
+            x: cx,
+            y: cy,
+        }
     }
 
     /// 文字送りと sync の演出が終わったら Notify を出す。
@@ -482,15 +639,28 @@ impl Engine {
             .revealing
             .iter()
             .copied()
-            .filter(|id| !self.contents.get(id).is_some_and(MessageContent::is_revealing))
+            .filter(|id| {
+                !self
+                    .contents
+                    .get(id)
+                    .is_some_and(MessageContent::is_revealing)
+            })
             .collect();
         for id in finished {
             self.revealing.remove(&id);
-            self.push_event(Event::new(event::kind::NOTIFY, event::notify::REVEAL_FINISHED, id as i32));
+            self.push_event(Event::new(
+                event::kind::NOTIFY,
+                event::notify::REVEAL_FINISHED,
+                id as i32,
+            ));
         }
         let has_sync = self.has_sync();
         if self.had_sync && !has_sync {
-            self.push_event(Event::new(event::kind::NOTIFY, event::notify::SYNC_FINISHED, 0));
+            self.push_event(Event::new(
+                event::kind::NOTIFY,
+                event::notify::SYNC_FINISHED,
+                0,
+            ));
         }
         self.had_sync = has_sync;
     }
@@ -505,7 +675,11 @@ impl Engine {
         self.canvas.update(self.now);
         self.sound.update(self.now);
         self.notify_finished();
-        if let Some(PendingCall::WaitEvent { remaining: Some(remaining), .. }) = &mut self.call {
+        if let Some(PendingCall::WaitEvent {
+            remaining: Some(remaining),
+            ..
+        }) = &mut self.call
+        {
             *remaining -= delta;
             if *remaining <= 0.0 {
                 self.call_result = CallValue::Event(Event::TIMEOUT);
@@ -516,8 +690,13 @@ impl Engine {
 
     /// 時間で動くものがあるか (無ければ描き直さずに眠ってよい)。
     pub fn is_animating(&self) -> bool {
-        matches!(self.call, Some(PendingCall::WaitEvent { remaining: Some(_), .. }))
-            || self.contents.values().any(MessageContent::is_revealing)
+        matches!(
+            self.call,
+            Some(PendingCall::WaitEvent {
+                remaining: Some(_),
+                ..
+            })
+        ) || self.contents.values().any(MessageContent::is_revealing)
             || self.canvas.is_animating(self.now)
             || self.sound.is_animating(self.now)
     }
@@ -571,14 +750,27 @@ impl Engine {
         areas.sort();
         areas
             .into_iter()
-            .map(|area| self.contents[area].fragments().map(|f| f.text.as_str()).collect::<String>())
+            .map(|area| {
+                self.contents[area]
+                    .fragments()
+                    .map(|f| f.text.as_str())
+                    .collect::<String>()
+            })
             .collect()
     }
 
     /// 1 フレームぶんの描画の指示を組み立てる。
-    pub fn frame(&mut self, viewport: Viewport, shaper: &mut dyn TextShaper, layouter: &mut dyn Layouter) -> DrawList {
+    pub fn frame(
+        &mut self,
+        viewport: Viewport,
+        shaper: &mut dyn TextShaper,
+        layouter: &mut dyn Layouter,
+    ) -> DrawList {
         self.ensure_layout(viewport, shaper, layouter);
-        let mut list = DrawList { clear: Color::BLACK, items: Vec::new() };
+        let mut list = DrawList {
+            clear: Color::BLACK,
+            items: Vec::new(),
+        };
         self.hits.clear();
         let Some(layout) = self.layout.take() else {
             return list;
@@ -588,15 +780,34 @@ impl Engine {
         list
     }
 
-    fn ensure_layout(&mut self, viewport: Viewport, shaper: &mut dyn TextShaper, layouter: &mut dyn Layouter) {
+    fn ensure_layout(
+        &mut self,
+        viewport: Viewport,
+        shaper: &mut dyn TextShaper,
+        layouter: &mut dyn Layouter,
+    ) {
         // 文字は描くときの大きさ (物理ピクセル) で測るので、拡大率も鍵に入れる。
-        let key = (viewport.width.to_bits(), viewport.height.to_bits(), viewport.scale.to_bits());
-        if self.layout.as_ref().is_some_and(|l| l.generation == self.ui.generation() && l.viewport == key) {
+        let key = (
+            viewport.width.to_bits(),
+            viewport.height.to_bits(),
+            viewport.scale.to_bits(),
+        );
+        if self
+            .layout
+            .as_ref()
+            .is_some_and(|l| l.generation == self.ui.generation() && l.viewport == key)
+        {
             return;
         }
         let (tree, slots) = self.ui.layout_tree(viewport);
         let boxes = layouter.layout(&tree, viewport, shaper);
-        self.layout = Some(LayoutCache { generation: self.ui.generation(), viewport: key, tree, slots, boxes });
+        self.layout = Some(LayoutCache {
+            generation: self.ui.generation(),
+            viewport: key,
+            tree,
+            slots,
+            boxes,
+        });
     }
 
     fn draw_layout_node(
@@ -616,21 +827,35 @@ impl Engine {
         match layout.slots[index] {
             LayoutSlot::Root => {}
             LayoutSlot::Element(id) => {
-                let Some(view) = self.ui.node_view(id) else { return };
+                let Some(view) = self.ui.node_view(id) else {
+                    return;
+                };
                 let frame = scaled(b.frame, s);
-                let radius = view.corner_radius.map(|r| r.map_or(0.0, |r| r.resolve(viewport, 0.0) * s));
+                let radius = view
+                    .corner_radius
+                    .map(|r| r.map_or(0.0, |r| r.resolve(viewport, 0.0) * s));
                 let rounded = radius.iter().any(|r| *r > 0.0);
                 let border = view.border.map_or(0.0, |w| w.resolve(viewport, 0.0) * s);
                 match view.background {
-                    Some(Background::Color(color)) if rounded => {
-                        out.push(DrawItem::RoundedRect { rect: frame, color, radius, border: 0.0 })
+                    Some(Background::Color(color)) if rounded => out.push(DrawItem::RoundedRect {
+                        rect: frame,
+                        color,
+                        radius,
+                        border: 0.0,
+                    }),
+                    Some(Background::Color(color)) => {
+                        out.push(DrawItem::Rect { rect: frame, color })
                     }
-                    Some(Background::Color(color)) => out.push(DrawItem::Rect { rect: frame, color }),
                     Some(Background::Image(image)) => self.draw_cover(image, frame, radius, out),
                     None => {}
                 }
                 if border > 0.0 {
-                    out.push(DrawItem::RoundedRect { rect: frame, color: view.border_color, radius, border });
+                    out.push(DrawItem::RoundedRect {
+                        rect: frame,
+                        color: view.border_color,
+                        radius,
+                        border,
+                    });
                 }
                 match view.kind {
                     ElementKind::Image => {
@@ -644,7 +869,9 @@ impl Engine {
                         self.canvas.draw(id, frame, out);
                         out.push(DrawItem::Clip(None));
                     }
-                    ElementKind::MessageArea => self.draw_message_area(id, scaled(b.content, s), viewport, shaper, out),
+                    ElementKind::MessageArea => {
+                        self.draw_message_area(id, scaled(b.content, s), viewport, shaper, out)
+                    }
                     _ => {}
                 }
                 self.hits.push((id, b.frame));
@@ -664,8 +891,16 @@ impl Engine {
     }
 
     /// 画像を `area` いっぱいに、縦横比を保って敷く (`background-size: cover; background-position: center`)。
-    fn draw_cover(&self, image: ImageHandle, area: Rect, radius: [f32; 4], out: &mut Vec<DrawItem>) {
-        let Some(&(w, h)) = self.image_sizes.get(&image) else { return };
+    fn draw_cover(
+        &self,
+        image: ImageHandle,
+        area: Rect,
+        radius: [f32; 4],
+        out: &mut Vec<DrawItem>,
+    ) {
+        let Some(&(w, h)) = self.image_sizes.get(&image) else {
+            return;
+        };
         if w == 0 || h == 0 || area.width <= 0.0 || area.height <= 0.0 {
             return;
         }
@@ -680,7 +915,10 @@ impl Engine {
             rotation: 0.0,
             alpha: 1.0,
             // 角丸の箱なら、角の外も描かない。
-            mask: radius.iter().any(|r| *r > 0.0).then_some(RoundedMask { rect: area, radius }),
+            mask: radius
+                .iter()
+                .any(|r| *r > 0.0)
+                .then_some(RoundedMask { rect: area, radius }),
         });
         out.push(DrawItem::Clip(None));
     }
@@ -697,7 +935,9 @@ impl Engine {
     ) {
         let generation = self.ui.generation();
         let fresh = self.text_shapes.get(&id).is_some_and(|c| {
-            c.generation == generation && c.width == area.width.to_bits() && c.scale == scale.to_bits()
+            c.generation == generation
+                && c.width == area.width.to_bits()
+                && c.scale == scale.to_bits()
         });
         if !fresh {
             let spans: Vec<TextSpan> = text
@@ -705,7 +945,10 @@ impl Engine {
                 .iter()
                 .map(|span| TextSpan {
                     text: span.text.clone(),
-                    style: TextStyle { size: span.style.size * scale, ..span.style.clone() },
+                    style: TextStyle {
+                        size: span.style.size * scale,
+                        ..span.style.clone()
+                    },
                 })
                 .collect();
             // レイアウトが測った幅で折り返す。レイアウトは位置と大きさを論理ピクセルの整数に丸めるので、
@@ -722,7 +965,12 @@ impl Engine {
             );
             self.text_shapes.insert(
                 id,
-                ShapeCache { generation, width: area.width.to_bits(), scale: scale.to_bits(), shaped },
+                ShapeCache {
+                    generation,
+                    width: area.width.to_bits(),
+                    scale: scale.to_bits(),
+                    shaped,
+                },
             );
         }
         // 中央・右寄せは折り返しの幅 (`area.width + slack`) の中で行われるので、足した分 (の半分) だけ戻す。
@@ -750,10 +998,14 @@ impl Engine {
         shaper: &mut dyn TextShaper,
         out: &mut Vec<DrawItem>,
     ) {
-        let Some(content) = self.contents.get(&id) else { return };
+        let Some(content) = self.contents.get(&id) else {
+            return;
+        };
         let s = viewport.scale;
         let fresh = self.message_shapes.get(&id).is_some_and(|c| {
-            c.generation == content.generation() && c.width == area.width.to_bits() && c.scale == s.to_bits()
+            c.generation == content.generation()
+                && c.width == area.width.to_bits()
+                && c.scale == s.to_bits()
         });
         if !fresh {
             // 断片がフォントを指定していなければ MessageArea (とその祖先) のものを受け継ぐ。
@@ -770,16 +1022,23 @@ impl Engine {
                     },
                 })
                 .collect();
-            let shaped =
-                shaper.shape(&spans, ParagraphStyle {
+            let shaped = shaper.shape(
+                &spans,
+                ParagraphStyle {
                     max_width: area.width,
                     line_height: self.ui.line_height(id),
                     align: TextAlign::Left,
                     base_size: DEFAULT_FONT_SIZE * s,
-                });
+                },
+            );
             self.message_shapes.insert(
                 id,
-                ShapeCache { generation: content.generation(), width: area.width.to_bits(), scale: s.to_bits(), shaped },
+                ShapeCache {
+                    generation: content.generation(),
+                    width: area.width.to_bits(),
+                    scale: s.to_bits(),
+                    shaped,
+                },
             );
         }
         for glyph in &self.message_shapes[&id].shaped.glyphs {
@@ -833,7 +1092,12 @@ fn font_size(fragment: &Fragment, viewport: Viewport) -> f32 {
 }
 
 fn scaled(rect: Rect, scale: f32) -> Rect {
-    Rect::new(rect.x * scale, rect.y * scale, rect.width * scale, rect.height * scale)
+    Rect::new(
+        rect.x * scale,
+        rect.y * scale,
+        rect.width * scale,
+        rect.height * scale,
+    )
 }
 
 #[cfg(test)]
@@ -850,7 +1114,12 @@ mod tests {
             for (span, s) in spans.iter().enumerate() {
                 for (i, _) in s.text.chars().enumerate() {
                     glyphs.push(ShapedGlyph {
-                        key: GlyphKey { font: 0, glyph: i as u32, size: 0, weight: 400 },
+                        key: GlyphKey {
+                            font: 0,
+                            glyph: i as u32,
+                            size: 0,
+                            weight: 400,
+                        },
                         x: glyphs.len() as f32 * 10.0,
                         y: 10.0,
                         color: s.style.color,
@@ -859,7 +1128,11 @@ mod tests {
                     });
                 }
             }
-            ShapedText { glyphs, width: 100.0, height: 20.0 }
+            ShapedText {
+                glyphs,
+                width: 100.0,
+                height: 20.0,
+            }
         }
     }
 
@@ -867,9 +1140,20 @@ mod tests {
     struct Full;
 
     impl Layouter for Full {
-        fn layout(&mut self, tree: &LayoutTree, viewport: Viewport, _: &mut dyn TextShaper) -> Vec<LayoutBox> {
+        fn layout(
+            &mut self,
+            tree: &LayoutTree,
+            viewport: Viewport,
+            _: &mut dyn TextShaper,
+        ) -> Vec<LayoutBox> {
             let r = Rect::new(0.0, 0.0, viewport.width, viewport.height);
-            vec![LayoutBox { frame: r, content: r }; tree.nodes.len()]
+            vec![
+                LayoutBox {
+                    frame: r,
+                    content: r
+                };
+                tree.nodes.len()
+            ]
         }
     }
 
@@ -880,9 +1164,18 @@ mod tests {
             Syscall::UiCreate { id: 2, kind: 1 },
             Syscall::UiCreate { id: 3, kind: 8 },
             Syscall::UiCreate { id: 4, kind: 9 },
-            Syscall::UiPushChild { parent: 2, child: 3 },
-            Syscall::UiPushChild { parent: 2, child: 4 },
-            Syscall::UiPushChild { parent: 1, child: 2 },
+            Syscall::UiPushChild {
+                parent: 2,
+                child: 3,
+            },
+            Syscall::UiPushChild {
+                parent: 2,
+                child: 4,
+            },
+            Syscall::UiPushChild {
+                parent: 1,
+                child: 2,
+            },
         ];
         for c in calls {
             e.apply(c).unwrap();
@@ -909,7 +1202,10 @@ mod tests {
 
     fn glyph_count(e: &mut Engine) -> usize {
         let list = e.frame(Viewport::new(1280.0, 720.0, 1.0), &mut Mono, &mut Full);
-        list.items.iter().filter(|i| matches!(i, DrawItem::Glyph { .. })).count()
+        list.items
+            .iter()
+            .filter(|i| matches!(i, DrawItem::Glyph { .. }))
+            .count()
     }
 
     #[test]
@@ -926,8 +1222,18 @@ mod tests {
     #[test]
     fn draws_message_area_background_behind_text() {
         let mut e = engine_with_scene();
-        e.apply(Syscall::UiSetProperty { id: 4, kind: 10, u1: 0, u2: 0, u3: 0, u4: 191, i1: 0, i2: 0, f: 0.0 })
-            .unwrap();
+        e.apply(Syscall::UiSetProperty {
+            id: 4,
+            kind: 10,
+            u1: 0,
+            u2: 0,
+            u3: 0,
+            u4: 191,
+            i1: 0,
+            i2: 0,
+            f: 0.0,
+        })
+        .unwrap();
         push(&mut e, "ab", 0.0);
         e.apply(Syscall::ContentFlush { ui: 4 }).unwrap();
         e.update(0.0);
@@ -936,7 +1242,13 @@ mod tests {
         let full = Rect::new(0.0, 0.0, 2560.0, 1440.0);
         assert_eq!(list.items[0], DrawItem::Clip(Some(full)));
         assert_eq!(list.items[1], DrawItem::Clip(None));
-        assert_eq!(list.items[2], DrawItem::Rect { rect: full, color: Color::rgba(0, 0, 0, 191) });
+        assert_eq!(
+            list.items[2],
+            DrawItem::Rect {
+                rect: full,
+                color: Color::rgba(0, 0, 0, 191)
+            }
+        );
         assert!(matches!(list.items[3], DrawItem::Glyph { .. }));
     }
 
@@ -962,23 +1274,53 @@ mod tests {
         // 溜まっているものはすぐ返る。mask に入らないものは溜めたまま。
         e.key(0x28, true, false);
         e.wheel(1, 0);
-        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: -1, mask: 1 << event::kind::WHEEL }), CallStatus::Done);
+        assert_eq!(
+            e.begin_call(&Syscall::WaitEvent {
+                timeout: -1,
+                mask: 1 << event::kind::WHEEL
+            }),
+            CallStatus::Done
+        );
         assert_eq!(event(&mut e), Event::new(event::kind::WHEEL, 1, 0));
-        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: -1, mask: ALL }), CallStatus::Done);
+        assert_eq!(
+            e.begin_call(&Syscall::WaitEvent {
+                timeout: -1,
+                mask: ALL
+            }),
+            CallStatus::Done
+        );
         assert_eq!(event(&mut e), Event::new(event::kind::KEY_DOWN, 0x28, 0));
         // 何も無ければ待つ。来たら返る。
-        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: -1, mask: ALL }), CallStatus::Pending);
+        assert_eq!(
+            e.begin_call(&Syscall::WaitEvent {
+                timeout: -1,
+                mask: ALL
+            }),
+            CallStatus::Pending
+        );
         e.key(0x28, false, false);
         assert!(e.take_finished_call());
         assert_eq!(event(&mut e), Event::new(event::kind::KEY_UP, 0x28, 0));
         // 時間切れ (エンジン時計)。timeout 0 はすぐ返る。
-        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 100, mask: ALL }), CallStatus::Pending);
+        assert_eq!(
+            e.begin_call(&Syscall::WaitEvent {
+                timeout: 100,
+                mask: ALL
+            }),
+            CallStatus::Pending
+        );
         e.update(60.0);
         assert!(!e.take_finished_call());
         e.update(60.0);
         assert!(e.take_finished_call());
         assert_eq!(event(&mut e), Event::TIMEOUT);
-        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 0, mask: ALL }), CallStatus::Done);
+        assert_eq!(
+            e.begin_call(&Syscall::WaitEvent {
+                timeout: 0,
+                mask: ALL
+            }),
+            CallStatus::Done
+        );
         assert_eq!(event(&mut e), Event::TIMEOUT);
     }
 
@@ -986,7 +1328,13 @@ mod tests {
     fn focus_loss_releases_held_keys_and_events_are_not_queued_outside_a_scene() {
         let mut e = Engine::new();
         e.key(0x04, true, false);
-        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 0, mask: ALL }), CallStatus::Done);
+        assert_eq!(
+            e.begin_call(&Syscall::WaitEvent {
+                timeout: 0,
+                mask: ALL
+            }),
+            CallStatus::Done
+        );
         assert_eq!(event(&mut e), Event::TIMEOUT, "no scene yet");
 
         let mut e = engine_with_scene();
@@ -994,7 +1342,11 @@ mod tests {
         e.key(0x16, true, true);
         e.focus_lost();
         let mut kinds = Vec::new();
-        while e.begin_call(&Syscall::WaitEvent { timeout: 0, mask: ALL }) == CallStatus::Done {
+        while e.begin_call(&Syscall::WaitEvent {
+            timeout: 0,
+            mask: ALL,
+        }) == CallStatus::Done
+        {
             let ev = event(&mut e);
             if ev == Event::TIMEOUT {
                 break;
@@ -1016,10 +1368,22 @@ mod tests {
     fn skip_mode_does_not_wait() {
         let mut e = engine_with_scene();
         e.apply(Syscall::SetSkip { on: true }).unwrap();
-        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 1000, mask: 1 }), CallStatus::Done);
+        assert_eq!(
+            e.begin_call(&Syscall::WaitEvent {
+                timeout: 1000,
+                mask: 1
+            }),
+            CallStatus::Done
+        );
         assert_eq!(event(&mut e), Event::TIMEOUT);
         e.apply(Syscall::SetSkip { on: false }).unwrap();
-        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 1000, mask: 1 }), CallStatus::Pending);
+        assert_eq!(
+            e.begin_call(&Syscall::WaitEvent {
+                timeout: 1000,
+                mask: 1
+            }),
+            CallStatus::Pending
+        );
     }
 
     #[test]
@@ -1028,15 +1392,38 @@ mod tests {
         create_object(&mut e, 10, "a.png");
         e.apply(Syscall::SetSkip { on: true }).unwrap();
         // 早送りの間の発火 (sync 印でもそうでなくても) は、その場で終端まで進む。
-        e.apply(Syscall::AddTransition { id: 10, param: 0, kind: 1, val_i: 0, val_f: 20.0, after: 0, duration: 1000 })
-            .unwrap();
+        e.apply(Syscall::AddTransition {
+            id: 10,
+            param: 0,
+            kind: 1,
+            val_i: 0,
+            val_f: 20.0,
+            after: 0,
+            duration: 1000,
+        })
+        .unwrap();
         e.apply(Syscall::StartTransitions { sync: 0 }).unwrap();
-        assert!(!e.is_animating(), "a free transition fired while skipping must be finished at once");
-        e.apply(Syscall::AddTransition { id: 10, param: 1, kind: 1, val_i: 0, val_f: 20.0, after: 500, duration: 1000 })
-            .unwrap();
+        assert!(
+            !e.is_animating(),
+            "a free transition fired while skipping must be finished at once"
+        );
+        e.apply(Syscall::AddTransition {
+            id: 10,
+            param: 1,
+            kind: 1,
+            val_i: 0,
+            val_f: 20.0,
+            after: 500,
+            duration: 1000,
+        })
+        .unwrap();
         e.apply(Syscall::StartTransitions { sync: 1 }).unwrap();
         assert_eq!(e.begin_call(&Syscall::HasSynced), CallStatus::Done);
-        assert_eq!(int(&mut e), 0, "a sync transition fired while skipping must be finished at once");
+        assert_eq!(
+            int(&mut e),
+            0,
+            "a sync transition fired while skipping must be finished at once"
+        );
         // 早送りを終えても、何も動き出さない。
         e.apply(Syscall::SetSkip { on: false }).unwrap();
         assert!(!e.is_animating());
@@ -1049,16 +1436,31 @@ mod tests {
         let mut e = engine_with_scene();
         push(&mut e, "abcd", 1.0);
         e.apply(Syscall::ContentFlush { ui: 4 }).unwrap();
-        assert_eq!(e.begin_call(&Syscall::IsRevealing { ui: 4 }), CallStatus::Done);
+        assert_eq!(
+            e.begin_call(&Syscall::IsRevealing { ui: 4 }),
+            CallStatus::Done
+        );
         assert_eq!(int(&mut e), 1);
-        assert_eq!(e.begin_call(&Syscall::RevealAll { ui: 4 }), CallStatus::Done);
+        assert_eq!(
+            e.begin_call(&Syscall::RevealAll { ui: 4 }),
+            CallStatus::Done
+        );
         assert_eq!(int(&mut e), 1);
         assert_eq!(glyph_count(&mut e), 4);
-        assert_eq!(e.begin_call(&Syscall::RevealAll { ui: 4 }), CallStatus::Done);
+        assert_eq!(
+            e.begin_call(&Syscall::RevealAll { ui: 4 }),
+            CallStatus::Done
+        );
         assert_eq!(int(&mut e), 0, "nothing left to reveal");
         let mask = 1 << event::kind::NOTIFY;
-        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 0, mask }), CallStatus::Done);
-        assert_eq!(event(&mut e), Event::new(event::kind::NOTIFY, event::notify::REVEAL_FINISHED, 4));
+        assert_eq!(
+            e.begin_call(&Syscall::WaitEvent { timeout: 0, mask }),
+            CallStatus::Done
+        );
+        assert_eq!(
+            event(&mut e),
+            Event::new(event::kind::NOTIFY, event::notify::REVEAL_FINISHED, 4)
+        );
     }
 
     fn create_object(e: &mut Engine, id: u32, path: &str) {
@@ -1123,21 +1525,43 @@ mod tests {
     fn sync_is_queried_completed_and_its_end_is_notified() {
         let mut e = engine_with_scene();
         create_object(&mut e, 10, "a.png");
-        e.apply(Syscall::AddTransition { id: 10, param: 0, kind: 1, val_i: 0, val_f: 20.0, after: 0, duration: 1000 })
-            .unwrap();
+        e.apply(Syscall::AddTransition {
+            id: 10,
+            param: 0,
+            kind: 1,
+            val_i: 0,
+            val_f: 20.0,
+            after: 0,
+            duration: 1000,
+        })
+        .unwrap();
         e.apply(Syscall::StartTransitions { sync: 1 }).unwrap();
         assert_eq!(e.begin_call(&Syscall::HasSynced), CallStatus::Done);
         assert_eq!(int(&mut e), 1);
         let mask = 1 << event::kind::NOTIFY;
-        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: -1, mask }), CallStatus::Pending);
+        assert_eq!(
+            e.begin_call(&Syscall::WaitEvent { timeout: -1, mask }),
+            CallStatus::Pending
+        );
         e.update(500.0);
         assert!(!e.take_finished_call());
         e.update(600.0);
         assert!(e.take_finished_call());
-        assert_eq!(event(&mut e), Event::new(event::kind::NOTIFY, event::notify::SYNC_FINISHED, 0));
+        assert_eq!(
+            event(&mut e),
+            Event::new(event::kind::NOTIFY, event::notify::SYNC_FINISHED, 0)
+        );
 
-        e.apply(Syscall::AddTransition { id: 10, param: 0, kind: 1, val_i: 0, val_f: 0.0, after: 0, duration: 1000 })
-            .unwrap();
+        e.apply(Syscall::AddTransition {
+            id: 10,
+            param: 0,
+            kind: 1,
+            val_i: 0,
+            val_f: 0.0,
+            after: 0,
+            duration: 1000,
+        })
+        .unwrap();
         e.apply(Syscall::StartTransitions { sync: 1 }).unwrap();
         assert_eq!(e.begin_call(&Syscall::CompleteSynced), CallStatus::Done);
         assert_eq!(int(&mut e), 1);
@@ -1150,13 +1574,30 @@ mod tests {
     struct ButtonOnRight;
 
     impl Layouter for ButtonOnRight {
-        fn layout(&mut self, tree: &LayoutTree, viewport: Viewport, _: &mut dyn TextShaper) -> Vec<LayoutBox> {
+        fn layout(
+            &mut self,
+            tree: &LayoutTree,
+            viewport: Viewport,
+            _: &mut dyn TextShaper,
+        ) -> Vec<LayoutBox> {
             let full = Rect::new(0.0, 0.0, viewport.width, viewport.height);
-            let right = Rect::new(viewport.width / 2.0, 0.0, viewport.width / 2.0, viewport.height);
+            let right = Rect::new(
+                viewport.width / 2.0,
+                0.0,
+                viewport.width / 2.0,
+                viewport.height,
+            );
             (0..tree.nodes.len())
                 .map(|i| {
-                    let r = if i == tree.nodes.len() - 1 { right } else { full };
-                    LayoutBox { frame: r, content: r }
+                    let r = if i == tree.nodes.len() - 1 {
+                        right
+                    } else {
+                        full
+                    };
+                    LayoutBox {
+                        frame: r,
+                        content: r,
+                    }
                 })
                 .collect()
         }
@@ -1166,14 +1607,46 @@ mod tests {
     fn with_box_on_right() -> Engine {
         let mut e = engine_with_scene();
         e.apply(Syscall::UiCreate { id: 5, kind: 2 }).unwrap();
-        e.apply(Syscall::UiPushChild { parent: 2, child: 5 }).unwrap();
-        e.frame(Viewport::new(100.0, 100.0, 1.0), &mut Mono, &mut ButtonOnRight);
+        e.apply(Syscall::UiPushChild {
+            parent: 2,
+            child: 5,
+        })
+        .unwrap();
+        e.frame(
+            Viewport::new(100.0, 100.0, 1.0),
+            &mut Mono,
+            &mut ButtonOnRight,
+        );
         e
     }
 
     fn next_event(e: &mut Engine) -> Event {
-        assert_eq!(e.begin_call(&Syscall::WaitEvent { timeout: 0, mask: ALL }), CallStatus::Done);
+        assert_eq!(
+            e.begin_call(&Syscall::WaitEvent {
+                timeout: 0,
+                mask: ALL
+            }),
+            CallStatus::Done
+        );
         event(e)
+    }
+
+    #[test]
+    fn delete_removes_the_element_and_its_descendants() {
+        let mut e = with_box_on_right();
+        e.apply(Syscall::UiCreate { id: 6, kind: 2 }).unwrap();
+        e.apply(Syscall::UiPushChild {
+            parent: 5,
+            child: 6,
+        })
+        .unwrap();
+        e.apply(Syscall::UiDelete { ui: 5 }).unwrap();
+        assert!(e.ui.kind(5).is_none());
+        assert!(e.ui.kind(6).is_none());
+        // 親 (ScenePage) は残る。
+        assert!(e.ui.kind(2).is_some());
+        // 消したものはもう消せない。
+        assert!(e.apply(Syscall::UiDelete { ui: 5 }).is_err());
     }
 
     #[test]
@@ -1210,9 +1683,28 @@ mod tests {
     fn hidden_elements_are_not_hit_and_close_is_an_event() {
         let mut e = engine_with_scene();
         e.apply(Syscall::UiCreate { id: 5, kind: 2 }).unwrap();
-        e.apply(Syscall::UiPushChild { parent: 2, child: 5 }).unwrap();
-        e.apply(Syscall::UiSetProperty { id: 5, kind: 18, u1: 1, u2: 0, u3: 0, u4: 0, i1: 0, i2: 0, f: 0.0 }).unwrap();
-        e.frame(Viewport::new(100.0, 100.0, 1.0), &mut Mono, &mut ButtonOnRight);
+        e.apply(Syscall::UiPushChild {
+            parent: 2,
+            child: 5,
+        })
+        .unwrap();
+        e.apply(Syscall::UiSetProperty {
+            id: 5,
+            kind: 18,
+            u1: 1,
+            u2: 0,
+            u3: 0,
+            u4: 0,
+            i1: 0,
+            i2: 0,
+            f: 0.0,
+        })
+        .unwrap();
+        e.frame(
+            Viewport::new(100.0, 100.0, 1.0),
+            &mut Mono,
+            &mut ButtonOnRight,
+        );
         e.pointer(event::button::LEFT, true, 75.0, 50.0);
         assert_ne!(next_event(&mut e).b, 5);
         e.close_requested();
@@ -1248,8 +1740,15 @@ mod tests {
                 loop_end_ms: 0,
                 normalize: 0,
             },
-            Syscall::SoundPreload { path: "./se/a.mp3".into() },
-            Syscall::SoundAddStart { id: 1, after: 0, offset_ms: 0, repeat: 1 },
+            Syscall::SoundPreload {
+                path: "./se/a.mp3".into(),
+            },
+            Syscall::SoundAddStart {
+                id: 1,
+                after: 0,
+                offset_ms: 0,
+                repeat: 1,
+            },
             Syscall::StartTransitions { sync: 1 },
         ];
         for c in calls {
@@ -1259,10 +1758,17 @@ mod tests {
         assert_eq!(requests.len(), 1, "the same path is loaded once");
         e.sound_loaded(requests[0].sound, Some(1000.0));
         e.update(10.0);
-        assert!(e.take_audio_commands().iter().any(|c| matches!(c, AudioCommand::Play { object: 1, .. })));
+        assert!(
+            e.take_audio_commands()
+                .iter()
+                .any(|c| matches!(c, AudioCommand::Play { object: 1, .. }))
+        );
         // 畳むと鳴っている有限の音を止める。
         assert_eq!(e.begin_call(&Syscall::CompleteSynced), CallStatus::Done);
         assert_eq!(int(&mut e), 1);
-        assert!(e.take_audio_commands().contains(&AudioCommand::Stop { object: 1 }));
+        assert!(
+            e.take_audio_commands()
+                .contains(&AudioCommand::Stop { object: 1 })
+        );
     }
 }

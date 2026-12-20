@@ -20,7 +20,7 @@ pub use symbols::{
     },
     novel::{
         NovelBlockStmt, NovelContent, NovelEndSceneStmt, NovelFlush, NovelForStmt, NovelIfStmt,
-        NovelSceneGotoStmt, NovelStmt,
+        NovelSceneGotoStmt, NovelSelectArm, NovelSelectStmt, NovelStmt,
     },
     statements::{
         AssignStmt, BlockStmt, ExprStmt, ForStmt, IfStmt, MatchStmt, MatchStmtArm, ReturnStmt,

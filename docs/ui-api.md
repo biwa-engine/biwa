@@ -370,6 +370,12 @@ fn sys_ui_push_child(
   parent: u32, // 親 Element
   child: u32,  // 子 Element
 );
+
+fn sys_ui_delete(
+  ui_id: u32, // 消す Element
+);
+// Element を子孫ごと木から外して捨てる (ABI 9)。捨てた ui_id はもう使えない。
+// std が `#select` の選択肢を出し終えたときに使う (`docs/select.md`)。
 // 親 Element が子を
 // - 複数持てる場合 => 一番後ろに追加
 // - 1つのみ持てる場合 => ないならば追加、あるならば既存のものは削除されて場所を奪う

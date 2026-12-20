@@ -358,6 +358,9 @@ lang_item_table!(
     SceneChain, "scene_chain", LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
     // scene の中の `#--> x` の展開先 `fn[S](game: Game[S], next: Scene[S])`。戻らない。
     SceneGoto,  "scene_goto",  LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
+    // scene の中の `#select { .. }` の展開先 `fn[S](game: Game[S], selectors: dyn Selector...) -> Uint`
+    // (`docs/select.md`)。選んだ番号 (0 から、腕の数より小さい) を返す。
+    SelectionWait, "selection_wait", LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
 
     // `Option[T]`。`for` の展開が `iterator_next` の戻り値を `Some` / `None` で分ける。
     // `Some` はバリアントの名前で引く。

@@ -9,7 +9,8 @@ Page も、ボタンを押したら何が起こるかも知らない。設計の
 
 ```biwa
 fn main() {
-    let scene_page = ScenePage::new(canvas.canvas_id(), message_area.message_area_id(), body).
+    let scene_page = ScenePage::new(
+        canvas.canvas_id(), message_area.message_area_id(), selector_area.selector_area_id(), body).
         on_load(start_game);
     Window::new(
         scene_page,

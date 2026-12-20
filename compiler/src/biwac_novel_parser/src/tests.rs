@@ -574,3 +574,51 @@ fn dyn_types_in_commands() {
     assert!(parse("#let x = s as dyn Shape\n").is_ok());
     assert!(parse("#let x: dyn = s\n").is_err());
 }
+
+// ---- #select ----
+
+#[test]
+fn select_with_arms() {
+    let stmts = parse(
+        "    もっと知りたい?\n    #select {\n        \"はい\" => {\n            いいね。 >>\n            #--> next\n        }\n        // コメント\n\n        label(\"いいえ\") => {\n            残念。 >>\n        }\n    }\n    終わり\n",
+    )
+    .expect("should parse");
+    let select = stmts
+        .iter()
+        .find_map(|s| match s {
+            NovelStmt::Select(s) => Some(s),
+            _ => None,
+        })
+        .expect("a select statement");
+    assert_eq!(select.arms.len(), 2);
+    assert!(matches!(
+        select.arms[0].body.stmts.as_slice(),
+        [
+            NovelStmt::ContentPush(_),
+            NovelStmt::ContentFlushAndWait(_),
+            NovelStmt::SceneGoto(_)
+        ]
+    ));
+    assert!(matches!(
+        select.arms[1].body.stmts.as_slice(),
+        [NovelStmt::ContentPush(_), NovelStmt::ContentFlushAndWait(_)]
+    ));
+    // select の後ろの地の文は select の外。
+    assert!(matches!(stmts.last(), Some(NovelStmt::ContentPush(_))));
+}
+
+#[test]
+fn select_errors() {
+    // 腕に `#` は付けない。
+    assert!(
+        parse("    #select {\n        #\"はい\" => {\n            a\n        }\n    }\n").is_err()
+    );
+    // 腕でない行。
+    assert!(parse("    #select {\n        はい\n    }\n").is_err());
+    // 腕が無い。
+    assert!(parse("    #select {\n    }\n").is_err());
+    // 閉じていない。
+    assert!(parse("    #select {\n        \"a\" => {\n            a\n        }\n").is_err());
+    // `select` は予約語。
+    assert!(parse("    #let select = 1\n").is_err());
+}

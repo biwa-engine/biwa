@@ -309,6 +309,8 @@ pub(crate) fn resolved_bound_traits<I>(
 
 pub(crate) trait LocalResolveCtx: ResolveCtx {
     fn declare_variable(&mut self, ident: &biwac_ast::Ident) -> Result<VarId, ResolveError>;
+    /// 名前を持たない隠れた変数の番号を振る (`#select` の選んだ番号など)。名前では引けない。
+    fn declare_hidden_variable(&mut self) -> VarId;
     fn inner_scope<F: FnOnce(&mut Self) -> Result<(), Vec<ResolveError>>>(
         &mut self,
         f: F,

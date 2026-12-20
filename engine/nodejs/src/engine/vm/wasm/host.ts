@@ -21,6 +21,7 @@ import {
 import {
   createUiElement,
   pushUiChild,
+  deleteUi,
   setUiProperty,
   setUiPropertyString,
 } from "../../api/ui";
@@ -237,6 +238,8 @@ function createHandlers(): Record<string, SyscallHandler> {
 
     sys_ui_push_child: (parent: number, child: number) =>
       pushUiChild(parent, child),
+
+    sys_ui_delete: (id: number) => deleteUi(id),
 
   };
 }

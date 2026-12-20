@@ -12,6 +12,8 @@ pub enum NovelStmt {
     Break(Span),
     /// `#continue`。
     Continue(Span),
+    /// `#select { <式> => { .. } .. }` (選択肢。`docs/select.md`)。
+    Select(NovelSelectStmt),
     VarDecl(VarDecl),
     Assign(AssignStmt),
     /// Message Window に積む内容。生テキストか `$` の埋め込み式。
@@ -59,6 +61,26 @@ pub struct NovelForStmt {
     pub id: crate::Ident,
     pub var_id: std::cell::OnceCell<biwac_span::VarId>,
     pub iterable: Exprs,
+    pub body: NovelBlockStmt,
+    pub span: Span,
+}
+
+/// `#select { <式> => { .. } .. }`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NovelSelectStmt {
+    /// 1 つ以上。宣言順がそのまま選択肢の番号になる。
+    pub arms: Vec<NovelSelectArm>,
+    /// 選んだ番号を入れる隠れた変数 (`let __select = selection_wait(..)`)。名前解決が振る。
+    pub var_id: std::cell::OnceCell<biwac_span::VarId>,
+    pub span: Span,
+}
+
+/// `<式> => { .. }` (腕の行に `#` は付けない)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NovelSelectArm {
+    /// 選択肢 (`dyn Selector` に変換される値)。
+    pub selector: Exprs,
+    /// 選んだときに進むノベルモードの本文。
     pub body: NovelBlockStmt,
     pub span: Span,
 }

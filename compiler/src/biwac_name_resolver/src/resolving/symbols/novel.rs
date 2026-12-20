@@ -8,6 +8,7 @@ impl<C: LocalResolveCtx> LocalNameResolve<C> for biwac_ast::NovelStmt {
         match self {
             biwac_ast::NovelStmt::If(if_stmt) => if_stmt.resolve(ctx),
             biwac_ast::NovelStmt::For(for_stmt) => for_stmt.resolve(ctx),
+            biwac_ast::NovelStmt::Select(select) => select.resolve(ctx),
             biwac_ast::NovelStmt::Break(_) | biwac_ast::NovelStmt::Continue(_) => Ok(()),
             biwac_ast::NovelStmt::Expr(expr) => expr.expr.resolve(ctx),
             biwac_ast::NovelStmt::VarDecl(var_decl) => var_decl.resolve(ctx),
@@ -67,6 +68,28 @@ impl<C: LocalResolveCtx> LocalNameResolve<C> for biwac_ast::NovelForStmt {
             if inner.is_empty() { Ok(()) } else { Err(inner) }
         })
         .handle(&mut errors);
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+impl<C: LocalResolveCtx> LocalNameResolve<C> for biwac_ast::NovelSelectStmt {
+    fn resolve(&self, ctx: &mut C) -> Result<(), Vec<crate::ResolveError>> {
+        let mut errors = Vec::new();
+
+        // 選択肢の式はすべて `#select` の外側で解決する (選ぶ前に評価する)。
+        for arm in &self.arms {
+            arm.selector.resolve(ctx).handle(&mut errors);
+        }
+        // 選んだ番号を入れる隠れた変数。名前を持たないので、腕の中からは見えない。
+        let _ = self.var_id.set(ctx.declare_hidden_variable());
+        for arm in &self.arms {
+            arm.body.resolve(ctx).handle(&mut errors);
+        }
 
         if errors.is_empty() {
             Ok(())

@@ -195,6 +195,79 @@ fn lower_novel_stmt(
             }))
         }
 
+        // `#select { e0 => { A } e1 => { B } e2 => { C } }` は
+        //
+        //   { let <隠れた変数> = selection_wait(game, e0, e1, e2);
+        //     if <隠れた変数> == 0 { A } else { if <隠れた変数> == 1 { B } else { C } } }
+        //
+        // になる (`docs/select.md`)。最後の腕は else にする (`selection_wait` は腕の数より小さい番号しか返さない)。
+        NovelStmt::Select(select) => {
+            let var = *select.var_id.get()?;
+            let selectors = select
+                .arms
+                .iter()
+                .map(|arm| lower_expr(ctx, &arm.selector, errors))
+                .collect::<Option<Vec<_>>>()?;
+            let Some(Stmt::NovelSyscall(syscall)) =
+                novel.syscall(ctx, LangItem::SelectionWait, selectors, select.span.clone())
+            else {
+                return None;
+            };
+            ctx.declare_var(
+                var,
+                DecledVar {
+                    id: Ident {
+                        id: biwac_base::InternedIdent::HIDDEN,
+                        span: select.span.clone(),
+                    },
+                    ty: Ty::new(TyKind::Uint, select.span.clone()),
+                },
+            );
+            let decl = Stmt::VarDecl(VarDecl {
+                id: var,
+                init: syscall.call,
+            });
+
+            // 後ろの腕から組み立てる。
+            let mut arms = select.arms.iter().enumerate().rev();
+            let (_, last) = arms.next()?;
+            let mut chain = lower_novel_block_stmt(ctx, novel, &last.body, errors);
+            for (i, arm) in arms {
+                let index = ctx.expr(Primary::Variable(Variable {
+                    id: VarIdKind::Local(var),
+                    span: arm.span.clone(),
+                }));
+                let literal = ctx.expr(Primary::Literal(Literal::Integer(
+                    biwac_ast::IntegerLiteral {
+                        val: i as u64,
+                        span: arm.span.clone(),
+                    },
+                )));
+                let cond = Expr {
+                    expr: biwac_hir::ExprVal::Binary(biwac_hir::BinaryExpr {
+                        op: biwac_ast::BinOperator::Eq,
+                        left: Box::new(index),
+                        right: Box::new(literal),
+                    }),
+                    id: ctx.alloc_expr_id(),
+                };
+                let then = lower_novel_block_stmt(ctx, novel, &arm.body, errors);
+                let span = arm.span.clone();
+                chain = BlockStmt {
+                    stmts: vec![Stmt::If(biwac_hir::IfStmt {
+                        cond,
+                        then,
+                        els: Some(chain),
+                    })],
+                    span,
+                };
+            }
+            Some(Stmt::Block(BlockStmt {
+                stmts: vec![decl, Stmt::Block(chain)],
+                span: select.span.clone(),
+            }))
+        }
+
         NovelStmt::If(if_stmt) => {
             let cond = lower_expr(ctx, &if_stmt.cond, errors)?;
             let then = lower_novel_block_stmt(ctx, novel, &if_stmt.then, errors);
