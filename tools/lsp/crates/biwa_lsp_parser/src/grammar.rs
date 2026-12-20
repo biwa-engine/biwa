@@ -751,6 +751,7 @@ fn parse_novel_command_line(p: &mut Parser) {
     match p.current_non_trivia() {
         SyntaxKind::KwIf => parse_novel_if_stmt(p),
         SyntaxKind::KwFor => parse_novel_for_stmt(p),
+        SyntaxKind::KwSelect => parse_novel_select_stmt(p),
         SyntaxKind::KwBreak | SyntaxKind::KwContinue => parse_loop_control_stmt(p, false),
         SyntaxKind::KwLet => parse_novel_let_stmt(p),
         SyntaxKind::KwEndScene => parse_novel_end_scene_stmt(p),
@@ -783,6 +784,30 @@ fn parse_novel_for_stmt(p: &mut Parser) {
     p.expect(SyntaxKind::KwIn);
     parse_condition_expression(p);
     parse_novel_block_stmt(p);
+    p.finish_node();
+}
+
+/// ノベル `#select { <式> => { .. } .. }`。腕の行には `#` を付けない
+/// (`biwa_lsp_lexer` が `#select` の直下の行をコードとして切り出している)。
+fn parse_novel_select_stmt(p: &mut Parser) {
+    p.start_node(SyntaxKind::NovelSelectStmt);
+    p.skip_trivia();
+    p.expect(SyntaxKind::KwSelect);
+    p.expect(SyntaxKind::LBrace);
+    loop {
+        p.skip_trivia();
+        match p.current_non_trivia() {
+            SyntaxKind::RBrace | SyntaxKind::DoubleRBrace | SyntaxKind::Eof => break,
+            _ => {
+                p.start_node(SyntaxKind::NovelSelectArm);
+                parse_condition_expression(p);
+                p.expect(SyntaxKind::FatArrow);
+                parse_novel_block_stmt(p);
+                p.finish_node();
+            }
+        }
+    }
+    p.expect(SyntaxKind::RBrace);
     p.finish_node();
 }
 

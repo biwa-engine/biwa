@@ -114,6 +114,7 @@ fn token_type_for(kind: SyntaxKind, parent: Option<SyntaxKind>) -> Option<TokenT
         | SyntaxKind::KwElse
         | SyntaxKind::KwWhile
         | SyntaxKind::KwFor
+        | SyntaxKind::KwSelect
         | SyntaxKind::KwIn
         | SyntaxKind::KwBreak
         | SyntaxKind::KwContinue

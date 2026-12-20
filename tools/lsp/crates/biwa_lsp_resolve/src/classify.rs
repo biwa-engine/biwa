@@ -380,6 +380,12 @@ fn classify_novel_stmt(s: &NovelStmt, param_ids: &HashSet<VarId>, out: &mut Vec<
             classify_exprs(&f.iterable, param_ids, out);
             classify_novel_stmts(&f.body.stmts, param_ids, out);
         }
+        NovelStmt::Select(select) => {
+            for arm in &select.arms {
+                classify_exprs(&arm.selector, param_ids, out);
+                classify_novel_stmts(&arm.body.stmts, param_ids, out);
+            }
+        }
         NovelStmt::Break(_) | NovelStmt::Continue(_) => {}
         NovelStmt::NovelEndScene(e) => classify_exprs(&e.expr, param_ids, out),
         NovelStmt::SceneGoto(g) => classify_exprs(&g.expr, param_ids, out),

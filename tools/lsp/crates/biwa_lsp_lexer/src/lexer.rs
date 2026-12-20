@@ -72,6 +72,8 @@ enum CodeToken {
     KwWhile,
     #[token("for")]
     KwFor,
+    #[token("select")]
+    KwSelect,
     #[token("in")]
     KwIn,
     #[token("break")]
@@ -262,6 +264,7 @@ fn code_token_to_syntax_kind(t: &CodeToken) -> SyntaxKind {
         CodeToken::KwElse => SyntaxKind::KwElse,
         CodeToken::KwWhile => SyntaxKind::KwWhile,
         CodeToken::KwFor => SyntaxKind::KwFor,
+        CodeToken::KwSelect => SyntaxKind::KwSelect,
         CodeToken::KwIn => SyntaxKind::KwIn,
         CodeToken::KwBreak => SyntaxKind::KwBreak,
         CodeToken::KwContinue => SyntaxKind::KwContinue,
@@ -587,7 +590,19 @@ fn scan_hash_command(
         start: offset + hash_pos,
         end: offset + hash_pos + 1,
     });
-    let mut pos = hash_pos + 1;
+    scan_code_command(src, offset, hash_pos + 1, len, out)
+}
+
+/// `pos` から 1 つの論理コマンド (継続トークンで次の行に続くものも) をコードとして読む。
+/// `#` 行の `#` の後ろと、`#select { .. }` の腕の行 (`<式> => {`。`#` を付けない) で使う。
+fn scan_code_command(
+    src: &str,
+    offset: usize,
+    pos: usize,
+    len: usize,
+    out: &mut Vec<Token>,
+) -> usize {
+    let mut pos = pos;
     let command_begin = out.len();
 
     loop {
@@ -628,6 +643,23 @@ fn scan_hash_command(
     }
 }
 
+/// scene の中で開いているブロックの種類。
+enum NovelBlock {
+    /// `#if` / `#for` / `#select` の腕の本体。中はノベル文の並び。
+    Novel,
+    /// `#select { .. }`。中は腕の行 (コード) の並び。
+    Select,
+}
+
+/// コマンドの最後の非トリビアトークンが `{` か (ブロックを開くか)。
+fn opens_block(tokens: &[Token]) -> bool {
+    tokens
+        .iter()
+        .rev()
+        .find(|t| !is_trivia_kind(t.kind))
+        .is_some_and(|t| t.kind == SyntaxKind::LBrace)
+}
+
 fn lex_novel_segment(src: &str, offset: usize, out: &mut Vec<Token>) {
     let bytes = src.as_bytes();
     let len = bytes.len();
@@ -638,6 +670,9 @@ fn lex_novel_segment(src: &str, offset: usize, out: &mut Vec<Token>) {
         end: offset + 2,
     });
     let mut pos = 2;
+    // 開いているブロック (`#if {` などはノベル文の並び、`#select {` は腕の並び)。
+    // `#select` の直下の行は `#` を付けずに書くコード (`<式> => {`) なので、コードとして読む。
+    let mut blocks: Vec<NovelBlock> = Vec::new();
 
     while pos < len {
         let line_start = pos;
@@ -697,6 +732,7 @@ fn lex_novel_segment(src: &str, offset: usize, out: &mut Vec<Token>) {
             }
             pos = line_end;
         } else if is_single_brace_close {
+            blocks.pop();
             push_indent(out);
             out.push(Token {
                 kind: SyntaxKind::RBrace,
@@ -723,9 +759,32 @@ fn lex_novel_segment(src: &str, offset: usize, out: &mut Vec<Token>) {
                 });
             }
             pos = line_end;
+        } else if matches!(blocks.last(), Some(NovelBlock::Select))
+            && !src[content_start..line_end].starts_with('#')
+        {
+            // `#select` の腕の行。コードとして読み、`{` で終われば腕の本体 (ノベル文の並び) を開く。
+            push_indent(out);
+            let begin = out.len();
+            pos = scan_code_command(src, offset, content_start, len, out);
+            if opens_block(&out[begin..]) {
+                blocks.push(NovelBlock::Novel);
+            }
         } else if bytes[content_start] == b'#' {
             push_indent(out);
+            let begin = out.len();
             pos = scan_hash_command(src, offset, content_start, len, out);
+            if opens_block(&out[begin..]) {
+                let is_select = out[begin..]
+                    .iter()
+                    .skip(1)
+                    .find(|t| !is_trivia_kind(t.kind))
+                    .is_some_and(|t| t.kind == SyntaxKind::KwSelect);
+                blocks.push(if is_select {
+                    NovelBlock::Select
+                } else {
+                    NovelBlock::Novel
+                });
+            }
         } else if bytes[content_start] == b'@' {
             push_indent(out);
             out.push(Token {

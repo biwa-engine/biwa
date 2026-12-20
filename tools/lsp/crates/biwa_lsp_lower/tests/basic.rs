@@ -1101,3 +1101,23 @@ fn lowers_dyn_in_novel_command() {
     let (_ast, errors) = lower(src);
     assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
+
+#[test]
+fn lowers_select_in_scene() {
+    let src = "scene s(g: G) -> G {{\n    どっち?\n    #select {\n        \"はい\" => {\n            a >>\n            #--> next\n        }\n        // コメント\n        label(1) => {\n            b >>\n        }\n    }\n    c >>\n    #endscene g\n}}\n";
+    let (ast, errors) = lower(src);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    let biwac_ast::Globals::NovelScene(scene) = &ast.globals[0] else {
+        panic!("expected a scene");
+    };
+    let select = scene
+        .stmts
+        .iter()
+        .find_map(|s| match s {
+            biwac_ast::NovelStmt::Select(s) => Some(s),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no select statement: {:#?}", scene.stmts));
+    assert_eq!(select.arms.len(), 2);
+    assert_eq!(select.arms[0].body.stmts.len(), 3);
+}

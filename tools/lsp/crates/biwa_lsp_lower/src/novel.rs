@@ -120,6 +120,9 @@ fn lower_novel_command_line(
         SyntaxKind::ForStmt => {
             lower_novel_for_stmt(mod_id, interner, &inner, errors).map(NovelStmt::For)
         }
+        SyntaxKind::NovelSelectStmt => {
+            lower_novel_select_stmt(mod_id, interner, &inner, errors).map(NovelStmt::Select)
+        }
         SyntaxKind::BreakStmt => Some(NovelStmt::Break(node_span(mod_id, &inner))),
         SyntaxKind::ContinueStmt => Some(NovelStmt::Continue(node_span(mod_id, &inner))),
         SyntaxKind::NovelSceneGotoStmt => {
@@ -137,6 +140,47 @@ fn lower_novel_command_line(
             None
         }
     }
+}
+
+/// ノベル `#select { <式> => { .. } .. }`。腕が無ければ (実コンパイラと同じく) エラー。
+fn lower_novel_select_stmt(
+    mod_id: ModId,
+    interner: &mut IdentInterner,
+    node: &SyntaxNode,
+    errors: &mut Vec<LowerError>,
+) -> Option<biwac_ast::NovelSelectStmt> {
+    let span = node_span(mod_id, node);
+    let mut arms = Vec::new();
+    for arm_node in node
+        .children()
+        .filter(|n| n.kind() == SyntaxKind::NovelSelectArm)
+    {
+        let arm_span = node_span(mod_id, &arm_node);
+        let mut children = Children::of(&arm_node);
+        let selector_node = children.next_node()?;
+        let selector = lower_expr(mod_id, interner, &selector_node, errors)?;
+        children.eat_token(SyntaxKind::FatArrow);
+        let body_node = children.eat_node(SyntaxKind::BlockStmt)?;
+        let body_span = node_span(mod_id, &body_node);
+        let stmts = lower_novel_stmts(mod_id, interner, &body_node, errors);
+        arms.push(biwac_ast::NovelSelectArm {
+            selector,
+            body: NovelBlockStmt {
+                stmts,
+                span: body_span,
+            },
+            span: arm_span,
+        });
+    }
+    if arms.is_empty() {
+        errors.push(LowerError::new("`#select` has no choices", span));
+        return None;
+    }
+    Some(biwac_ast::NovelSelectStmt {
+        arms,
+        var_id: std::cell::OnceCell::new(),
+        span,
+    })
 }
 
 /// ノベル `#for <ident> in <expr> { .. }`。

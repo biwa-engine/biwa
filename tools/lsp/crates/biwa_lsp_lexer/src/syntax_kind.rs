@@ -31,6 +31,8 @@ pub enum SyntaxKind {
     KwElse,
     KwWhile,
     KwFor,
+    /// `select` (scene の `#select { .. }` だけ。scene の外では書けない)。
+    KwSelect,
     KwIn,
     /// `break` (最も内側のループを抜ける)。
     KwBreak,
@@ -163,6 +165,10 @@ pub enum SyntaxKind {
     NovelEndSceneStmt,
     /// ノベルモードの `#--> <expr>` (今の scene を終えて別の scene を始める)。
     NovelSceneGotoStmt,
+    /// `#select { <式> => { .. } .. }`。
+    NovelSelectStmt,
+    /// `#select` の腕 `<式> => { .. }`。
+    NovelSelectArm,
     FunctionArgDecl,
     MethodArgDecl,
     GenericsArgDecl,
