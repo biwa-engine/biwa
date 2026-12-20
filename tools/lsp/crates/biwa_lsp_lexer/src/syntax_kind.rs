@@ -19,6 +19,8 @@ pub enum SyntaxKind {
     // ── keywords ────────────────────────────────────────────────────────────
     KwImport,
     KwAs,
+    /// `dyn` (trait object の型 `dyn Trait`)。
+    KwDyn,
     KwFn,
     KwStruct,
     KwType,

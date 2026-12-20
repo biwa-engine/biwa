@@ -928,6 +928,15 @@ fn parse_type_repr(p: &mut Parser) {
                 parse_type_repr(p);
             }
         }
+        // trait object `dyn Trait` / `dyn Trait[A]`。子は `dyn`、パス、引数の並び。
+        SyntaxKind::KwDyn => {
+            p.skip_trivia();
+            p.bump(); // dyn
+            parse_identifier_path(p);
+            if p.at(SyntaxKind::LBracket) {
+                parse_generics_arg_list(p);
+            }
+        }
         _ => {
             // identifier path
             parse_identifier_path(p);

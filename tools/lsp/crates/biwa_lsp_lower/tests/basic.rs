@@ -1068,3 +1068,36 @@ fn lowers_spread_in_novel_command() {
     let (_ast, errors) = lower(src);
     assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
+
+#[test]
+fn lowers_dyn_types() {
+    let src = "fn f(s: dyn Shape, c: dyn Conv[Int]) -> dyn Shape { s as dyn Shape }\n\
+               struct H { v: Vec[dyn Shape] }";
+    let (ast, errors) = lower(src);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+
+    let Globals::FnDef(f) = &ast.globals[0] else {
+        panic!("expected a function");
+    };
+    assert!(
+        matches!(&f.args.args[0].typ.val, biwac_ast::TypReprVal::Dyn(d) if d.genargs.is_none()),
+        "{:?}",
+        f.args.args[0].typ
+    );
+    assert!(
+        matches!(&f.args.args[1].typ.val, biwac_ast::TypReprVal::Dyn(d) if d.genargs.as_ref().is_some_and(|g| g.len() == 1)),
+        "{:?}",
+        f.args.args[1].typ
+    );
+    assert!(matches!(
+        &f.rtype,
+        biwac_ast::RetTypRepr::Typ(t) if matches!(t.val, biwac_ast::TypReprVal::Dyn(_))
+    ));
+}
+
+#[test]
+fn lowers_dyn_in_novel_command() {
+    let src = "scene s(g: G) -> G {{\n    #let d: dyn Shape = sq\n    #endscene g\n}}\n";
+    let (_ast, errors) = lower(src);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+}

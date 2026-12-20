@@ -264,6 +264,19 @@ pub(crate) fn lower_type_repr(
                 span,
             })
         }
+        // trait object `dyn Trait[A]`。
+        Some(SyntaxKind::KwDyn) => {
+            children.next_elem();
+            let path_node = children.eat_node(SyntaxKind::IdentPath)?;
+            let path = lower_ident_path(mod_id, interner, &path_node)?;
+            let genargs = children
+                .eat_node(SyntaxKind::GenericsArgList)
+                .map(|list_node| lower_generics_arg_list(mod_id, interner, &list_node, errors));
+            Some(TypRepr {
+                val: TypReprVal::Dyn(biwac_ast::DynTyp { path, genargs }),
+                span,
+            })
+        }
         _ => {
             errors.push(LowerError::new("expected a type", span));
             None

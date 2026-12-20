@@ -286,6 +286,39 @@ fn to_diagnostic(report: &TyErrorReport, interner: &IdentInterner) -> Option<(Sp
             ))
         }
 
+        TyError::NotDispatchable { ty, method } => {
+            let name = ident_str(interner, &method.id);
+            let ty = names.render(&ty.kind);
+            Some((
+                method.span.clone(),
+                format!(
+                    "`{name}` cannot be called on `{ty}`; only methods that take `self`, \
+                     do not use `Self` elsewhere and have no generic arguments of their own \
+                     can be called on `dyn`."
+                ),
+            ))
+        }
+
+        TyError::NotCoercibleToDyn { from, to, span } => {
+            let from = names.render(&from.kind);
+            let to = names.render(&to.kind);
+            Some((
+                span.clone(),
+                format!("`{from}` cannot be turned into `{to}`; it does not implement the trait."),
+            ))
+        }
+
+        TyError::DynTraitNotSatisfied { ty, span } => {
+            let ty = names.render(&ty.kind);
+            Some((
+                span.clone(),
+                format!(
+                    "`{ty}` does not satisfy its own trait, because some items of the trait \
+                     cannot be called on a trait object."
+                ),
+            ))
+        }
+
         TyError::TraitBoundNotSatisfied { ty, span, .. } => {
             let ty = names.render(&ty.kind);
             Some((

@@ -103,6 +103,7 @@ fn token_type_for(kind: SyntaxKind, parent: Option<SyntaxKind>) -> Option<TokenT
         // ── keywords ─────────────────────────────────────────────────────────
         SyntaxKind::KwImport
         | SyntaxKind::KwAs
+        | SyntaxKind::KwDyn
         | SyntaxKind::KwFn
         | SyntaxKind::KwStruct
         | SyntaxKind::KwType
