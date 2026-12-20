@@ -185,9 +185,11 @@ fn slot_button(id: String, label: String, on_click: fn(WindowHandle, UiEvent[NoV
 fn slot_headline(window: WindowHandle, slot: String) -> String {
     match window.save_slots().get_by_id(slot) {
         Some(save) => match save.checkpoint_record() {
-            SavedCheckpointRecord::Normal { message = message } => message,
-            SavedCheckpointRecord::Selection { message = message, selections = selections } =>
-                selection_headline(message, selections),
+            SavedCheckpointRecord::Normal { message } => message,
+            SavedCheckpointRecord::Selection {
+                message,
+                selections,
+            } => selection_headline(message, selections),
         },
         None => "(空き)",
     }
@@ -196,18 +198,24 @@ fn slot_headline(window: WindowHandle, slot: String) -> String {
 fn selection_headline(message: Option[String], selections: Vec[Option[String]]) -> String {
     let text = "[選択肢] ";
     match message {
-        Some(m) => { text = text.concat(m).concat(" "); },
+        Some(m) => {
+            text = format("{}{} ", text, m);
+        },
         None => {},
     }
     let i: Uint = 0;
     for s in selections {
         let label = "?";
         match s {
-            Some(d) => { label = d; },
+            Some(d) => {
+                label = d;
+            },
             None => {},
         }
-        if i > 0 { text = text.concat(" / "); }
-        text = text.concat(format("{}. {}", i + 1, label));
+        if i > 0 {
+            text = format("{} / ", text);
+        }
+        text = format("{} {}. {}", text, i + 1, label);
         i += 1;
     }
     text
@@ -536,9 +544,9 @@ fn main() {
                 justify(Justify::Center).
                 height(vh(8.0)).
                 margin_bottom(vh(2.0)).
-                background_color(Color::new(20, 40, 80, 210)).
+                background_color(Color::new(1, 32, 69, 210)).
                 border_width(vh(0.3)).
-                border_color(Color::new(180, 200, 255, 255)).
+                border_color(Color::new(255, 255, 255, 210)).
                 corner_radius(vh(4.0)).
                 into()
         });
