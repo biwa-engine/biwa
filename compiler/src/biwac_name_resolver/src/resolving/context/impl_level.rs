@@ -90,6 +90,10 @@ impl ResolveCtx for ImplResolveCtx<'_> {
         self.mctx.lookup_assoc_ty(traits, name)
     }
 
+    fn trait_shape(&self, trait_def_id: biwac_span::TraitDefId) -> Option<(usize, usize)> {
+        self.mctx.trait_shape(trait_def_id)
+    }
+
     fn opt_self_ty(&self) -> Option<TyKind> {
         Some(self.self_ty.clone())
     }
@@ -208,5 +212,9 @@ impl ResolveCtx for PreImplResolveCtx<'_> {
         } else {
             self.mctx.resolve_path(path)
         }
+    }
+
+    fn trait_shape(&self, trait_def_id: biwac_span::TraitDefId) -> Option<(usize, usize)> {
+        self.mctx.trait_shape(trait_def_id)
     }
 }

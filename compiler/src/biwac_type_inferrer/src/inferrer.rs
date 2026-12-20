@@ -6,10 +6,11 @@ mod lambda;
 use biwac_ast::{BinOperator, UnOperator};
 use biwac_base::InternedIdent;
 use biwac_hir::{
-    AssocValDefKind, BlockExpr, BlockStmt, Call, CallTarget, DefinedTy, Expr, ExprId, ExprVal,
-    FnBody, FnSignature, FnTy, Hir, Ident, InferTy, Literal, MemberAccess, MethodTarget, Pattern,
-    PatternFields, Primary, ProjTy, ResolvedVariant, Stmt, StructLiteral, TraitCond, Ty, TyDefKind,
-    TyKind, TyVar, ValDefKind, VarArgsPass, VarIdKind, VariantCtor, VariantCtorFields, Visibility,
+    AssocValDefKind, BlockExpr, BlockStmt, Call, CallTarget, DefinedTy, DynTy, Expr, ExprId,
+    ExprVal, FnBody, FnSignature, FnTy, Hir, Ident, InferTy, Literal, MemberAccess, MethodTarget,
+    Pattern, PatternFields, Primary, ProjTy, ResolvedVariant, Stmt, StructLiteral, TraitCond, Ty,
+    TyDefKind, TyKind, TyVar, ValDefKind, VarArgsPass, VarIdKind, VariantCtor, VariantCtorFields,
+    Visibility,
 };
 use biwac_lang_item::LangItem;
 use biwac_span::{GenDefId, LocalGenDefId, Span, TraitAssocDefId, TyDefId, VarId};
@@ -142,6 +143,10 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     None => TyKind::Proj(Box::new(p)),
                 }
             }
+            TyKind::Dyn(d) => TyKind::Dyn(DynTy {
+                trait_def_id: d.trait_def_id,
+                genargs: d.genargs.into_iter().map(|g| self.apply_ty(g)).collect(),
+            }),
             _ => t,
         }
     }
@@ -229,6 +234,10 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     None => TyKind::Proj(Box::new(p)),
                 }
             }
+            TyKind::Dyn(d) => TyKind::Dyn(DynTy {
+                trait_def_id: d.trait_def_id,
+                genargs: d.genargs.iter().map(|g| self.resolve_ty(g)).collect(),
+            }),
             _ => t.kind.clone(),
         };
         Ty::new(kind, t.span.clone())
@@ -339,6 +348,24 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                         t2: Box::new(t2),
                     })
                 }
+            }
+            // 同じ trait の `dyn` どうしなら、trait の型引数を突き合わせる。
+            (TyKind::Dyn(d1), TyKind::Dyn(d2))
+                if d1.trait_def_id == d2.trait_def_id && d1.genargs.len() == d2.genargs.len() =>
+            {
+                let genargs = d1
+                    .genargs
+                    .into_iter()
+                    .zip(d2.genargs)
+                    .map(|(a, b)| {
+                        let span = a.span.clone();
+                        Ok(Ty::new(self.unify(a, b)?, span))
+                    })
+                    .collect::<TyResult<_>>()?;
+                Ok(TyKind::Dyn(DynTy {
+                    trait_def_id: d1.trait_def_id,
+                    genargs,
+                }))
             }
             // 正規化しても残った射影 (`apply_ty` が済んでいる)。
             // 同じ射影どうしなら基と trait の型引数を突き合わせる。
@@ -617,6 +644,18 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
 
     /// その関連アイテムを提供している制限を、レシーバの型から引く。
     fn cond_for_assoc(&self, self_ty: &Ty, assoc: TraitAssocDefId) -> Option<TraitCond> {
+        // trait object の項目は、その trait (と型引数) から引く。
+        if let TyKind::Dyn(d) = &self_ty.kind {
+            let owns = self
+                .tctx
+                .get_trait_def(&d.trait_def_id)
+                .is_some_and(|t| t.items.iter().any(|i| i.def_id == assoc));
+            return owns.then(|| TraitCond {
+                def_id: d.trait_def_id,
+                genargs: d.genargs.clone(),
+                span: self_ty.span.clone(),
+            });
+        }
         let proj_bounds;
         let bounds = match &self_ty.kind {
             TyKind::LocGen(lgid) => self.genarg_bounds.get(lgid)?,
@@ -739,6 +778,14 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 span: ob.cond.span.clone(),
             };
             if !self.satisfies(&ty.kind, &cond, 0) {
+                if let TyKind::Dyn(d) = &ty.kind
+                    && d.trait_def_id == cond.def_id
+                {
+                    return Err(TyError::DynTraitNotSatisfied {
+                        ty: Box::new(ty),
+                        span: ob.span.clone(),
+                    });
+                }
                 return Err(TyError::TraitBoundNotSatisfied {
                     ty: Box::new(ty),
                     trait_def_id: ob.cond.def_id,
@@ -774,6 +821,20 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 .iter()
                 .any(|b| cond_matches(b, cond)),
             TyKind::Infer(_) => true,
+            // `dyn Trait` は `Trait` を満たす。ただし trait の全項目が dyn の上で呼べるときだけ
+            // (呼べない項目には実装が無い)。
+            TyKind::Dyn(d) => {
+                d.trait_def_id == cond.def_id
+                    && d.genargs.len() == cond.genargs.len()
+                    && d.genargs
+                        .iter()
+                        .zip(&cond.genargs)
+                        .all(|(a, b)| a.kind.is_duplicated_for_impl_genarg(&b.kind))
+                    && self
+                        .tctx
+                        .get_trait_def(&d.trait_def_id)
+                        .is_some_and(|t| t.is_fully_dispatchable())
+            }
             _ => {
                 let env = self.tctx.trait_env(self.module, self.genarg_bounds.clone());
                 let ty_genargs: &[Ty] = match kind {
@@ -945,6 +1006,14 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 };
                 self.apply(TyKind::Proj(Box::new(p)))
             }
+            TyKind::Dyn(d) => TyKind::Dyn(DynTy {
+                trait_def_id: d.trait_def_id,
+                genargs: d
+                    .genargs
+                    .into_iter()
+                    .map(|t| Ty::new(self.call_embody(t.kind, ctx), t.span))
+                    .collect(),
+            }),
             TyKind::Int
             | TyKind::Uint
             | TyKind::Float
@@ -1048,6 +1117,23 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                         t2: Box::new(caller_ty),
                     })
                 }
+            }
+            (TyKind::Dyn(d1), TyKind::Dyn(d2))
+                if d1.trait_def_id == d2.trait_def_id && d1.genargs.len() == d2.genargs.len() =>
+            {
+                let genargs = d1
+                    .genargs
+                    .into_iter()
+                    .zip(d2.genargs)
+                    .map(|(a, b)| {
+                        let span = b.span.clone();
+                        Ok(Ty::new(self.call_unify(a, b, ctx)?, span))
+                    })
+                    .collect::<TyResult<_>>()?;
+                Ok(TyKind::Dyn(DynTy {
+                    trait_def_id: d1.trait_def_id,
+                    genargs,
+                }))
             }
             (TyKind::LocGen(lgid), _) => match ctx.gen_assigns.entry(lgid) {
                 Entry::Vacant(e) => {
@@ -1374,6 +1460,12 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     )
                 }
             },
+            // `x as dyn Trait`: trait object への明示的な変換。変換は元の式に記録する。
+            ExprVal::Cast(c) if matches!(c.ty.kind, TyKind::Dyn(_)) => {
+                let from = self.infer_expr(&c.expr)?;
+                let kind = self.coerce_to(c.ty.clone(), c.expr.id, from, c.expr.span())?;
+                Ok(Ty::new(kind, expr.span()))
+            }
             ExprVal::Cast(c) => {
                 // 変換先は数値の型に限る。変換元は型が決まってから見る (型変数なら後回し)。
                 if !matches!(c.ty.kind, TyKind::Int | TyKind::Uint | TyKind::Float) {
@@ -1461,12 +1553,17 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 for (id, (ident, expr)) in &members {
                     if let Some(definition_ty) = struct_.members.get(id).cloned() {
                         let user_ty = self.infer_expr(expr)?;
-                        self.defined_ty_unify(
-                            Ty::new(definition_ty.kind, ident.span.clone())
-                                .embody_by_gen_ty_id(&assigns),
-                            user_ty,
-                            &mut dtctx,
-                        )?;
+                        if is_closed_dyn(&definition_ty.kind) {
+                            // `dyn` のフィールドには、trait を実装した値を変換して入れられる。
+                            self.coerce_to(definition_ty, expr.id, user_ty, expr.span())?;
+                        } else {
+                            self.defined_ty_unify(
+                                Ty::new(definition_ty.kind, ident.span.clone())
+                                    .embody_by_gen_ty_id(&assigns),
+                                user_ty,
+                                &mut dtctx,
+                            )?;
+                        }
                         // メンバを取り除いていく
                         member_ids.remove(id);
                     } else {
@@ -1644,11 +1741,15 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
         let mut dtctx = DefinedTyCtx::default();
         for (declared, arg) in pairs {
             let user_ty = self.infer_expr(arg)?;
-            self.defined_ty_unify(
-                Ty::new(declared.kind.clone(), arg.span()),
-                user_ty,
-                &mut dtctx,
-            )?;
+            if is_closed_dyn(&declared.kind) {
+                self.coerce_to(declared.clone(), arg.id, user_ty, arg.span())?;
+            } else {
+                self.defined_ty_unify(
+                    Ty::new(declared.kind.clone(), arg.span()),
+                    user_ty,
+                    &mut dtctx,
+                )?;
+            }
         }
 
         // 引数に現れないジェネリック引数は、この時点では決まらない。
@@ -1982,7 +2083,21 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 let then_ty = self.infer_block_expr(&if_expr.then)?;
                 let els_ty = self.infer_block_expr(&if_expr.els)?;
 
-                Ok(Ty::new(self.unify(then_ty, els_ty)?, primary.span()))
+                // 片方の枝が `dyn Trait` なら、もう片方の値をそこへ変換する
+                // (`if c { a as dyn D } else { b }`)。
+                let then_ty = self.apply_ty(then_ty);
+                let els_ty = self.apply_ty(els_ty);
+                let is_dyn = |t: &Ty| matches!(t.kind, TyKind::Dyn(_));
+                let kind = if is_closed_dyn(&then_ty.kind) && !is_dyn(&els_ty) {
+                    let e = &if_expr.els.expr;
+                    self.coerce_to(then_ty, e.id, els_ty, e.span())?
+                } else if is_closed_dyn(&els_ty.kind) && !is_dyn(&then_ty) {
+                    let e = &if_expr.then.expr;
+                    self.coerce_to(els_ty, e.id, then_ty, e.span())?
+                } else {
+                    self.unify(then_ty, els_ty)?
+                };
+                Ok(Ty::new(kind, primary.span()))
             }
             Primary::Block(block) => self.infer_block_expr(block),
         }
@@ -2025,6 +2140,17 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 };
                 Ty::new(self.apply(TyKind::Proj(Box::new(p))), ty.span)
             }
+            TyKind::Dyn(d) => Ty::new(
+                TyKind::Dyn(DynTy {
+                    trait_def_id: d.trait_def_id,
+                    genargs: d
+                        .genargs
+                        .into_iter()
+                        .map(|g| self.fresh_loc_gen_ty(g, declared, subst))
+                        .collect(),
+                }),
+                ty.span,
+            ),
             TyKind::Fn(fty) => Ty::new(
                 TyKind::Fn(FnTy {
                     args: fty
@@ -2102,13 +2228,17 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     set_call_target(call, CallTarget::TraitItem(*assoc));
                     let trait_genargs = self.trait_call_genargs(*assoc, self_ty, expr_id, &span)?;
                     let callee_sign = self.trait_item_signature(*assoc, self_ty, &trait_genargs)?;
-                    let args = call
+                    let mut args = call
                         .args
                         .iter()
                         .map(|a| self.infer_expr(a))
                         .collect::<TyResult<Vec<_>>>()?;
                     let fixed = callee_sign.args.len().saturating_sub(1);
-                    let args = self.pack_varargs(call, callee_sign.variadic, fixed, args, &span)?;
+                    let params: Vec<Ty> = callee_sign.args.iter().map(|a| a.ty.clone()).collect();
+                    self.coerce_call_args(call, &params, &mut args)?;
+                    let va_elem = sign_varargs_elem(&callee_sign);
+                    let args =
+                        self.pack_varargs(call, callee_sign.variadic, fixed, args, va_elem, &span)?;
                     self.infer_trait_assoc_call(&callee_sign, args, None, expr_id, span)
                 }
                 VarIdKind::Local(_) => self.infer_value_callee(call, span),
@@ -2193,6 +2323,18 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 method: Box::new(m.member.clone()),
             });
         }
+        // trait object の上で呼べるのは vtable に載る項目だけ。
+        if let (TyKind::Dyn(_), MethodTarget::Trait(assoc)) = (&left.kind, target)
+            && !self
+                .tctx
+                .get_trait_item(&assoc)
+                .is_some_and(|(t, item)| t.is_dispatchable(item))
+        {
+            return Err(TyError::NotDispatchable {
+                ty: Box::new(left),
+                method: Box::new(m.member.clone()),
+            });
+        }
         // 実装の決まったメソッドは、その可視性を見る。
         // trait 越しのもの (`MethodTarget::Trait`) は、trait がスコープにあることで足りる
         // (trait impl の項目は `pub` 扱い。`docs/symbol-visibility-impl-status.md` §8.2)。
@@ -2215,14 +2357,23 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             MethodTarget::Trait(assoc) => {
                 let trait_genargs = self.trait_call_genargs(assoc, &left, expr_id, &span)?;
                 let callee_sign = self.trait_item_signature(assoc, &left, &trait_genargs)?;
-                let args = call
+                let mut args = call
                     .args
                     .iter()
                     .map(|a| self.infer_expr(a))
                     .collect::<TyResult<Vec<_>>>()?;
                 // 受け手は `self` の引数に入るので、固定の引数から除く。
                 let fixed = callee_sign.args.len().saturating_sub(2);
-                let args = self.pack_varargs(call, callee_sign.variadic, fixed, args, &span)?;
+                let params: Vec<Ty> = callee_sign
+                    .args
+                    .iter()
+                    .skip(1)
+                    .map(|a| a.ty.clone())
+                    .collect();
+                self.coerce_call_args(call, &params, &mut args)?;
+                let va_elem = sign_varargs_elem(&callee_sign);
+                let args =
+                    self.pack_varargs(call, callee_sign.variadic, fixed, args, va_elem, &span)?;
                 self.infer_trait_assoc_call(&callee_sign, args, Some(left), expr_id, span)
             }
             MethodTarget::Direct(def_id) => {
@@ -2258,7 +2409,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             .borrow_mut()
             .depends_on_val(&def_id);
 
-        let args = call
+        let mut args = call
             .args
             .iter()
             .map(|a| self.infer_expr(a))
@@ -2267,7 +2418,15 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
         // メソッド呼び出しの受け手は `self` の引数に入るので、固定の引数から除く。
         let receiver = usize::from(matches!(prefix, StaticPrefix::Receiver(_)));
         let fixed = callee_sign.args.len().saturating_sub(1 + receiver);
-        let args = self.pack_varargs(call, callee_sign.variadic, fixed, args, &span)?;
+        let params: Vec<Ty> = callee_sign
+            .args
+            .iter()
+            .skip(receiver)
+            .map(|a| a.ty.clone())
+            .collect();
+        self.coerce_call_args(call, &params, &mut args)?;
+        let va_elem = sign_varargs_elem(&callee_sign);
+        let args = self.pack_varargs(call, callee_sign.variadic, fixed, args, va_elem, &span)?;
         self.infer_static_call_with_tys(def_id, prefix, args, expr_id, span)
     }
 
@@ -2348,6 +2507,78 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
         Ok(rty)
     }
 
+    /// `expected` が `dyn Trait` で、`actual` がまだ `dyn` でない値の型なら、trait object への変換を記録する
+    /// (`docs/trait-object.md`)。そうでなければ普通に単一化する。
+    ///
+    /// 変換できる場所 (引数、可変長引数の値、注釈のある `let`、`return` と末尾の式、代入、
+    /// フィールドの初期化、`as dyn`) から呼ぶ。`expr_id` は変換される式。
+    /// 元の型が trait を実装しているかは、型が決まってから見る ([`Self::solve_coercions`])。
+    fn coerce_to(
+        &mut self,
+        expected: Ty,
+        expr_id: ExprId,
+        actual: Ty,
+        span: Span,
+    ) -> TyResult<TyKind> {
+        let e = self.apply_ty(expected.clone());
+        if let TyKind::Dyn(_) = &e.kind {
+            // 整数リテラルはここで `Int` に決める (`let x: dyn Display = 1;`)。
+            let a = self.settle_int_var(actual.clone());
+            if !matches!(a.kind, TyKind::Dyn(_) | TyKind::Infer(_)) {
+                self.coercions.insert(expr_id, e.clone());
+                self.deferred_coercions.push((a, e.clone(), span));
+                return Ok(e.kind);
+            }
+        }
+        self.unify(expected, actual)
+    }
+
+    /// 呼び先の引数の型 `params` (実引数と同じ並び) が `dyn` なら、実引数をそこへ変換する。
+    /// 変換したものは `args` の型を `dyn` に置き換える (呼び出しの単一化はその型で行う)。
+    ///
+    /// 呼び先のジェネリック引数を含む `dyn` (`dyn Into[T]`) は変換しない (型が決まっていないため)。
+    fn coerce_call_args(&mut self, call: &Call, params: &[Ty], args: &mut [Ty]) -> TyResult<()> {
+        for (i, (param, arg)) in params.iter().zip(args.iter_mut()).enumerate() {
+            let Some(expr) = call.args.get(i) else {
+                break;
+            };
+            if !is_closed_dyn(&param.kind) {
+                continue;
+            }
+            let kind = self.coerce_to(param.clone(), expr.id, arg.clone(), expr.span())?;
+            *arg = Ty::new(kind, arg.span.clone());
+        }
+        Ok(())
+    }
+
+    /// trait object への変換の宿題を解く。元の型が trait を実装していなければエラー。
+    fn solve_coercions(&mut self) -> TyResult<()> {
+        let pending = std::mem::take(&mut self.deferred_coercions);
+        for (from, to, span) in pending {
+            let from = self.resolve_ty(&from);
+            let to = self.resolve_ty(&to);
+            let TyKind::Dyn(d) = &to.kind else {
+                unreachable!("compiler bug: a coercion to a non-dyn type")
+            };
+            if let TyKind::Infer(_) = from.kind {
+                return Err(TyError::InsufficientContext);
+            }
+            let cond = TraitCond {
+                def_id: d.trait_def_id,
+                genargs: d.genargs.clone(),
+                span: span.clone(),
+            };
+            if !self.satisfies(&from.kind, &cond, 0) {
+                return Err(TyError::NotCoercibleToDyn {
+                    from: Box::new(from),
+                    to: Box::new(to),
+                    span,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// 要素の型 `elem` から可変長引数の列の型 `VarArgs[elem]` を作る。
     fn varargs_ty(&self, elem: Ty) -> TyResult<Ty> {
         let span = elem.span.clone();
@@ -2377,6 +2608,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
         variadic: bool,
         fixed: usize,
         mut args: Vec<Ty>,
+        va_elem: Option<Ty>,
         span: &Span,
     ) -> TyResult<Vec<Ty>> {
         if !variadic {
@@ -2441,14 +2673,32 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
         if args.len() < fixed {
             return Ok(args);
         }
-        let elem = Ty::new(self.fresh(), span.clone());
+        // 要素の型が `dyn Trait` と宣言されていれば (`args: dyn Display...`)、
+        // それぞれの値をそこへ変換する。型の違う値を混ぜられる。
+        let dyn_elem = va_elem.filter(|t| is_closed_dyn(&t.kind));
+        let elem = match &dyn_elem {
+            Some(t) => t.clone(),
+            None => Ty::new(self.fresh(), span.clone()),
+        };
         for (i, a) in args.split_off(fixed).into_iter().enumerate() {
             // 食い違いは実引数の位置で報告する (値の型の位置は宣言などを指しうるため)。
             let a = match call.args.get(fixed + i) {
                 Some(e) => Ty::new(a.kind, e.span()),
                 None => a,
             };
-            self.unify(elem.clone(), a)?;
+            // 前の値で要素の型が `dyn` に決まっていれば (`vec(a as dyn D, b)`)、後ろの値もそこへ変換する。
+            let target = match &dyn_elem {
+                Some(t) => Some(t.clone()),
+                None => Some(self.apply_ty(elem.clone())).filter(|t| is_closed_dyn(&t.kind)),
+            };
+            match (target, call.args.get(fixed + i)) {
+                (Some(t), Some(e)) => {
+                    self.coerce_to(t, e.id, a, e.span())?;
+                }
+                _ => {
+                    self.unify(elem.clone(), a)?;
+                }
+            }
         }
         // `Array[T]` を `va_from_array` で包む呼び出しとして型付けし、ジェネリック引数を記録する。
         let array_def = self.tctx.require_ty(LangItem::Array)?;
@@ -2529,7 +2779,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
 
         if let Some(expr) = &l.expr {
             let ty = self.infer_expr(expr)?;
-            self.unify(self.rty.clone(), ty)?;
+            self.coerce_to(self.rty.clone(), expr.id, ty, expr.span())?;
         } else if let Some(ty) = stmt_last_ty {
             self.unify(self.rty.clone(), ty)?;
         } else if l.rty.is_none() {
@@ -2560,12 +2810,22 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             }
         };
 
-        let args = call
+        let mut args = call
             .args
             .iter()
             .map(|a| self.infer_expr(a))
             .collect::<TyResult<Vec<_>>>()?;
-        let args = self.pack_varargs(call, variadic, fixed, args, &span)?;
+        let params: Vec<Ty> = match &callee_ty.kind {
+            TyKind::Fn(f) => f.args.clone(),
+            _ => Vec::new(),
+        };
+        self.coerce_call_args(call, &params, &mut args)?;
+        let va_elem = if variadic {
+            params.last().and_then(varargs_elem)
+        } else {
+            None
+        };
+        let args = self.pack_varargs(call, variadic, fixed, args, va_elem, &span)?;
         let rty = Ty::new(self.fresh(), span.clone());
 
         // 関数型の値は量化子を持たない (rank 1、
@@ -2641,6 +2901,8 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             | TyKind::Fn(_)
             // 射影のまま残っている型 (基がジェネリック引数) には、フィールドは見えない。
             | TyKind::Proj(_)
+            // trait object の元の値のフィールドは見えない。
+            | TyKind::Dyn(_)
             | TyKind::Void => Err(TyError::ExprNotHasMember {
                 ty: Box::new(left_ty),
                 access: Box::new(member_access.clone()),
@@ -2727,7 +2989,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 // 無名関数の引数の型のように、初期化式だけでは決まらないものが注釈から決まる。
                 let ty = match self.annotations.get(&v.id).cloned() {
                     Some(annotated) => {
-                        self.unify(annotated.clone(), ty)?;
+                        self.coerce_to(annotated.clone(), v.init.id, ty, v.init.span())?;
                         self.apply_ty(annotated)
                     }
                     None => self.apply_ty(ty),
@@ -2768,7 +3030,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 let rty = self.infer_expr(&ret.expr)?;
 
                 Ok(Some(Ty::new(
-                    self.unify(self.rty.clone(), rty)?,
+                    self.coerce_to(self.rty.clone(), ret.expr.id, rty, ret.expr.span())?,
                     ret.expr.span(),
                 )))
             }
@@ -2788,7 +3050,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
 
                         match ass.op {
                             None => {
-                                self.unify(dst, src)?;
+                                self.coerce_to(dst, ass.src.id, src, ass.src.span())?;
                             }
                             // `x <<= n`: シフト量は別の整数型でもよい。
                             Some(op @ (BinOperator::Shl | BinOperator::Shr)) => {
@@ -3041,6 +3303,38 @@ fn call_site_self_ty_is_usable(sign_self_ty: &Ty, call_site_self_ty: &Ty) -> boo
         && !contains_gen(&call_site_self_ty.kind)
 }
 
+/// 型の中にジェネリック引数・型変数・射影が無い `dyn Trait` か。
+///
+/// 変換先として使えるのは、型が決まっている `dyn` だけである。
+fn is_closed_dyn(tk: &TyKind) -> bool {
+    fn closed(tk: &TyKind) -> bool {
+        match tk {
+            TyKind::Gen(_) | TyKind::LocGen(_) | TyKind::Infer(_) | TyKind::Proj(_) => false,
+            TyKind::Defined(dt) => dt.genargs.iter().all(|g| closed(&g.kind)),
+            TyKind::Fn(f) => f.args.iter().all(|a| closed(&a.kind)) && closed(&f.rty.kind),
+            TyKind::Dyn(d) => d.genargs.iter().all(|g| closed(&g.kind)),
+            TyKind::Int | TyKind::Uint | TyKind::Float | TyKind::Bool | TyKind::Void => true,
+        }
+    }
+    matches!(tk, TyKind::Dyn(_)) && closed(tk)
+}
+
+/// 可変長引数の列の型 `VarArgs[T]` の `T`。
+fn varargs_elem(ty: &Ty) -> Option<Ty> {
+    match &ty.kind {
+        TyKind::Defined(dt) if dt.genargs.len() == 1 => Some(dt.genargs[0].clone()),
+        _ => None,
+    }
+}
+
+/// 可変長のシグニチャの、可変長引数の要素の型。
+fn sign_varargs_elem(sign: &FnSignature) -> Option<Ty> {
+    if !sign.variadic {
+        return None;
+    }
+    sign.args.last().and_then(|a| varargs_elem(&a.ty))
+}
+
 fn contains_gen(tk: &TyKind) -> bool {
     match tk {
         TyKind::Gen(_) => true,
@@ -3048,6 +3342,7 @@ fn contains_gen(tk: &TyKind) -> bool {
         TyKind::Fn(fty) => {
             fty.args.iter().any(|a| contains_gen(&a.kind)) || contains_gen(&fty.rty.kind)
         }
+        TyKind::Dyn(d) => d.genargs.iter().any(|g| contains_gen(&g.kind)),
         _ => false,
     }
 }
@@ -3059,6 +3354,7 @@ fn occurs(v: &TyVar, tk: &TyKind) -> bool {
             InferTy::Unknown => false, // WARN: really?
         },
         TyKind::Fn(f) => f.args.iter().any(|a| occurs(v, &a.kind)) || occurs(v, &f.rty.kind),
+        TyKind::Dyn(d) => d.genargs.iter().any(|g| occurs(v, &g.kind)),
         _ => false,
     }
 }
@@ -3143,7 +3439,7 @@ impl<'a> TyCtx<'a> {
             // 型が食い違ったときの診断が
             // 「`宣言した戻り値` のはずが `実際の型` だった」の向きになる。
             let rty = fctx.infer_expr(expr)?;
-            fctx.unify(fctx.rty.clone(), rty)?;
+            fctx.coerce_to(fctx.rty.clone(), expr.id, rty, expr.span())?;
         } else if let Some(rty) = stmt_last_ty {
             fctx.unify(fctx.rty.clone(), rty)?;
         } else if fctx.rty.kind != TyKind::Void {
@@ -3163,6 +3459,9 @@ impl<'a> TyCtx<'a> {
         //
         // 呼び出し位置ではまだ型変数だったものが、ここでは決まっている。
         fctx.solve_obligations()?;
+
+        // trait object への変換の宿題 (元の型がその trait を実装しているか)。
+        fctx.solve_coercions()?;
 
         // 演算子を適用した時点では型変数だった型を、決まった型で検査し直す。
         fctx.check_deferred_operators()?;
@@ -3225,11 +3524,18 @@ impl<'a> TyCtx<'a> {
             });
         }
 
+        let coercions = fctx
+            .coercions
+            .iter()
+            .map(|(id, ty)| (*id, fctx.resolve_ty(ty)))
+            .collect();
+
         Ok(TyInfo {
             expr_tys,
             var_tys,
             call_genargs,
             call_trait_genargs,
+            coercions,
         })
     }
 
@@ -3391,12 +3697,14 @@ impl<'a> TyCtx<'a> {
                     f.var_tys = ty_info.var_tys;
                     f.call_genargs = ty_info.call_genargs;
                     f.call_trait_genargs = ty_info.call_trait_genargs;
+                    f.coercions = ty_info.coercions;
                 }
                 ValDefKind::NovelScene(n) => {
                     n.expr_tys = ty_info.expr_tys;
                     n.var_tys = ty_info.var_tys;
                     n.call_genargs = ty_info.call_genargs;
                     n.call_trait_genargs = ty_info.call_trait_genargs;
+                    n.coercions = ty_info.coercions;
                 }
                 ValDefKind::Native(_) => {
                     // nothing to do
@@ -3449,6 +3757,7 @@ impl<'a> TyCtx<'a> {
                     f.var_tys = ty_info.var_tys;
                     f.call_genargs = ty_info.call_genargs;
                     f.call_trait_genargs = ty_info.call_trait_genargs;
+                    f.coercions = ty_info.coercions;
                 }
                 AssocValDefKind::NativeFn(_) => {
                     // nothing to do
@@ -3480,6 +3789,11 @@ fn collect_loc_gens(ty: &Ty, out: &mut HashSet<LocalGenDefId>) {
             }
             collect_loc_gens(&fty.rty, out);
         }
+        TyKind::Dyn(d) => {
+            for g in &d.genargs {
+                collect_loc_gens(g, out);
+            }
+        }
         _ => {}
     }
 }
@@ -3495,6 +3809,7 @@ fn contains_infer(kind: &TyKind) -> bool {
         TyKind::Proj(p) => {
             contains_infer(&p.base.kind) || p.trait_genargs.iter().any(|t| contains_infer(&t.kind))
         }
+        TyKind::Dyn(d) => d.genargs.iter().any(|g| contains_infer(&g.kind)),
         _ => false,
     }
 }
@@ -3520,6 +3835,14 @@ fn match_impl_pattern(
         (_, TyKind::Infer(_)) => true,
         (TyKind::Defined(p), TyKind::Defined(a)) => {
             p.def_id == a.def_id
+                && p.genargs.len() == a.genargs.len()
+                && p.genargs
+                    .iter()
+                    .zip(&a.genargs)
+                    .all(|(p, a)| match_impl_pattern(&p.kind, &a.kind, bound))
+        }
+        (TyKind::Dyn(p), TyKind::Dyn(a)) => {
+            p.trait_def_id == a.trait_def_id
                 && p.genargs.len() == a.genargs.len()
                 && p.genargs
                     .iter()

@@ -103,7 +103,56 @@ pub(crate) trait ResolveCtx {
                     span: typ.span.clone(),
                 }]),
             },
+            // `dyn Trait[A]`。パスは trait でなければならない (`resolve_trait_typ` と同じ)。
+            TypReprVal::Dyn(dyn_typ) => {
+                let mut errors = Vec::new();
+                match self.resolve_path(&dyn_typ.path) {
+                    Ok(()) => match crate::lowering::def_id_kind_from_path(&dyn_typ.path) {
+                        Ok(biwac_span::DefIdKind::Trait(trait_def_id)) => {
+                            if let Some((assoc_tys, arity)) = self.trait_shape(trait_def_id) {
+                                // 関連型の型をまだ書けない (`dyn Iterator[Item = Int]` は別の issue)。
+                                if assoc_tys > 0 {
+                                    errors.push(ResolveError::DynTraitWithAssocTy {
+                                        span: typ.span.clone(),
+                                        trait_def_id,
+                                    });
+                                }
+                                let given = dyn_typ.genargs.as_ref().map_or(0, Vec::len);
+                                if given != arity {
+                                    errors.push(ResolveError::DynTraitGenArgCount {
+                                        span: typ.span.clone(),
+                                        trait_def_id,
+                                        expected: arity,
+                                        found: given,
+                                    });
+                                }
+                            }
+                        }
+                        Ok(_) => errors.push(ResolveError::TraitExpected {
+                            path: Box::new(dyn_typ.path.clone()),
+                        }),
+                        Err(e) => errors.push(e),
+                    },
+                    Err(e) => errors.push(e),
+                }
+                for typ in dyn_typ.genargs.iter().flatten() {
+                    self.resolve_typ(typ).handle(&mut errors);
+                }
+                if errors.is_empty() {
+                    Ok(())
+                } else {
+                    Err(errors)
+                }
+            }
         }
+    }
+
+    /// trait の (関連型の数, ジェネリック引数の数)。`dyn Trait` の検査に使う。
+    ///
+    /// 実体を持つのは [`module_level::ModuleResolveCtx`] だけで、内側の文脈はそこへ委譲する。
+    /// 分からなければ `None` (検査を飛ばす)。
+    fn trait_shape(&self, _trait_def_id: TraitDefId) -> Option<(usize, usize)> {
+        None
     }
 
     /// `impl Foo: Bar[Int]` の `Bar[Int]` を解決する。

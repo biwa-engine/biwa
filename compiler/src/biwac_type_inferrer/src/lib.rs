@@ -5,7 +5,7 @@ mod inferrer;
 mod tests;
 
 pub use crate::error::{TyError, TyErrorReport, TyNames};
-pub(crate) use crate::error::{error_ty_def_ids, error_tys};
+pub(crate) use crate::error::{error_trait_def_ids, error_ty_def_ids, error_tys};
 pub use crate::inferrer::context::TyCtx;
 
 pub type TyResult<T> = Result<T, TyError>;

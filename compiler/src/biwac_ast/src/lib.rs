@@ -28,5 +28,5 @@ pub use symbols::{
     },
 };
 pub use types::{
-    DefTyp, FnTyp, GenArg, PrimTyp, RetTypRepr, SelfProjTyp, TypDecl, TypRepr, TypReprVal,
+    DefTyp, DynTyp, FnTyp, GenArg, PrimTyp, RetTypRepr, SelfProjTyp, TypDecl, TypRepr, TypReprVal,
 };

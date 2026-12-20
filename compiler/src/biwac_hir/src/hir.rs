@@ -340,6 +340,11 @@ impl DepsRecorder {
             }
             // 射影の先は正規化されて具体の型になる。基の型が依存に入っていれば足りる。
             TyKind::Proj(p) => self.depends_on_ty(&p.base),
+            TyKind::Dyn(d) => {
+                for g in &d.genargs {
+                    self.depends_on_ty(g);
+                }
+            }
             TyKind::Int
             | TyKind::Uint
             | TyKind::Float

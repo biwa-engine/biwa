@@ -141,6 +141,17 @@ pub fn solve_method<E: TraitEnv + ?Sized>(
             return solve_in_bounds(&env.bounds_of_proj(p), name, env);
         }
 
+        // trait object は、その trait の項目を import なしで引ける (Rust と同じ)。
+        // 実装は実行時に vtable から引くので、制限と同じく実装は決めない。
+        TyKind::Dyn(d) => {
+            let cond = TraitCond {
+                def_id: d.trait_def_id,
+                genargs: d.genargs.clone(),
+                span: biwac_span::Span::dummy(),
+            };
+            return solve_in_bounds(&[cond], name, env);
+        }
+
         // 型定義のジェネリック引数への制限は未対応 (第 3 段)。
         TyKind::Gen(_) => return Err(TraitSolveError::NotFound),
 

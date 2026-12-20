@@ -559,3 +559,18 @@ fn spread_and_variadic_in_commands() {
     assert!(parse("#let f = fn(xs: Int...) { 1 }\n").is_ok());
     assert!(parse("#let f = fn(xs: Int..., y: Int) { 1 }\n").is_err());
 }
+
+#[test]
+fn dyn_types_in_commands() {
+    let stmts = parse("#let s: dyn Shape = sq\n").expect("should parse");
+    let [NovelStmt::VarDecl(v)] = stmts.as_slice() else {
+        panic!("expected one let: {stmts:?}");
+    };
+    let biwac_ast::TypDecl::Typ(ty) = &v.typ else {
+        panic!("expected a type annotation: {v:?}");
+    };
+    assert!(matches!(ty.val, biwac_ast::TypReprVal::Dyn(_)), "{ty:?}");
+    assert!(parse("#let c: dyn Conv[Int] = sq\n").is_ok());
+    assert!(parse("#let x = s as dyn Shape\n").is_ok());
+    assert!(parse("#let x: dyn = s\n").is_err());
+}

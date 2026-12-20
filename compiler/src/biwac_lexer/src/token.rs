@@ -57,6 +57,7 @@ pub enum TkKind<'src> {
     KwSuper,               // super (parent module in paths, `pub(super)`)
     KwMod,                 // mod (child module declaration)
     KwAs,                  // as (type cast)
+    KwDyn,                 // dyn (trait object type)
     MarkLPare,             // (
     MarkRPare,             // )
     MarkLBrace,            // {
@@ -144,6 +145,7 @@ impl TkKind<'_> {
             Self::KwSuper => "super".to_string(),
             Self::KwMod => "mod".to_string(),
             Self::KwAs => "as".to_string(),
+            Self::KwDyn => "dyn".to_string(),
             Self::MarkLPare => "(".to_string(),
             Self::MarkRPare => ")".to_string(),
             Self::MarkLBrace => "{".to_string(),
@@ -232,6 +234,7 @@ pub enum TkKindName {
     KwSuper,             // super (parent module in paths, `pub(super)`)
     KwMod,               // mod (child module declaration)
     KwAs,                // as (type cast)
+    KwDyn,               // dyn (trait object type)
     MarkLPare,           // (
     MarkRPare,           // )
     MarkLBrace,          // {
@@ -319,6 +322,7 @@ impl TkKind<'_> {
             Self::KwSuper => TkKindName::KwSuper,     // super
             Self::KwMod => TkKindName::KwMod,         // mod
             Self::KwAs => TkKindName::KwAs,
+            Self::KwDyn => TkKindName::KwDyn,
             Self::MarkLPare => TkKindName::MarkLPare,   // (
             Self::MarkRPare => TkKindName::MarkRPare,   // )
             Self::MarkLBrace => TkKindName::MarkLBrace, // {
@@ -408,6 +412,7 @@ impl TkKindName {
             Self::KwSuper => "super".to_string(),
             Self::KwMod => "mod".to_string(),
             Self::KwAs => "as".to_string(),
+            Self::KwDyn => "dyn".to_string(),
             Self::MarkLPare => "(".to_string(),
             Self::MarkRPare => ")".to_string(),
             Self::MarkLBrace => "{".to_string(),

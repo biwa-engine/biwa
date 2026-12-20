@@ -37,6 +37,12 @@ pub enum Rvalue {
     ///
     /// 可変長引数の呼び出しが、可変長の部分をまとめるのに使う (wasm では `array.new_fixed`)。
     Array(biwac_hir::Ty, Vec<Operand>),
+
+    /// 値を trait object にする (`docs/trait-object.md`)。`.1` は元の値の型、`.2` は `dyn Trait` の型。
+    ///
+    /// 単相化が (元の型, trait) の組の vtable を作る。元の型が単相化で `dyn` そのものになったら
+    /// (`T := dyn Trait`)、単相化が [`Rvalue::Use`] に置き換える。
+    DynCoerce(Operand, biwac_hir::Ty, biwac_hir::Ty),
 }
 
 /// 何を組み立てるか。

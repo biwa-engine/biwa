@@ -1,0 +1,14 @@
+{
+  "name": "trait_object",
+  "version": "0.1.0",
+  "description": "trait objects (dyn Trait)",
+  "dependencies": [
+    {
+      "name": "std",
+      "version": {
+        "min": "0.1.0",
+        "max": "0.2.0"
+      }
+    }
+  ]
+}

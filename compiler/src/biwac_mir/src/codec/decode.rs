@@ -248,6 +248,18 @@ impl Decoder<'_> {
                     assoc_index: index,
                 }))
             }
+            // dyn <trait> <trait の型引数>...
+            "dyn" => {
+                let trait_def_id = biwac_span::TraitDefId::new(self.parse_sym(toks.get(1))?);
+                let mut genargs = Vec::new();
+                for t in toks.get(2..).unwrap_or(&[]) {
+                    genargs.push(self.ty_ref(t)?);
+                }
+                TyKind::Dyn(biwac_hir::DynTy {
+                    trait_def_id,
+                    genargs,
+                })
+            }
             "gen" => TyKind::Gen(self.parse_ty_genarg(toks.get(1).copied().unwrap_or(""))?),
             "locgen" => TyKind::LocGen(self.parse_fn_genarg(toks.get(1).copied().unwrap_or(""))?),
             "fn" | "fnv" => {
@@ -569,6 +581,12 @@ impl Decoder<'_> {
             let ty = self.ty_ref(toks.get(2).copied().unwrap_or(""))?;
             return Ok(Rvalue::Cast(o, ty));
         }
+        if head == "todyn" {
+            let o = self.parse_operand(toks.get(1).copied().unwrap_or(""))?;
+            let src = self.ty_ref(toks.get(2).copied().unwrap_or(""))?;
+            let dyn_ty = self.ty_ref(toks.get(3).copied().unwrap_or(""))?;
+            return Ok(Rvalue::DynCoerce(o, src, dyn_ty));
+        }
         if head == "discr" {
             let place = self.parse_place(toks.get(1).copied().unwrap_or(""))?;
             return Ok(Rvalue::Discriminant(place));
@@ -666,6 +684,11 @@ impl Decoder<'_> {
                     Some("i") => {
                         let op = self.parse_operand(toks.get(4).copied().unwrap_or(""))?;
                         (Callee::Indirect(op), 5)
+                    }
+                    Some("v") => {
+                        let dyn_ty = self.ty_ref(toks.get(4).copied().unwrap_or(""))?;
+                        let slot = self.num(toks.get(5))?;
+                        (Callee::Virtual { dyn_ty, slot }, 6)
                     }
                     _ => {
                         return self

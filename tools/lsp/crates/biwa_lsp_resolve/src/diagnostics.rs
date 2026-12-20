@@ -382,7 +382,9 @@ fn to_diagnostic(err: &ResolveError, interner: &IdentInterner) -> Option<RawDiag
             let n = name(interner, &segment.ident.id);
             raw(
                 segment.ident.span.clone(),
-                format!("`{n}` is not a trait; only a trait can be written after `:` here."),
+                format!(
+                    "`{n}` is not a trait; only a trait can be written after `:` or `dyn` here."
+                ),
             )
         }
 
@@ -468,6 +470,32 @@ fn to_diagnostic(err: &ResolveError, interner: &IdentInterner) -> Option<RawDiag
         E::VariadicNotAllowed { place, span } => raw(
             span.clone(),
             format!("{place} cannot take variadic arguments."),
+        ),
+
+        E::DynNotAllowed { place, span } => raw(
+            span.clone(),
+            format!("{place} cannot use trait objects (`dyn`)."),
+        ),
+
+        E::ImplForDyn { span } => raw(
+            span.clone(),
+            "A trait object cannot have an impl; implement it for the concrete types instead."
+                .to_string(),
+        ),
+
+        E::DynTraitWithAssocTy { span, .. } => raw(
+            span.clone(),
+            "A trait with associated types cannot be used as `dyn` yet.".to_string(),
+        ),
+
+        E::DynTraitGenArgCount {
+            span,
+            expected,
+            found,
+            ..
+        } => raw(
+            span.clone(),
+            format!("This trait takes {expected} generic argument(s), but {found} were given."),
         ),
 
         E::SpreadToVariant { span } => raw(

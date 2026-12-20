@@ -374,6 +374,19 @@ pub(crate) fn ty_kind_from_typ_repr(typ: &TypRepr, self_typ: Option<&TyKind>) ->
             // 型の中に量化子は持てないので、関数型の値は常に単相である。
             genargs: Vec::new(),
         }),
+        TypReprVal::Dyn(dyn_typ) => match def_id_kind_from_path(&dyn_typ.path) {
+            Ok(DefIdKind::Trait(trait_def_id)) => TyKind::Dyn(biwac_hir::DynTy {
+                trait_def_id,
+                genargs: dyn_typ
+                    .genargs
+                    .iter()
+                    .flatten()
+                    .map(|t| Ty::new(ty_kind_from_typ_repr(t, self_typ), t.span.clone()))
+                    .collect(),
+            }),
+            // 名前解決がエラーにしている。
+            _ => TyKind::Infer(biwac_hir::InferTy::Unknown),
+        },
     }
 }
 

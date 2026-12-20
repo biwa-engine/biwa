@@ -128,7 +128,14 @@ struct Emitter<'a> {
     /// wasm は、本体の外 (要素セグメントなど) で宣言された関数にしか
     /// `ref.func` を許さない。
     referenced_fns: RefCell<BTreeSet<String>>,
+    /// trait object の型 → wasm の型名の頭 (`__dyn.d<i>`)。並びは `MonoMir::dyn_tys` と同じ。
+    dyn_names: Vec<(Ty, String)>,
 }
+
+/// trait object の元の値として、`Int` / `Uint` / `Bool` を入れる箱の型 (`anyref` に入れるため)。
+const BOX_I32: &str = "__box.i32";
+/// trait object の元の値として、`Float` を入れる箱の型。
+const BOX_F32: &str = "__box.f32";
 
 /// enum のタグを入れるフィールドの名前。
 ///
@@ -250,10 +257,23 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
+        for d in &mono.dyn_tys {
+            for (args, rty) in &d.methods {
+                for ty in args.iter().chain([rty]) {
+                    collect_fn_tys(ty, &mut fn_tys);
+                }
+            }
+        }
         let fn_tys = fn_tys
             .into_iter()
             .enumerate()
             .map(|(i, f)| (f, format!("__fn.f{i}")))
+            .collect();
+        let dyn_names = mono
+            .dyn_tys
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.ty.clone(), format!("__dyn.d{i}")))
             .collect();
 
         Self {
@@ -270,6 +290,7 @@ impl<'a> Emitter<'a> {
             string_static,
             fn_tys,
             referenced_fns: RefCell::new(BTreeSet::new()),
+            dyn_names,
         }
     }
 
@@ -331,8 +352,36 @@ impl<'a> Emitter<'a> {
                 )
             })
             .collect();
-        if !defs.is_empty() || !self.fn_tys.is_empty() || !self.array_tys.is_empty() {
+        if !defs.is_empty()
+            || !self.fn_tys.is_empty()
+            || !self.array_tys.is_empty()
+            || !self.dyn_names.is_empty()
+        {
             out.push_str("  (rec\n");
+            // trait object: vtable の各項目の関数型、vtable、`{ 元の値, vtable }` の組。
+            if !self.dyn_names.is_empty() {
+                let _ = writeln!(out, "    (type ${BOX_I32} (struct (field i32)))");
+                let _ = writeln!(out, "    (type ${BOX_F32} (struct (field f32)))");
+            }
+            for (d, (_, name)) in self.mono.dyn_tys.iter().zip(&self.dyn_names) {
+                let mut vt_fields = String::new();
+                for (k, (args, rty)) in d.methods.iter().enumerate() {
+                    let mut sig = " (param anyref)".to_string();
+                    for a in args {
+                        let _ = write!(sig, " (param {})", self.wasm_ty(a)?);
+                    }
+                    if !Self::is_void(rty) {
+                        let _ = write!(sig, " (result {})", self.wasm_ty(rty)?);
+                    }
+                    let _ = writeln!(out, "    (type ${name}.m{k} (func{sig}))");
+                    let _ = write!(vt_fields, " (field (ref ${name}.m{k}))");
+                }
+                let _ = writeln!(out, "    (type ${name}.vt (struct{vt_fields}))");
+                let _ = writeln!(
+                    out,
+                    "    (type ${name} (struct (field anyref) (field (ref ${name}.vt))))"
+                );
+            }
             for (fty, name) in &self.fn_tys {
                 let _ = writeln!(out, "    (type ${name} (func{}))", self.fn_sig(fty)?);
             }
@@ -393,6 +442,9 @@ impl<'a> Emitter<'a> {
             out.push_str(&body);
             out.push('\n');
         }
+
+        // --- trait object の vtable ---
+        out.push_str(&self.emit_vtables()?);
 
         // `ref.func` で参照する関数の宣言。
         let referenced = self.referenced_fns.borrow();
@@ -467,9 +519,121 @@ impl<'a> Emitter<'a> {
             // null 許容にする。struct のフィールドや local の初期値に要るため
             // (非 null の参照型は既定値を持たない)。
             TyKind::Fn(f) => format!("(ref null ${})", self.fn_ty_name(f)?),
+            TyKind::Dyn(_) => format!("(ref null ${})", self.dyn_name(ty)?),
             other => {
                 return Err(WasmError::UnsupportedType {
                     ty: format!("{other:?}"),
+                });
+            }
+        })
+    }
+
+    /// trait object の型の wasm での名前 (`{ 元の値, vtable }` の struct)。
+    fn dyn_name(&self, ty: &Ty) -> Result<&str, WasmError> {
+        self.dyn_names
+            .iter()
+            .find(|(t, _)| t == ty)
+            .map(|(_, name)| name.as_str())
+            .ok_or_else(|| WasmError::UnsupportedType {
+                ty: format!("an uncollected trait object type {ty:?} (this is a compiler bug)"),
+            })
+    }
+
+    /// vtable のグローバルの名前。
+    fn vtable_name(&self, src: &Ty, dyn_ty: &Ty) -> Result<String, WasmError> {
+        self.mono
+            .vtables
+            .iter()
+            .position(|v| v.src == *src && v.dyn_ty == *dyn_ty)
+            .map(|j| format!("__vt.v{j}"))
+            .ok_or_else(|| WasmError::UnsupportedType {
+                ty: format!("an uncollected vtable for {src:?} (this is a compiler bug)"),
+            })
+    }
+
+    /// vtable の項目の中継の関数と、vtable のグローバル。
+    ///
+    /// 中継の関数は `anyref` で受けた元の値を元の型に戻して (箱から出して) 実装を呼ぶ。
+    fn emit_vtables(&self) -> Result<String, WasmError> {
+        let mut out = String::new();
+        for (j, vt) in self.mono.vtables.iter().enumerate() {
+            let dyn_name = self.dyn_name(&vt.dyn_ty)?.to_string();
+            let d = self
+                .mono
+                .dyn_tys
+                .iter()
+                .find(|d| d.ty == vt.dyn_ty)
+                .expect("compiler bug: a vtable for an unregistered trait object type");
+            let unbox = self.unbox_instrs(&vt.src)?;
+            let mut refs = String::new();
+            for (k, ((args, rty), key)) in d.methods.iter().zip(&vt.methods).enumerate() {
+                let target = self
+                    .fn_names
+                    .get(key)
+                    .ok_or_else(|| WasmError::MissingInstance {
+                        name: self.mangler.get_value_mangled(&key.def_id),
+                    })?;
+                let shim = format!("__vt.v{j}.m{k}");
+                let mut sig = " (param anyref)".to_string();
+                for a in args {
+                    let _ = write!(sig, " (param {})", self.wasm_ty(a)?);
+                }
+                if !Self::is_void(rty) {
+                    let _ = write!(sig, " (result {})", self.wasm_ty(rty)?);
+                }
+                let _ = writeln!(out, "  (func ${shim} (type ${dyn_name}.m{k}){sig}");
+                let _ = writeln!(out, "    local.get 0");
+                for instr in &unbox {
+                    let _ = writeln!(out, "    {instr}");
+                }
+                for i in 0..args.len() {
+                    let _ = writeln!(out, "    local.get {}", i + 1);
+                }
+                let _ = writeln!(out, "    call ${target}");
+                // 実装が値を返すのに項目が返さないことは無い (シグニチャの一致は検査済み)。
+                out.push_str("  )\n");
+                let _ = write!(refs, " (ref.func ${shim})");
+            }
+            let _ = writeln!(
+                out,
+                "  (global $__vt.v{j} (ref ${dyn_name}.vt) (struct.new ${dyn_name}.vt{refs}))"
+            );
+        }
+        if !self.mono.vtables.is_empty() {
+            out.push('\n');
+        }
+        Ok(out)
+    }
+
+    /// trait object の元の値を `anyref` に入れる命令 (プリミティブは箱に入れる。参照はそのまま)。
+    fn box_instrs(&self, src: &Ty) -> Result<Vec<String>, WasmError> {
+        Ok(match self.wasm_ty(src)?.as_str() {
+            "i32" => vec![format!("struct.new ${BOX_I32}")],
+            "f32" => vec![format!("struct.new ${BOX_F32}")],
+            w if w.starts_with("(ref") => Vec::new(),
+            w => {
+                return Err(WasmError::UnsupportedType {
+                    ty: format!("a value of the wasm type `{w}` cannot be a trait object"),
+                });
+            }
+        })
+    }
+
+    /// [`Self::box_instrs`] の逆。`anyref` から元の型に戻す。
+    fn unbox_instrs(&self, src: &Ty) -> Result<Vec<String>, WasmError> {
+        Ok(match self.wasm_ty(src)?.as_str() {
+            "i32" => vec![
+                format!("ref.cast (ref ${BOX_I32})"),
+                format!("struct.get ${BOX_I32} 0"),
+            ],
+            "f32" => vec![
+                format!("ref.cast (ref ${BOX_F32})"),
+                format!("struct.get ${BOX_F32} 0"),
+            ],
+            w if w.starts_with("(ref") => vec![format!("ref.cast {w}")],
+            w => {
+                return Err(WasmError::UnsupportedType {
+                    ty: format!("a value of the wasm type `{w}` cannot be a trait object"),
                 });
             }
         })
@@ -778,6 +942,9 @@ impl<'a> Emitter<'a> {
                 });
             }
             Callee::Indirect(f) => return self.emit_indirect_call(out, f, args, dest, body, depth),
+            Callee::Virtual { dyn_ty, slot } => {
+                return self.emit_virtual_call(out, dyn_ty, *slot, args, dest, body, depth);
+            }
         };
         let key = InstanceKey::new(def_id, genargs);
         let name = self
@@ -798,6 +965,61 @@ impl<'a> Emitter<'a> {
         // 捨てる先が Void なら結果を落とす (novel statement がこの形になる)。
         let returns = self.instance_returns_value(&key);
         if returns {
+            if Self::is_void(&body.local_decl(dest.local).ty) && dest.projection.is_empty() {
+                let _ = writeln!(out, "{pad}drop");
+            } else {
+                self.emit_store(out, dest, body, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// trait object のメソッドの呼び出し。
+    ///
+    /// 受け手 (`args[0]`) の元の値と残りの引数を積み、受け手の vtable の `slot` 番目を `call_ref` する。
+    #[allow(clippy::too_many_arguments)]
+    fn emit_virtual_call(
+        &self,
+        out: &mut String,
+        dyn_ty: &Ty,
+        slot: u32,
+        args: &[Operand],
+        dest: &Place,
+        body: &Body,
+        depth: usize,
+    ) -> Result<(), WasmError> {
+        let pad = "  ".repeat(depth);
+        let name = self.dyn_name(dyn_ty)?.to_string();
+        let d = self
+            .mono
+            .dyn_tys
+            .iter()
+            .find(|d| d.ty == *dyn_ty)
+            .expect("compiler bug: an unregistered trait object type");
+        let (_, rty) = d
+            .methods
+            .get(slot as usize)
+            .ok_or_else(|| WasmError::UnsupportedType {
+                ty: format!("vtable slot {slot} out of range (this is a compiler bug)"),
+            })?;
+        let Some((receiver, rest)) = args.split_first() else {
+            return Err(WasmError::UnsupportedType {
+                ty: "a trait object call without a receiver (this is a compiler bug)".to_string(),
+            });
+        };
+
+        self.emit_place_base(out, dest, body, depth)?;
+        self.emit_operand(out, receiver, body, depth)?;
+        let _ = writeln!(out, "{pad}struct.get ${name} 0");
+        for a in rest {
+            self.emit_operand(out, a, body, depth)?;
+        }
+        self.emit_operand(out, receiver, body, depth)?;
+        let _ = writeln!(out, "{pad}struct.get ${name} 1");
+        let _ = writeln!(out, "{pad}struct.get ${name}.vt {slot}");
+        let _ = writeln!(out, "{pad}call_ref ${name}.m{slot}");
+
+        if !Self::is_void(rty) {
             if Self::is_void(&body.local_decl(dest.local).ty) && dest.projection.is_empty() {
                 let _ = writeln!(out, "{pad}drop");
             } else {
@@ -1083,6 +1305,17 @@ impl<'a> Emitter<'a> {
                 if let Some(instr) = cast_instr(from, to) {
                     let _ = writeln!(out, "{pad}{instr}");
                 }
+            }
+            // trait object: `{ 元の値 (箱に入れたもの), vtable }` を作る。
+            Rvalue::DynCoerce(op, src, dyn_ty) => {
+                let name = self.dyn_name(dyn_ty)?.to_string();
+                let vt = self.vtable_name(src, dyn_ty)?;
+                self.emit_operand(out, op, body, depth)?;
+                for instr in self.box_instrs(src)? {
+                    let _ = writeln!(out, "{pad}{instr}");
+                }
+                let _ = writeln!(out, "{pad}global.get ${vt}");
+                let _ = writeln!(out, "{pad}struct.new ${name}");
             }
             // 可変長引数の列。代入先の型 `Array[要素]` の配列型で、要素を並べたまま作る。
             Rvalue::Array(_, ops) => {
@@ -1501,7 +1734,10 @@ fn for_each_fn_def(body: &Body, mut f: impl FnMut(biwac_span::ValDefId, &biwac_m
         for stmt in &block.stmts {
             let StatementKind::Assign(_, rvalue) = &stmt.kind;
             match rvalue {
-                Rvalue::Use(op) | Rvalue::UnaryOp(_, op) | Rvalue::Cast(op, _) => visit(op),
+                Rvalue::Use(op)
+                | Rvalue::UnaryOp(_, op)
+                | Rvalue::Cast(op, _)
+                | Rvalue::DynCoerce(op, _, _) => visit(op),
                 Rvalue::BinaryOp(_, l, r) => {
                     visit(l);
                     visit(r);

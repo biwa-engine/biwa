@@ -31,6 +31,7 @@ pub(crate) fn build_fn(strings: &mut StringPool, def_id: ValDefId, f: &FnDef) ->
             &f.var_tys,
             &f.call_genargs,
             &f.call_trait_genargs,
+            &f.coercions,
             &f.body.vars,
         )
         .build(def_id, &f.signature, &f.body, genargs),
@@ -53,6 +54,7 @@ pub(crate) fn build_scene(
             &s.var_tys,
             &s.call_genargs,
             &s.call_trait_genargs,
+            &s.coercions,
             &s.body.vars,
         )
         .build(def_id, &s.signature, &s.body, genargs),
@@ -85,6 +87,10 @@ struct BodyBuilder<'a> {
     var_tys: &'a HashMap<VarId, Ty>,
     call_genargs: &'a HashMap<ExprId, GenArgs>,
     call_trait_genargs: &'a HashMap<ExprId, Vec<Ty>>,
+    /// trait object への変換 (式 → `dyn` の型)。
+    coercions: &'a HashMap<ExprId, Ty>,
+    /// いま変換の内側 (変換前の値) を作っている式。同じ式の変換を二重に挟まないために使う。
+    uncoerced: Option<ExprId>,
 
     locals: Vec<LocalDecl>,
     blocks: Vec<BasicBlockData>,
@@ -111,6 +117,7 @@ impl<'a> BodyBuilder<'a> {
         var_tys: &'a HashMap<VarId, Ty>,
         call_genargs: &'a HashMap<ExprId, GenArgs>,
         call_trait_genargs: &'a HashMap<ExprId, Vec<Ty>>,
+        coercions: &'a HashMap<ExprId, Ty>,
         vars: &'a HashMap<VarId, DecledVar>,
     ) -> Self {
         Self {
@@ -119,6 +126,8 @@ impl<'a> BodyBuilder<'a> {
             var_tys,
             call_genargs,
             call_trait_genargs,
+            coercions,
+            uncoerced: None,
             vars,
             locals: Vec::new(),
             blocks: Vec::new(),
@@ -302,6 +311,16 @@ impl<'a> BodyBuilder<'a> {
                 expr.id
             )
         })
+    }
+
+    /// その式が trait object に変換されるなら、変換先の `dyn` の型。
+    ///
+    /// 変換の内側 (変換前の値) を作っている間は `None` を返す。
+    fn coercion_of(&self, expr: &Expr) -> Option<Ty> {
+        if self.uncoerced == Some(expr.id) {
+            return None;
+        }
+        self.coercions.get(&expr.id).cloned()
     }
 
     fn genargs_of(&self, expr_id: ExprId) -> GenArgs {
@@ -525,6 +544,11 @@ impl<'a> BodyBuilder<'a> {
     /// 変数とメンバアクセスはそのまま場所になる。
     /// それ以外は値でしかないので、一時変数に置いてその場所を返す。
     fn lower_place(&mut self, bb: BasicBlock, expr: &Expr) -> (BasicBlock, Place) {
+        if let Some(dyn_ty) = self.coercion_of(expr) {
+            let tmp = self.new_temp(dyn_ty, expr.span());
+            let bb = self.lower_expr_into(bb, tmp.clone(), expr);
+            return (bb, tmp);
+        }
         if let ExprVal::Primary(primary) = &expr.expr {
             match primary {
                 Primary::Variable(v) => match v.id {
@@ -559,6 +583,12 @@ impl<'a> BodyBuilder<'a> {
 
     /// 式を評価して、その値をオペランドとして取り出す。
     fn lower_operand(&mut self, bb: BasicBlock, expr: &Expr) -> (BasicBlock, Operand) {
+        // trait object に変換される式は、変換した値を一時変数に置く。
+        if let Some(dyn_ty) = self.coercion_of(expr) {
+            let tmp = self.new_temp(dyn_ty, expr.span());
+            let bb = self.lower_expr_into(bb, tmp.clone(), expr);
+            return (bb, Operand::Place(tmp));
+        }
         // 定数と変数は一時変数を挟まずにそのまま使える。
         if let ExprVal::Primary(primary) = &expr.expr {
             match primary {
@@ -752,6 +782,15 @@ impl<'a> BodyBuilder<'a> {
     /// 式を評価して `dest` に書く。
     fn lower_expr_into(&mut self, bb: BasicBlock, dest: Place, expr: &Expr) -> BasicBlock {
         let span = expr.span();
+        // trait object への変換: 変換前の値を作ってから `DynCoerce` で包む。
+        if let Some(dyn_ty) = self.coercion_of(expr) {
+            let outer = self.uncoerced.replace(expr.id);
+            let (bb, operand) = self.lower_operand(bb, expr);
+            self.uncoerced = outer;
+            let src = self.expr_ty(expr);
+            self.push_assign(bb, dest, Rvalue::DynCoerce(operand, src, dyn_ty), span);
+            return bb;
+        }
         match &expr.expr {
             ExprVal::Unary(u) => {
                 let (bb, operand) = self.lower_operand(bb, &u.right);
@@ -776,6 +815,10 @@ impl<'a> BodyBuilder<'a> {
                 bb
             }
 
+            // `x as dyn Trait`: 変換は元の式に記録されている (変換が要らなければそのまま写す)。
+            ExprVal::Cast(c) if matches!(c.ty.kind, TyKind::Dyn(_)) => {
+                self.lower_expr_into(bb, dest, &c.expr)
+            }
             ExprVal::Cast(c) => {
                 let (bb, operand) = self.lower_operand(bb, &c.expr);
                 self.push_assign(bb, dest, Rvalue::Cast(operand, c.ty.clone()), span);

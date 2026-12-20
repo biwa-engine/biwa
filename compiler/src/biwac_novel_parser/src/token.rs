@@ -26,6 +26,7 @@ pub enum NCodeTkKind {
     KwSuper,               // super (親モジュール。パスの先頭)
     KwLet,                 // let
     KwFn,                  // fn (関数型 `fn(A) -> B`)
+    KwDyn,                 // dyn (trait object の型)
     KwIf,                  // if
     KwElse,                // else
     KwWhile,               // while
@@ -97,6 +98,7 @@ pub enum NCodeTkKindName {
     KwSuper,             // super
     KwLet,               // let
     KwFn,                // fn
+    KwDyn,               // dyn
     KwIf,                // if
     KwElse,              // else
     KwWhile,             // while
@@ -590,6 +592,7 @@ impl<'src> NovelSourceStream<'src> {
                             "super" => (NCodeTkKind::KwSuper, 5),
                             "let" => (NCodeTkKind::KwLet, 3),
                             "fn" => (NCodeTkKind::KwFn, 2),
+                            "dyn" => (NCodeTkKind::KwDyn, 3),
                             "if" => (NCodeTkKind::KwIf, 2),
                             "else" => (NCodeTkKind::KwElse, 4),
                             "while" => (NCodeTkKind::KwWhile, 5),
@@ -688,6 +691,7 @@ impl NCodeTkKind {
             Self::KwSuper => NCodeTkKindName::KwSuper, // super
             Self::KwLet => NCodeTkKindName::KwLet,    // let
             Self::KwFn => NCodeTkKindName::KwFn,      // fn
+            Self::KwDyn => NCodeTkKindName::KwDyn,    // dyn
             Self::KwIf => NCodeTkKindName::KwIf,      // if
             Self::KwElse => NCodeTkKindName::KwElse,  // else
             Self::KwWhile => NCodeTkKindName::KwWhile, // while
@@ -903,6 +907,7 @@ impl NCodeTkKindName {
             Self::KwSuper => "super",
             Self::KwLet => "let",
             Self::KwFn => "fn",
+            Self::KwDyn => "dyn",
             Self::KwIf => "if",
             Self::KwElse => "else",
             Self::KwWhile => "while",

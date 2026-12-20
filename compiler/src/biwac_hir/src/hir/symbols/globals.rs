@@ -60,6 +60,11 @@ pub struct FnDef {
     // (`impl W: Into[A]` と `impl W: Into[B]` は trait の引数でしか区別できない)。
     // 受け手がジェネリック引数なら制限に書かれた引数、具体の型なら推論で決まった引数。
     pub call_trait_genargs: HashMap<ExprId, Vec<Ty>>,
+
+    // trait object への変換 (`docs/trait-object.md`)。式 → 変換先の `dyn Trait` の型。
+    //
+    // `expr_tys` の型は変換前の値の型のままで、MIR の構築がここを見て `DynCoerce` を挟む。
+    pub coercions: HashMap<ExprId, Ty>,
 }
 
 #[derive(Debug, Clone)]
@@ -324,6 +329,54 @@ impl TraitDef {
             .find(|(_, i)| i.name.id == *name)
             .map(|(idx, i)| (idx as u32, i))
     }
+
+    /// その項目を trait object (`dyn Trait`) の上で呼べるか (vtable に載るか)。
+    ///
+    /// 呼べるのは、`self` を取り、`self` 以外の引数と戻り値に `Self` が現れず、
+    /// 項目自身のジェネリック引数を持たないメソッドである。それ以外の項目は vtable から外す
+    /// (`docs/trait-object.md`)。外した項目は dyn の上では呼べない。
+    pub fn is_dispatchable(&self, item: &TraitItemDef) -> bool {
+        let sig = &item.signature;
+        sig.has_self
+            && sig.genargs.is_empty()
+            && !sig
+                .explicit_args()
+                .iter()
+                .any(|a| mentions_gen(&a.ty, self.self_gen))
+            && !mentions_gen(&sig.rty, self.self_gen)
+    }
+
+    /// vtable に載る項目の、`items` での添字。並びが vtable の並び (slot) になる。
+    pub fn vtable_items(&self) -> Vec<usize> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| self.is_dispatchable(i))
+            .map(|(idx, _)| idx)
+            .collect()
+    }
+
+    /// 全項目が dyn の上で呼べるか。真のときだけ `dyn Trait` が `Trait` を満たす。
+    pub fn is_fully_dispatchable(&self) -> bool {
+        self.items.iter().all(|i| self.is_dispatchable(i))
+    }
+}
+
+/// 型に、ジェネリック引数 `gen` (trait の `Self` など) が現れるか。
+fn mentions_gen(ty: &Ty, gen_id: GenDefId) -> bool {
+    use crate::TyKind;
+    match &ty.kind {
+        TyKind::Gen(g) => *g == gen_id,
+        TyKind::Defined(dt) => dt.genargs.iter().any(|t| mentions_gen(t, gen_id)),
+        TyKind::Fn(f) => {
+            f.args.iter().any(|t| mentions_gen(t, gen_id)) || mentions_gen(&f.rty, gen_id)
+        }
+        TyKind::Proj(p) => {
+            mentions_gen(&p.base, gen_id) || p.trait_genargs.iter().any(|t| mentions_gen(t, gen_id))
+        }
+        TyKind::Dyn(d) => d.genargs.iter().any(|t| mentions_gen(t, gen_id)),
+        _ => false,
+    }
 }
 
 /// trait が宣言した 1 つの項目。本体は持たない。
@@ -411,6 +464,7 @@ pub struct NovelSceneDef {
     // FnDef と同じ。
     pub call_genargs: HashMap<ExprId, Vec<(LocalGenDefId, Ty)>>,
     pub call_trait_genargs: HashMap<ExprId, Vec<Ty>>,
+    pub coercions: HashMap<ExprId, Ty>,
 }
 
 impl FnDef {
@@ -424,6 +478,7 @@ impl FnDef {
             var_tys: HashMap::new(),
             call_genargs: HashMap::new(),
             call_trait_genargs: HashMap::new(),
+            coercions: HashMap::new(),
         }
     }
 }
@@ -468,6 +523,7 @@ impl NovelSceneDef {
             var_tys: HashMap::new(),
             call_genargs: HashMap::new(),
             call_trait_genargs: HashMap::new(),
+            coercions: HashMap::new(),
         }
     }
 }

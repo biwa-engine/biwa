@@ -70,6 +70,30 @@ pub struct MonoMir {
     /// 使われないパッケージの import まで並べると、
     /// ホストが用意していない関数を要求してインスタンス化に失敗する。
     pub module_natives: Vec<String>,
+
+    /// 現れた trait object の型。発見順 (`docs/trait-object.md`)。
+    pub dyn_tys: Vec<MonoDynTy>,
+
+    /// (元の型, trait object の型) ごとの vtable。発見順。
+    pub vtables: Vec<MonoVTable>,
+}
+
+/// 具体化された trait object の型 `dyn Trait[A]` と、その vtable の形。
+#[derive(Debug, Clone)]
+pub struct MonoDynTy {
+    /// [`biwac_hir::TyKind::Dyn`] の型。すべて具体。
+    pub ty: Ty,
+    /// vtable の各項目 (slot 順) の、`self` を除いた引数の型と戻り値の型。
+    pub methods: Vec<(Vec<Ty>, Ty)>,
+}
+
+/// 値の型 `src` を `dyn_ty` にするときの vtable。
+#[derive(Debug, Clone)]
+pub struct MonoVTable {
+    pub src: Ty,
+    pub dyn_ty: Ty,
+    /// slot 順の、実装の実体。
+    pub methods: Vec<InstanceKey>,
 }
 
 #[derive(Debug, Clone)]

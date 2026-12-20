@@ -143,6 +143,13 @@ fn classify_typ_repr(t: &TypRepr, out: &mut Vec<Classification>) {
                 }
             }
         }
+        // `dyn Trait[A]`: trait のパスと引数。
+        TypReprVal::Dyn(dyn_typ) => {
+            classify_path(&dyn_typ.path, &HashSet::new(), out);
+            for g in dyn_typ.genargs.iter().flatten() {
+                classify_typ_repr(g, out);
+            }
+        }
         TypReprVal::Fn(fn_typ) => {
             for a in &fn_typ.args {
                 classify_typ_repr(a, out);

@@ -18,7 +18,7 @@ use super::codec::{DiskDecode, DiskEncode, DiskVec, impl_u32_newtype_codec};
 use crate::error::DepMetadataError;
 
 pub const BIWAC_DEPENDENCY_METADATA_MAGIC: &[u8; 4] = b"bwmt";
-pub const BIWAC_DEPENDENCY_METADATA_FORMAT_VERSION: u32 = 20;
+pub const BIWAC_DEPENDENCY_METADATA_FORMAT_VERSION: u32 = 21;
 
 // --- インデックス / オフセット型 ---
 
@@ -291,6 +291,9 @@ pub enum DiskTyKind {
     Proj = 10,
     /// 最後の引数が可変長引数の関数型 `fn(A, B...) -> R`。形式 20 で足した。並びは `Fn` と同じ。
     VariadicFn = 11,
+    /// trait object `dyn Trait[A]`。形式 21 で足した。
+    /// `genargs = [trait への参照 (Defined / ExternalDefined の形、trait の引数ごと)]`。
+    Dyn = 12,
 }
 
 impl TryFrom<u32> for DiskTyKind {
@@ -309,6 +312,7 @@ impl TryFrom<u32> for DiskTyKind {
             8 => Ok(Self::ExternalDefined),
             10 => Ok(Self::Proj),
             11 => Ok(Self::VariadicFn),
+            12 => Ok(Self::Dyn),
             _ => Err(DepMetadataError::UnknownTyKind(v)),
         }
     }

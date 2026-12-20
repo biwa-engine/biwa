@@ -126,6 +126,20 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                 }
             } else if let TkKind::KwFn = t.kind {
                 self.consume_fn_type_representation()
+            } else if let TkKind::KwDyn = t.kind {
+                // `dyn Trait` / `dyn Trait[A]` (trait object)。
+                let begin = t.span.clone();
+                self.next();
+                let path = self.consume_qualified_identifier()?;
+                let genargs = self.opt_consume_generic_args()?;
+                let end = match &genargs {
+                    Some(g) if !g.is_empty() => g.last().unwrap().span.clone(),
+                    _ => path.span(),
+                };
+                Ok(TypRepr {
+                    val: TypReprVal::Dyn(biwac_ast::DynTyp { path, genargs }),
+                    span: Span::merge(&begin, &end),
+                })
             } else {
                 Err(ParseError::InvalidToken {
                     expecteds: vec![
@@ -137,6 +151,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                         TkKindName::KwSuper,
                         TkKindName::KwSelfTyp,
                         TkKindName::KwFn,
+                        TkKindName::KwDyn,
                     ],
                     found: t.to_owned().clone(),
                 })
@@ -153,6 +168,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                     TkKindName::KwSuper,
                     TkKindName::KwSelfTyp,
                     TkKindName::KwFn,
+                    TkKindName::KwDyn,
                 ],
             })
         }

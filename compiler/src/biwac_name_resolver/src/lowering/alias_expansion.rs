@@ -134,6 +134,11 @@ fn collect_alias_refs_inner(
             }
             collect_alias_refs_inner(&rty.kind, aliases, refs);
         }
+        TyKind::Dyn(d) => {
+            for g in &d.genargs {
+                collect_alias_refs_inner(&g.kind, aliases, refs);
+            }
+        }
         _ => {}
     }
 }
@@ -174,6 +179,17 @@ pub(super) fn expand_ty(ty: Ty, aliases: &HashMap<TyDefId, TypeAliasDef>) -> Ty 
                 rty: Box::new(expand_ty(*rty, aliases)),
                 genargs,
                 variadic,
+            }),
+            span,
+        ),
+        TyKind::Dyn(d) => Ty::new(
+            TyKind::Dyn(biwac_hir::DynTy {
+                trait_def_id: d.trait_def_id,
+                genargs: d
+                    .genargs
+                    .into_iter()
+                    .map(|a| expand_ty(a, aliases))
+                    .collect(),
             }),
             span,
         ),

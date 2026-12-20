@@ -120,6 +120,33 @@ impl Gen<'_> {
         self.interner.get_str(id).unwrap_or("?").to_string()
     }
 
+    /// パスとジェネリック引数をソースに戻す (`a::B[C]`)。
+    fn path_with_args(
+        &self,
+        path: &biwac_ast::Path,
+        genargs: &Option<Vec<biwac_ast::TypRepr>>,
+    ) -> String {
+        let mut s = match &path.abs_header {
+            Some(biwac_ast::symbols::AbsolutePathHeader::Package(_)) => "package::".to_string(),
+            Some(biwac_ast::symbols::AbsolutePathHeader::Super { depth, .. }) => {
+                "super::".repeat(*depth)
+            }
+            Some(biwac_ast::symbols::AbsolutePathHeader::SelfTyp(_)) => "Self::".to_string(),
+            None => String::new(),
+        };
+        let segs: Vec<String> = path
+            .segments
+            .iter()
+            .map(|seg| self.name(&seg.ident.id))
+            .collect();
+        s.push_str(&segs.join("::"));
+        if let Some(args) = genargs {
+            let args: Vec<String> = args.iter().map(|a| self.ty(a)).collect();
+            s.push_str(&format!("[{}]", args.join(", ")));
+        }
+        s
+    }
+
     /// 型をソースに戻す。
     fn ty(&self, t: &biwac_ast::TypRepr) -> String {
         use biwac_ast::{PrimTyp, TypReprVal};
@@ -140,32 +167,9 @@ impl Gen<'_> {
                 }
                 s
             }
-            TypReprVal::Defined(d) => {
-                let mut s = match &d.path.abs_header {
-                    Some(biwac_ast::symbols::AbsolutePathHeader::Package(_)) => {
-                        "package::".to_string()
-                    }
-                    Some(biwac_ast::symbols::AbsolutePathHeader::Super { depth, .. }) => {
-                        "super::".repeat(*depth)
-                    }
-                    Some(biwac_ast::symbols::AbsolutePathHeader::SelfTyp(_)) => {
-                        "Self::".to_string()
-                    }
-                    None => String::new(),
-                };
-                let segs: Vec<String> = d
-                    .path
-                    .segments
-                    .iter()
-                    .map(|seg| self.name(&seg.ident.id))
-                    .collect();
-                s.push_str(&segs.join("::"));
-                if let Some(args) = &d.genargs {
-                    let args: Vec<String> = args.iter().map(|a| self.ty(a)).collect();
-                    s.push_str(&format!("[{}]", args.join(", ")));
-                }
-                s
-            }
+            TypReprVal::Defined(d) => self.path_with_args(&d.path, &d.genargs),
+            // 直列化できない (`dyn` は `Serialize` を実装しない) ので、生成したコードの型検査が報告する。
+            TypReprVal::Dyn(d) => format!("dyn {}", self.path_with_args(&d.path, &d.genargs)),
             TypReprVal::Fn(f) => {
                 let args: Vec<String> = f.args.iter().map(|a| self.ty(a)).collect();
                 match &f.rty {

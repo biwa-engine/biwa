@@ -288,6 +288,15 @@ impl<'a> Mangler<'a> {
                 });
                 out.push_str(&format!("{}_", p.assoc_index));
             }
+            // trait object。`D` <trait> <trait の型引数> `E` (`D` は型タグとして未使用)。
+            TyKind::Dyn(d) => {
+                out.push('D');
+                self.push_module_path_and_name(out, &d.trait_def_id.def_id(), || {
+                    self.get_trait_ident(&d.trait_def_id)
+                });
+                self.push_genargs(out, &d.genargs, nums);
+                out.push('E');
+            }
             TyKind::Infer(_) => {
                 panic!("compiler bug: failed to infer type appearing in a symbol name")
             }

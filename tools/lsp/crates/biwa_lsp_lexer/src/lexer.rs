@@ -50,6 +50,8 @@ enum CodeToken {
     KwImport,
     #[token("as")]
     KwAs,
+    #[token("dyn")]
+    KwDyn,
     #[token("fn")]
     KwFn,
     #[token("struct")]
@@ -249,6 +251,7 @@ fn code_token_to_syntax_kind(t: &CodeToken) -> SyntaxKind {
         CodeToken::NoneLiteral => SyntaxKind::NoneLiteral,
         CodeToken::KwImport => SyntaxKind::KwImport,
         CodeToken::KwAs => SyntaxKind::KwAs,
+        CodeToken::KwDyn => SyntaxKind::KwDyn,
         CodeToken::KwFn => SyntaxKind::KwFn,
         CodeToken::KwStruct => SyntaxKind::KwStruct,
         CodeToken::KwType => SyntaxKind::KwType,

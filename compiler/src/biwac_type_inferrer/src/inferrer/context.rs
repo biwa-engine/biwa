@@ -62,9 +62,14 @@ impl<'a> TyCtx<'a> {
     pub(crate) fn report(&self, error: TyError) -> TyErrorReport {
         let mut tys = HashMap::new();
         let mut assoc_tys = HashMap::new();
+        let mut traits = HashMap::new();
         for ty in crate::error_tys(&error) {
             self.collect_ty_names(&ty.kind, &mut tys);
             self.collect_assoc_ty_names(&ty.kind, &mut assoc_tys);
+            self.collect_trait_names(&ty.kind, &mut traits);
+        }
+        for def_id in crate::error_trait_def_ids(&error) {
+            self.insert_trait_name(def_id, &mut traits);
         }
         for def_id in crate::error_ty_def_ids(&error) {
             self.insert_ty_name(def_id, &mut tys);
@@ -76,6 +81,7 @@ impl<'a> TyCtx<'a> {
                 tys,
                 gens: self.collect_gen_names(),
                 assoc_tys,
+                traits,
             },
         )
     }
@@ -102,6 +108,53 @@ impl<'a> TyCtx<'a> {
 
         if let Some(name) = self.interner.borrow().get_str(&ident.id) {
             out.insert(def_id, name.to_string());
+        }
+    }
+
+    fn insert_trait_name(
+        &self,
+        def_id: biwac_span::TraitDefId,
+        out: &mut HashMap<biwac_span::TraitDefId, String>,
+    ) {
+        if out.contains_key(&def_id) {
+            return;
+        }
+        if let Some(name) = self.get_trait_def(&def_id).and_then(|t| {
+            self.interner
+                .borrow()
+                .get_str(&t.name.id)
+                .map(str::to_string)
+        }) {
+            out.insert(def_id, name);
+        }
+    }
+
+    /// 型の中の `dyn Trait` の trait の名前を集める。
+    fn collect_trait_names(
+        &self,
+        kind: &TyKind,
+        out: &mut HashMap<biwac_span::TraitDefId, String>,
+    ) {
+        match kind {
+            TyKind::Dyn(d) => {
+                self.insert_trait_name(d.trait_def_id, out);
+                for g in &d.genargs {
+                    self.collect_trait_names(&g.kind, out);
+                }
+            }
+            TyKind::Proj(p) => self.collect_trait_names(&p.base.kind, out),
+            TyKind::Defined(dt) => {
+                for g in &dt.genargs {
+                    self.collect_trait_names(&g.kind, out);
+                }
+            }
+            TyKind::Fn(f) => {
+                for a in &f.args {
+                    self.collect_trait_names(&a.kind, out);
+                }
+                self.collect_trait_names(&f.rty.kind, out);
+            }
+            _ => {}
         }
     }
 
@@ -563,9 +616,10 @@ impl<'a> TyCtx<'a> {
         };
 
         // ジェネリック引数 (と、射影のまま残る関連型) には直接の impl が無い。制限から探す。
+        // trait object も直接の impl を持たない (その trait の項目だけを持つ)。
         if matches!(
             ty.kind,
-            TyKind::LocGen(_) | TyKind::Gen(_) | TyKind::Proj(_)
+            TyKind::LocGen(_) | TyKind::Gen(_) | TyKind::Proj(_) | TyKind::Dyn(_)
         ) {
             return self.solve_method_by_trait(ty, method, module, bounds);
         }
@@ -760,6 +814,11 @@ pub struct FnTyCtx<'tctx, 'a> {
     /// [`biwac_hir::FnDef::call_genargs`] にそのまま渡る。
     pub(super) call_genargs: HashMap<ExprId, Vec<(LocalGenDefId, Ty)>>,
     pub(super) call_trait_genargs: HashMap<ExprId, Vec<Ty>>,
+    /// trait object への変換 (式 → 変換先の `dyn` の型)。[`biwac_hir::FnDef::coercions`] に渡る。
+    pub(super) coercions: HashMap<ExprId, Ty>,
+    /// 変換の宿題 (元の値の型, 変換先の `dyn` の型, 位置)。元の型が trait を実装しているかは
+    /// 本体を推論し終えてから見る (`solve_coercions`)。
+    pub(super) deferred_coercions: Vec<(Ty, Ty, biwac_span::Span)>,
     pub(super) rty: Ty,
 }
 
@@ -798,6 +857,7 @@ pub(super) struct TyInfo {
     pub(super) var_tys: HashMap<VarId, Ty>,
     pub(super) call_genargs: HashMap<ExprId, Vec<(LocalGenDefId, Ty)>>,
     pub(super) call_trait_genargs: HashMap<ExprId, Vec<Ty>>,
+    pub(super) coercions: HashMap<ExprId, Ty>,
 }
 
 impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
@@ -822,6 +882,8 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             annotations: HashMap::new(),
             call_genargs: HashMap::new(),
             call_trait_genargs: HashMap::new(),
+            coercions: HashMap::new(),
+            deferred_coercions: Vec::new(),
             rty,
         }
     }

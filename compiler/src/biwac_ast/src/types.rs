@@ -89,6 +89,18 @@ pub enum TypReprVal {
     /// 型の中に量化子は持てない (`fn[T](T) -> T` は書けない)。
     /// 多相性は rank 1 に限るためである (`docs/function-as-the-first-class-type.md`)。
     Fn(FnTyp),
+
+    /// trait object `dyn Trait` / `dyn Trait[A]` (`docs/trait-object.md`)。
+    Dyn(DynTyp),
+}
+
+/// trait object の型 `dyn Path[Args]`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DynTyp {
+    /// trait の名前。
+    pub path: Path,
+    /// trait のジェネリック引数。
+    pub genargs: Option<Vec<TypRepr>>,
 }
 
 /// 関数型 `fn(A, B) -> C`。`rty` が `None` なら戻り値は Void。

@@ -40,6 +40,12 @@ enum TyEntry {
         /// 最後の引数が可変長引数か (`fnv`)。
         variadic: bool,
     },
+    /// trait object `dyn trait[args]`。
+    Dyn {
+        pkg: u32,
+        sym: u32,
+        args: Vec<usize>,
+    },
     /// 関連型の射影 `<base as trait[args]>::(index 番目の関連型)`。
     Proj {
         base: usize,
@@ -237,6 +243,9 @@ fn collect_packages(mir: &Mir, ctx: &EncodeCtx, out: &mut BTreeSet<u32>) {
                                     }
                                 }
                                 Callee::Indirect(op) => collect_operand_packages(op, ctx, out),
+                                Callee::Virtual { dyn_ty, .. } => {
+                                    collect_ty_packages(dyn_ty, ctx, out)
+                                }
                             }
                             for a in args {
                                 collect_operand_packages(a, ctx, out);
@@ -280,6 +289,12 @@ fn collect_ty_packages(ty: &Ty, ctx: &EncodeCtx, out: &mut BTreeSet<u32>) {
                 collect_ty_packages(a, ctx, out);
             }
             collect_ty_packages(&f.rty, ctx, out);
+        }
+        TyKind::Dyn(d) => {
+            out.insert(resolve_pkg(d.trait_def_id.pkg(), ctx));
+            for a in &d.genargs {
+                collect_ty_packages(a, ctx, out);
+            }
         }
         TyKind::Proj(p) => {
             out.insert(resolve_pkg(p.trait_def_id.pkg(), ctx));
@@ -333,6 +348,11 @@ fn collect_rvalue_packages(rvalue: &Rvalue, ctx: &EncodeCtx, out: &mut BTreeSet<
             }
         }
         Rvalue::Discriminant(place) => collect_place_packages(place, ctx, out),
+        Rvalue::DynCoerce(op, src, dyn_ty) => {
+            collect_operand_packages(op, ctx, out);
+            collect_ty_packages(src, ctx, out);
+            collect_ty_packages(dyn_ty, ctx, out);
+        }
         Rvalue::Array(elem, ops) => {
             collect_ty_packages(elem, ctx, out);
             for op in ops {
@@ -497,6 +517,11 @@ impl Encoder<'_> {
                     args,
                 }
             }
+            TyKind::Dyn(d) => {
+                let args: Vec<usize> = d.genargs.iter().map(|a| self.intern_ty(a)).collect();
+                let (pkg, sym) = self.ty_sym(&TyDefId::new(d.trait_def_id.def_id()));
+                TyEntry::Dyn { pkg, sym, args }
+            }
             TyKind::Infer(_) => {
                 panic!(
                     "compiler bug: an inference type reached MIR encoding (owner symbol {:?})",
@@ -557,6 +582,13 @@ impl Encoder<'_> {
             }
             TyEntry::Gen { pkg, owner, ord } => format!("gen p{pkg}:{owner}#{ord}"),
             TyEntry::LocGen { pkg, owner, ord } => format!("locgen p{pkg}:{owner}#{ord}"),
+            TyEntry::Dyn { pkg, sym, args } => {
+                let mut s = format!("dyn p{pkg}:{sym}");
+                for a in args {
+                    let _ = write!(s, " {a}");
+                }
+                s
+            }
             TyEntry::Proj {
                 base,
                 pkg,
@@ -728,6 +760,12 @@ impl Encoder<'_> {
                 let place = self.render_place(place);
                 format!("discr {place}")
             }
+            Rvalue::DynCoerce(o, src, dyn_ty) => {
+                let o = self.render_operand(o);
+                let src = self.intern_ty(src);
+                let dyn_ty = self.intern_ty(dyn_ty);
+                format!("todyn {o} {src} {dyn_ty}")
+            }
             Rvalue::Array(elem, ops) => {
                 let elem = self.intern_ty(elem);
                 let mut s = format!("array {elem}");
@@ -787,6 +825,10 @@ impl Encoder<'_> {
                         let op = self.render_operand(op);
                         format!("i {op}")
                     }
+                    Callee::Virtual { dyn_ty, slot } => {
+                        let ty = self.intern_ty(dyn_ty);
+                        format!("v {ty} {slot}")
+                    }
                 };
                 let mut s = format!("call {dest} = {callee}");
                 for a in args {
@@ -832,6 +874,11 @@ fn clone_ty_entry(entry: &TyEntry) -> TyEntry {
             args: args.clone(),
             rty: *rty,
             variadic: *variadic,
+        },
+        TyEntry::Dyn { pkg, sym, args } => TyEntry::Dyn {
+            pkg: *pkg,
+            sym: *sym,
+            args: args.clone(),
         },
         TyEntry::Proj {
             base,

@@ -225,6 +225,31 @@ pub enum ResolveError {
         path: Box<Path>,
     },
 
+    /// trait object を書けない場所に書いた。`place` はその場所の説明。
+    DynNotAllowed {
+        place: &'static str,
+        span: Span,
+    },
+
+    /// trait object に impl を書いた (`impl dyn Shape: Other`)。
+    ImplForDyn {
+        span: Span,
+    },
+
+    /// 関連型を持つ trait を `dyn` にした (`dyn Iterator`)。関連型の型を書く構文がまだ無い。
+    DynTraitWithAssocTy {
+        span: Span,
+        trait_def_id: TraitDefId,
+    },
+
+    /// `dyn Trait[..]` のジェネリック引数の数が trait の宣言と違う。
+    DynTraitGenArgCount {
+        span: Span,
+        trait_def_id: TraitDefId,
+        expected: usize,
+        found: usize,
+    },
+
     /// trait の項目が 2 回宣言された。
     DuplicatedTraitItem {
         name: InternedIdent,
@@ -851,9 +876,45 @@ impl BiwacError for ResolveError {
                 ctx.diagnostic(format!("`{name}` is not a trait."))
                     .label(
                         at(&segment.ident.span),
-                        "only a trait can be written after `:` here",
+                        "only a trait can be written here (after `:` or `dyn`)",
                     )
                     .print();
+            }
+
+            Self::DynNotAllowed { place, span } => {
+                ctx.diagnostic(format!("{place} cannot use trait objects (`dyn`)."))
+                    .label(at(span), "a trait object is used here")
+                    .print();
+            }
+
+            Self::ImplForDyn { span } => {
+                ctx.diagnostic("A trait object cannot have an impl.")
+                    .label(at(span), "this is a trait object type")
+                    .note("implement the trait (or the methods) for the concrete types instead")
+                    .print();
+            }
+
+            Self::DynTraitWithAssocTy { span, .. } => {
+                ctx.diagnostic("A trait with associated types cannot be used as `dyn` yet.")
+                    .label(at(span), "this trait declares associated types")
+                    .note(
+                        "the types of its associated types cannot be written yet \
+                         (`dyn Iterator[Item = Int]` is planned)",
+                    )
+                    .print();
+            }
+
+            Self::DynTraitGenArgCount {
+                span,
+                expected,
+                found,
+                ..
+            } => {
+                ctx.diagnostic(format!(
+                    "This trait takes {expected} generic argument(s), but {found} were given."
+                ))
+                .label(at(span), format!("expected {expected} generic argument(s)"))
+                .print();
             }
 
             Self::DuplicatedTraitItem { name, span1, span2 } => {

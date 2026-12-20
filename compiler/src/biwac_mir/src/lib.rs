@@ -51,7 +51,8 @@ pub use codec::{
     encode,
 };
 pub use mono::{
-    InstanceKey, MonoInstance, MonoMir, MonoTyDef, MonoTyDefKind, MonoVariant, TyInstanceKey,
+    InstanceKey, MonoDynTy, MonoInstance, MonoMir, MonoTyDef, MonoTyDefKind, MonoVTable,
+    MonoVariant, TyInstanceKey,
 };
 pub use place::{Place, PlaceElem};
 pub use rvalue::{AggregateKind, BinOp, Const, Operand, Rvalue, StrId, StringPool, UnOp};

@@ -304,6 +304,19 @@ impl ResolveCtx for ModuleResolveCtx<'_> {
         }
     }
 
+    fn trait_shape(&self, trait_def_id: TraitDefId) -> Option<(usize, usize)> {
+        if trait_def_id.pkg().is_self() {
+            self.trait_assoc_tys
+                .and_then(|m| m.get(&trait_def_id))
+                .map(|t| (t.decls.len(), t.genarg_count))
+        } else {
+            self.global_tree
+                .ext_pkg_data
+                .get(&trait_def_id.pkg())
+                .and_then(|dep| dep.trait_shape(trait_def_id.local_idx()))
+        }
+    }
+
     fn lookup_trait_assoc(
         &self,
         bounds: &[TraitDefId],

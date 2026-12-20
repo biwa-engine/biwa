@@ -1,0 +1,33 @@
+// trait object を API に使うライブラリ。`dyn_user` が自分の型を渡す。
+
+pub trait Named {
+  fn name_len(self) -> Int;
+}
+
+pub struct Tag { len: Int }
+
+impl Tag: Named {
+  fn name_len(self) -> Int { self.len }
+}
+
+pub fn tag(len: Int) -> Tag { Tag { len = len } }
+
+// パッケージをまたいで `dyn` の引数と可変長引数を渡す。
+pub fn total(xs: dyn Named...) -> Int {
+  let sum = 0;
+  for x in xs {
+    sum += x.name_len();
+  }
+  sum
+}
+
+// ライブラリの中で変換して返す。
+pub fn erase_tag(t: Tag) -> dyn Named { t }
+
+pub struct Shelf { item: dyn Named }
+
+pub fn shelf(item: dyn Named) -> Shelf { Shelf { item = item } }
+
+impl Shelf {
+  pub fn len(self) -> Int { self.item.name_len() }
+}

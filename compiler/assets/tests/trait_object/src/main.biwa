@@ -1,0 +1,208 @@
+// trait object (`dyn Trait`)。
+//
+// 各関数を `[[host_export]]` で export してあり、生成した wasm をホストから呼ぶと
+// コメントに書いた値になる (`~/memo/biwa-trait-object-and-dynamic-generics.md` の実行確認を参照)。
+// テストは wasm を作れることと、vtable の呼び出し (`call_ref`) と変換 (`struct.new`) が出ていることを確かめる。
+
+import std::collections::Vec;
+import std::collections::Vec::vec;
+import std::string::String;
+import std::game::window::Window;
+
+fn main() {
+  Window::new().show();
+}
+
+trait Shape {
+  fn area(self) -> Int;
+  fn scaled(self, k: Int) -> Int;
+}
+
+struct Square { side: Int }
+struct Rect { w: Int, h: Int }
+
+impl Square: Shape {
+  fn area(self) -> Int { self.side * self.side }
+  fn scaled(self, k: Int) -> Int { self.area() * k }
+}
+
+impl Rect: Shape {
+  fn area(self) -> Int { self.w * self.h }
+  fn scaled(self, k: Int) -> Int { self.area() * k * k }
+}
+
+fn sq(side: Int) -> Square { Square { side = side } }
+fn rect(w: Int, h: Int) -> Rect { Rect { w = w, h = h } }
+
+// 引数で変換する。4 + 6 = 10
+fn area_of(s: dyn Shape) -> Int { s.area() }
+
+[[host_export="dyn_arg"]]
+fn dyn_arg() -> Int {
+  area_of(sq(2)) + area_of(rect(2, 3))
+}
+
+// 型の違う値を 1 つの列に入れる (可変長引数)。4 + 6 + 9 = 19
+fn total(shapes: dyn Shape...) -> Int {
+  let sum = 0;
+  for s in shapes {
+    sum += s.area();
+  }
+  sum
+}
+
+[[host_export="dyn_varargs"]]
+fn dyn_varargs() -> Int {
+  total(sq(2), rect(2, 3), sq(3))
+}
+
+// `as dyn` で要素の型を決めると、後ろの値も変換される。4 + 6 = 10
+[[host_export="dyn_vec"]]
+fn dyn_vec() -> Int {
+  let shapes = vec(sq(2) as dyn Shape, rect(2, 3));
+  let sum = 0;
+  for s in shapes {
+    sum += s.area();
+  }
+  sum
+}
+
+// 引数のあるメソッド。4 * 3 + 6 * 9 = 66
+[[host_export="dyn_method_args"]]
+fn dyn_method_args() -> Int {
+  let a: dyn Shape = sq(2);
+  let b: dyn Shape = rect(2, 3);
+  a.scaled(3) + b.scaled(3)
+}
+
+// 代入でも変換する。6
+[[host_export="dyn_assign"]]
+fn dyn_assign() -> Int {
+  let s: dyn Shape = sq(2);
+  s = rect(2, 3);
+  s.area()
+}
+
+// 戻り値 (return と末尾の式) と if の枝。9 + 6 = 15
+fn pick(big: Bool) -> dyn Shape {
+  if big {
+    return sq(3);
+  }
+  rect(2, 3)
+}
+
+// 枝の片方を `as dyn` にすると、もう片方も変換される。
+fn pick_small(one: Bool) -> dyn Shape {
+  if one { sq(1) as dyn Shape } else { rect(1, 2) }
+}
+
+[[host_export="dyn_return"]]
+fn dyn_return() -> Int {
+  pick(TRUE).area() + pick(FALSE).area() + pick_small(FALSE).area() - 2
+}
+
+// struct のフィールド。25
+struct Holder { shape: dyn Shape }
+
+[[host_export="dyn_field"]]
+fn dyn_field() -> Int {
+  let h = Holder { shape = sq(5) };
+  h.shape.area()
+}
+
+// `dyn Shape` も `Shape` を満たすので、ジェネリクスに渡せる。2 * 6 = 12
+fn twice[T: Shape](x: T) -> Int { x.area() * 2 }
+
+[[host_export="dyn_generic"]]
+fn dyn_generic() -> Int {
+  let s: dyn Shape = rect(2, 3);
+  twice(s)
+}
+
+// ジェネリックな値の変換。`T := dyn Shape` なら変換せずにそのまま。4 + 6 = 10
+fn erase[T: Shape](x: T) -> dyn Shape { x }
+
+[[host_export="dyn_erase"]]
+fn dyn_erase() -> Int {
+  let s: dyn Shape = rect(2, 3);
+  erase(sq(2)).area() + erase(s).area()
+}
+
+// プリミティブと std の型 (箱に入れる)。3 + 2 + 1 + 5 = 11
+trait Weight {
+  fn weight(self) -> Int;
+}
+impl Int: Weight { fn weight(self) -> Int { self } }
+impl Float: Weight { fn weight(self) -> Int { self as Int } }
+impl Bool: Weight { fn weight(self) -> Int { if self { 1 } else { 0 } } }
+impl String: Weight { fn weight(self) -> Int { self.len() as Int } }
+
+fn weigh(xs: dyn Weight...) -> Int {
+  let sum = 0;
+  for x in xs {
+    sum += x.weight();
+  }
+  sum
+}
+
+[[host_export="dyn_prim"]]
+fn dyn_prim() -> Int {
+  weigh(3, 2.5, TRUE, "hello")
+}
+
+// ジェネリック引数を持つ trait。7 + 40 = 47
+trait Conv[T] {
+  fn conv(self) -> T;
+}
+impl Square: Conv[Int] { fn conv(self) -> Int { self.side + 4 } }
+impl Rect: Conv[Int] { fn conv(self) -> Int { self.w * self.h * 10 } }
+
+[[host_export="dyn_generic_trait"]]
+fn dyn_generic_trait() -> Int {
+  let a: dyn Conv[Int] = sq(3);
+  let b: dyn Conv[Int] = rect(2, 2);
+  a.conv() + b.conv()
+}
+
+// `self` を取らない項目と `Self` を使う項目は vtable から外れるが、残りは呼べる。8
+trait Make {
+  fn make(n: Int) -> Self;
+  fn same(self, other: Self) -> Bool;
+  fn get(self) -> Int;
+}
+impl Square: Make {
+  fn make(n: Int) -> Self { sq(n) }
+  fn same(self, other: Self) -> Bool { self.side == other.side }
+  fn get(self) -> Int { self.side }
+}
+
+[[host_export="dyn_partial"]]
+fn dyn_partial() -> Int {
+  let m: dyn Make = Square::make(8);
+  m.get()
+}
+
+// 元の値は共有される (struct は参照)。dyn 越しの書き換えが元から見える。3
+trait Bump {
+  fn bump(self);
+}
+struct Counter { n: Int }
+impl Counter: Bump { fn bump(self) { self.n += 1; } }
+
+[[host_export="dyn_shared"]]
+fn dyn_shared() -> Int {
+  let c = Counter { n = 0 };
+  let b: dyn Bump = c;
+  b.bump();
+  b.bump();
+  b.bump();
+  c.n
+}
+
+// 関数の値と無名関数。6 + 9 = 15
+[[host_export="dyn_fn_value"]]
+fn dyn_fn_value() -> Int {
+  let f = fn(s: dyn Shape) -> Int { s.area() };
+  let g: fn(dyn Shape) -> Int = area_of;
+  f(rect(2, 3)) + g(sq(3))
+}
