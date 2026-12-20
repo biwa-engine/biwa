@@ -199,6 +199,11 @@ fn check_rvalue(rvalue: &Rvalue, local_count: usize, push: &mut impl FnMut(Valid
             }
         }
         Rvalue::Discriminant(place) => check_place(place, local_count, push),
+        Rvalue::Array(_, ops) => {
+            for op in ops {
+                check_operand(op, local_count, push);
+            }
+        }
     }
 }
 

@@ -91,6 +91,12 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
         self.tokens.peek()
     }
 
+    /// 次が `...` なら読み、その位置を返す (可変長引数の宣言と、実引数の展開)。
+    pub(crate) fn opt_consume_ellipsis(&mut self) -> Option<biwac_span::Span> {
+        self.consume_next_if_match(vec![TkKindName::MarkEllipsis])
+            .map(|t| t.span.clone())
+    }
+
     pub(crate) fn consume_next_if_match(&mut self, kinds: Vec<TkKindName>) -> Option<&Token<'src>> {
         let t: &Token = self.peek()?;
 

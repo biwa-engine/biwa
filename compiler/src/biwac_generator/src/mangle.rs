@@ -272,6 +272,10 @@ impl<'a> Mangler<'a> {
                 for a in &f.args {
                     self.push_type(out, a, nums);
                 }
+                // 可変長の関数型 `fn(T...)` は `fn(VarArgs[T])` と別の型なので、Itanium の `...` と同じ `z` を足す。
+                if f.variadic {
+                    out.push('z');
+                }
                 out.push('E');
             }
             // 関連型の射影。単相化の後には残らないが、ジェネリックなままの名前に現れうる。

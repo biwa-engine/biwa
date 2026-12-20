@@ -37,6 +37,8 @@ enum TyEntry {
     Fn {
         args: Vec<usize>,
         rty: usize,
+        /// 最後の引数が可変長引数か (`fnv`)。
+        variadic: bool,
     },
     /// 関連型の射影 `<base as trait[args]>::(index 番目の関連型)`。
     Proj {
@@ -331,6 +333,12 @@ fn collect_rvalue_packages(rvalue: &Rvalue, ctx: &EncodeCtx, out: &mut BTreeSet<
             }
         }
         Rvalue::Discriminant(place) => collect_place_packages(place, ctx, out),
+        Rvalue::Array(elem, ops) => {
+            collect_ty_packages(elem, ctx, out);
+            for op in ops {
+                collect_operand_packages(op, ctx, out);
+            }
+        }
     }
 }
 
@@ -470,7 +478,11 @@ impl Encoder<'_> {
             TyKind::Fn(f) => {
                 let args: Vec<usize> = f.args.iter().map(|a| self.intern_ty(a)).collect();
                 let rty = self.intern_ty(&f.rty);
-                TyEntry::Fn { args, rty }
+                TyEntry::Fn {
+                    args,
+                    rty,
+                    variadic: f.variadic,
+                }
             }
             // trait はシンボル表に型と同じ形で載っている (`.biwameta` の採番を参照)。
             TyKind::Proj(p) => {
@@ -558,8 +570,12 @@ impl Encoder<'_> {
                 }
                 s
             }
-            TyEntry::Fn { args, rty } => {
-                let mut s = "fn".to_string();
+            TyEntry::Fn {
+                args,
+                rty,
+                variadic,
+            } => {
+                let mut s = if *variadic { "fnv" } else { "fn" }.to_string();
                 for a in args {
                     let _ = write!(s, " {a}");
                 }
@@ -712,6 +728,15 @@ impl Encoder<'_> {
                 let place = self.render_place(place);
                 format!("discr {place}")
             }
+            Rvalue::Array(elem, ops) => {
+                let elem = self.intern_ty(elem);
+                let mut s = format!("array {elem}");
+                for op in ops {
+                    let op = self.render_operand(op);
+                    let _ = write!(s, " {op}");
+                }
+                s
+            }
         }
     }
 
@@ -799,9 +824,14 @@ fn clone_ty_entry(entry: &TyEntry) -> TyEntry {
             owner: *owner,
             ord: *ord,
         },
-        TyEntry::Fn { args, rty } => TyEntry::Fn {
+        TyEntry::Fn {
+            args,
+            rty,
+            variadic,
+        } => TyEntry::Fn {
             args: args.clone(),
             rty: *rty,
+            variadic: *variadic,
         },
         TyEntry::Proj {
             base,

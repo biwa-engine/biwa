@@ -166,6 +166,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
         let _ = self.must_consume_next(vec![TkKindName::MarkLPare])?;
 
         let mut args = Vec::new();
+        let mut variadic = false;
         let mut end = loop {
             if let Some(t) = self.peek()
                 && let TkKind::MarkRPare = t.kind
@@ -173,6 +174,14 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                 break self.next().unwrap().span.clone();
             }
             args.push(self.consume_type_representaion()?);
+            // `fn(Int, String...)`: 最後の引数の型の後ろの `...` は可変長引数。
+            if self.opt_consume_ellipsis().is_some() {
+                variadic = true;
+                break self
+                    .must_consume_next(vec![TkKindName::MarkRPare])?
+                    .span
+                    .clone();
+            }
             let t = self.must_consume_next(vec![TkKindName::MarkComma, TkKindName::MarkRPare])?;
             if let TkKind::MarkRPare = t.kind {
                 break t.span.clone();
@@ -191,7 +200,11 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
         };
 
         Ok(TypRepr {
-            val: TypReprVal::Fn(biwac_ast::FnTyp { args, rty }),
+            val: TypReprVal::Fn(biwac_ast::FnTyp {
+                args,
+                rty,
+                variadic,
+            }),
             span: Span::merge(&begin, &end),
         })
     }

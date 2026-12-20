@@ -304,6 +304,8 @@ pub struct StructLiteral {
 #[derive(Debug, Clone)]
 pub struct Lambda {
     pub args: Vec<LambdaArg>,
+    /// 最後の引数が可変長引数か (`fn(xs: Int...) { .. }`)。真なら最後の引数の型は `VarArgs[T]`。
+    pub variadic: bool,
     /// `-> T` と書かれた戻り値の型。`None` なら推論する。
     pub rty: Option<Ty>,
     pub stmts: Vec<Stmt>,
@@ -330,8 +332,36 @@ pub struct Call {
     pub callee: Box<Expr>,
     pub args: Vec<Expr>,
     pub span: Span,
+    /// 最後の実引数が展開 `xs...` なら、その `...` の位置。
+    pub spread: Option<Span>,
+    /// 可変長引数に渡す列の型と、展開の写し (`va_from_iterable`) の呼び出しを記録するための番号。
+    ///
+    /// 呼び先が可変長のときだけ使う。型推論がこの番号に `VarArgs[T]` の型
+    /// (と写しの呼び出しのジェネリック引数) を記録する。
+    pub varargs_id: ExprId,
     /// 型推論が埋める呼び先の分類。
     pub target: OnceCell<CallTarget>,
+    /// 型推論が埋める、可変長引数への渡し方。呼び先が可変長でなければ空のまま。
+    pub varargs: OnceCell<VarArgsPass>,
+}
+
+/// 可変長引数への実引数の渡し方 (`docs/varargs.md`)。
+///
+/// 添字は [`Call::args`] の中の位置 (メソッドの受け手は含まない)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VarArgsPass {
+    /// `args[start..]` を列 `Array[T]` (`array` は lang item `array`) にまとめ
+    /// (`array.new_fixed`)、`from_array` (lang item `va_from_array`) で包む。0 個もありうる。
+    Pack {
+        start: usize,
+        array: TyDefId,
+        from_array: ValDefId,
+    },
+    /// 最後の実引数 (展開 `xs...`) が `VarArgs[T]` なので、そのまま渡す。
+    Spread,
+    /// 最後の実引数 (展開 `xs...`) が `VarArgs` でない `Iterable` なので、
+    /// `from_iterable` (lang item `va_from_iterable`) で `VarArgs[T]` に写して渡す。
+    SpreadIterable { from_iterable: ValDefId },
 }
 
 /// 型推論が決めた、呼び出しの呼び先の分類。

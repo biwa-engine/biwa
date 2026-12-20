@@ -697,6 +697,13 @@ impl<'a> Collector<'a> {
             ),
             // 射影の中の型は `subst_place` が置き換える。
             Rvalue::Discriminant(place) => Rvalue::Discriminant(self.subst_place(place, subst)),
+            // 列の型 `Array[要素]` は代入先の局所変数の型として実体化される。
+            Rvalue::Array(elem, ops) => Rvalue::Array(
+                self.subst_ty(elem, subst),
+                ops.iter()
+                    .map(|op| self.subst_operand(op, subst, owner))
+                    .collect(),
+            ),
         }
     }
 
@@ -748,6 +755,7 @@ impl<'a> Collector<'a> {
                 args: f.args.iter().map(|a| self.subst_ty(a, subst)).collect(),
                 rty: Box::new(self.subst_ty(&f.rty, subst)),
                 genargs: f.genargs.clone(),
+                variadic: f.variadic,
             }),
             // 基が具体になれば、その型の trait impl の関連型に置き換える。
             TyKind::Proj(p) => {
@@ -916,6 +924,7 @@ impl<'a> Collector<'a> {
                 args: f.args.iter().map(|a| self.subst_ty_gen(a, subst)).collect(),
                 rty: Box::new(self.subst_ty_gen(&f.rty, subst)),
                 genargs: f.genargs.clone(),
+                variadic: f.variadic,
             }),
             other => other.clone(),
         };

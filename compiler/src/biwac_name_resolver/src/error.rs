@@ -297,6 +297,17 @@ pub enum ResolveError {
         span: Span,
     },
 
+    /// バリアントの構築 (`Color::Rgb(xs...)`) に展開を書いた。
+    SpreadToVariant {
+        span: Span,
+    },
+
+    /// 可変長引数 (`xs: T...`) を書けない場所に書いた。`place` はその場所の説明。
+    VariadicNotAllowed {
+        place: &'static str,
+        span: Span,
+    },
+
     /// trait が宣言した項目が実装されていない。
     MissingTraitItem {
         name: InternedIdent,
@@ -941,6 +952,20 @@ impl BiwacError for ResolveError {
                 ctx.diagnostic(format!("`{kw}` is outside of a loop."))
                     .label(at(span), format!("`{kw}` can only be used inside `while` or `for`"))
                     .note("the body of an anonymous function is a separate function, so it cannot leave a loop around it")
+                    .print();
+            }
+
+            Self::SpreadToVariant { span } => {
+                ctx.diagnostic("A variant cannot take a spread argument.")
+                    .label(at(span), "`...` spreads a list into variadic arguments")
+                    .note("variant fields are fixed; write each field as its own argument")
+                    .print();
+            }
+
+            Self::VariadicNotAllowed { place, span } => {
+                ctx.diagnostic(format!("{place} cannot take variadic arguments."))
+                    .label(at(span), "variadic argument declared here")
+                    .note("variadic arguments (`xs: T...`) can be used by functions, methods and anonymous functions")
                     .print();
             }
 

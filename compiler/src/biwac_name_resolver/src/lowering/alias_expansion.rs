@@ -163,11 +163,17 @@ pub(super) fn expand_ty(ty: Ty, aliases: &HashMap<TyDefId, TypeAliasDef>) -> Ty 
                 )
             }
         }
-        TyKind::Fn(FnTy { args, rty, genargs }) => Ty::new(
+        TyKind::Fn(FnTy {
+            args,
+            rty,
+            genargs,
+            variadic,
+        }) => Ty::new(
             TyKind::Fn(FnTy {
                 args: args.into_iter().map(|a| expand_ty(a, aliases)).collect(),
                 rty: Box::new(expand_ty(*rty, aliases)),
                 genargs,
+                variadic,
             }),
             span,
         ),

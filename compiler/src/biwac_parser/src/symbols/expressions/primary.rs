@@ -11,6 +11,9 @@ use std::cell::OnceCell;
 use crate::{ParseError, TokenStream, symbols::statements::ExprOrStmt};
 
 // Primary = Literal | Identifier ( "(" ")" )? | "(" Exprs ")"
+
+/// 実引数の並び: (実引数, 展開の `...` の位置, 全体の位置)。
+type CallArguments = (Vec<Exprs>, Option<Span>, Span);
 impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
     pub(super) fn consume_primary_expression(&mut self) -> Result<Exprs, ParseError<'src>> {
         let mod_id = self.mod_id;
@@ -199,6 +202,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
         let _ = self.must_consume_next(vec![TkKindName::MarkLPare])?;
 
         let mut args = Vec::new();
+        let mut variadic = None;
         loop {
             if let Some(t) = self.peek()
                 && let TkKind::MarkRPare = t.kind
@@ -220,7 +224,17 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                 typ,
                 var_id: OnceCell::new(),
             });
-            let t = self.must_consume_next(vec![TkKindName::MarkComma, TkKindName::MarkRPare])?;
+            // 最後の引数の後ろの `...` は可変長引数。`,` は続けられない。
+            if let Some(ellipsis) = self.opt_consume_ellipsis() {
+                variadic = Some(ellipsis);
+                let _ = self.must_consume_next(vec![TkKindName::MarkRPare])?;
+                break;
+            }
+            let t = self.must_consume_next(vec![
+                TkKindName::MarkComma,
+                TkKindName::MarkRPare,
+                TkKindName::MarkEllipsis,
+            ])?;
             if let TkKind::MarkRPare = t.kind {
                 break;
             }
@@ -249,6 +263,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
 
         Ok(FnLiteral {
             args,
+            variadic,
             rtype,
             stmts,
             expr,
@@ -256,7 +271,12 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
         })
     }
 
-    pub(super) fn consume_arguments(&mut self) -> Result<(Vec<Exprs>, Span), ParseError<'src>> {
+    /// 実引数の並び `( <式> ,* )`。最後の実引数の後ろの `...` は展開で、その後ろに `,` は書けない。
+    ///
+    /// 戻り値は (実引数, 展開の `...` の位置, 全体の位置)。
+    pub(super) fn consume_arguments(
+        &mut self,
+    ) -> Result<CallArguments, ParseError<'src>> {
         let begin = self
             .must_consume_next(vec![TkKindName::MarkLPare])?
             .span
@@ -264,6 +284,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
         let mut span = begin.clone();
 
         let mut args: Vec<Exprs> = vec![];
+        let mut spread = None;
 
         while let Some(t3) = self.peek() {
             if let TkKind::MarkRPare = t3.kind {
@@ -276,6 +297,16 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                 let expr = self.consume_delimited_expression()?;
                 args.push(expr);
 
+                if let Some(ellipsis) = self.opt_consume_ellipsis() {
+                    spread = Some(ellipsis);
+                    let end = self
+                        .must_consume_next(vec![TkKindName::MarkRPare])?
+                        .span
+                        .clone();
+                    span = Span::merge(&begin, &end);
+                    break;
+                }
+
                 if let Some(t) = self.peek() {
                     if let TkKind::MarkComma = t.kind {
                         self.next();
@@ -284,7 +315,11 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                         continue;
                     } else {
                         return Err(ParseError::InvalidToken {
-                            expecteds: vec![TkKindName::MarkRPare, TkKindName::MarkComma],
+                            expecteds: vec![
+                                TkKindName::MarkRPare,
+                                TkKindName::MarkComma,
+                                TkKindName::MarkEllipsis,
+                            ],
                             found: t.to_owned().clone(),
                         });
                     }
@@ -297,7 +332,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
             }
         }
 
-        Ok((args, span))
+        Ok((args, spread, span))
     }
 
     fn consume_struct_members(

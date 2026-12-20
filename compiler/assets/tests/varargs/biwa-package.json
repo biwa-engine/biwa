@@ -1,0 +1,14 @@
+{
+  "name": "varargs",
+  "version": "0.1.0",
+  "description": "variadic arguments and spreads",
+  "dependencies": [
+    {
+      "name": "std",
+      "version": {
+        "min": "0.1.0",
+        "max": "0.2.0"
+      }
+    }
+  ]
+}

@@ -367,4 +367,12 @@ lang_item_table!(
         LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
     // `for` の各周回で呼ぶ `fn[I: Iterator](iter: I) -> Option[I::Item]`。
     IteratorNext, "iterator_next", LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
+
+    // 可変長引数の列 `VarArgs[T]` (`docs/varargs.md`)。
+    // 名前解決は可変長引数 `xs: T...` の型をこれにし、関数型 `fn(T...)` の最後の引数もこれにする。
+    VarArgs,    "varargs",     LangItemKind::Ty, LangItemGenericRequirement::Exact(1);
+    // `fn[T](buf: Array[T]) -> VarArgs[T]`。呼ぶ側の可変長の部分は `array.new_fixed` で列にし、これで包む。
+    VaFromArray, "va_from_array", LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
+    // `fn[C: Iterable](c: C) -> VarArgs[C::Iter::Item]`。`VarArgs` でない列の展開 `xs...` を写す。
+    VaFromIterable, "va_from_iterable", LangItemKind::Fn, LangItemGenericRequirement::Exact(1);
 );

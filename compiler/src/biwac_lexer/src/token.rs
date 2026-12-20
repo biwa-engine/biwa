@@ -95,6 +95,7 @@ pub enum TkKind<'src> {
     MarkAssign,            // =
     MarkComma,             // ,
     MarkDot,               // .
+    MarkEllipsis,          // ...
     MarkArrow,             // ->
     MarkSceneArrow,        // -->
     MarkFatArrow,          // =>
@@ -181,6 +182,7 @@ impl TkKind<'_> {
             Self::MarkAssign => "=".to_string(),
             Self::MarkComma => ",".to_string(),
             Self::MarkDot => ".".to_string(),
+            Self::MarkEllipsis => "...".to_string(),
             Self::MarkArrow => "->".to_string(),
             Self::MarkSceneArrow => "-->".to_string(),
             Self::MarkFatArrow => "=>".to_string(),
@@ -268,6 +270,7 @@ pub enum TkKindName {
     MarkAssign,          // =
     MarkComma,           // ,
     MarkDot,             // .
+    MarkEllipsis,        // ...
     MarkArrow,           // ->
     MarkSceneArrow,      // -->
     MarkFatArrow,        // =>
@@ -354,6 +357,7 @@ impl TkKind<'_> {
             Self::MarkAssign => TkKindName::MarkAssign, // =
             Self::MarkComma => TkKindName::MarkComma,   // ,
             Self::MarkDot => TkKindName::MarkDot,       // .
+            Self::MarkEllipsis => TkKindName::MarkEllipsis, // ...
             Self::MarkArrow => TkKindName::MarkArrow,   // ->
             Self::MarkSceneArrow => TkKindName::MarkSceneArrow, // -->
             Self::MarkFatArrow => TkKindName::MarkFatArrow, // =>
@@ -442,6 +446,7 @@ impl TkKindName {
             Self::MarkAssign => "=".to_string(),
             Self::MarkComma => ",".to_string(),
             Self::MarkDot => ".".to_string(),
+            Self::MarkEllipsis => "...".to_string(),
             Self::MarkArrow => "->".to_string(),
             Self::MarkSceneArrow => "-->".to_string(),
             Self::MarkFatArrow => "=>".to_string(),

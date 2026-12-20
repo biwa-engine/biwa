@@ -539,3 +539,23 @@ fn parses_for_in_scene_code() {
 fn an_unclosed_for_is_an_error() {
     assert!(parse("    #for x in items() {\n        a\n").is_err());
 }
+
+#[test]
+fn spread_and_variadic_in_commands() {
+    // 展開 `xs...` は最後の実引数で、その後ろに `,` は書けない。
+    let stmts = parse("#let v = vec(1,\n    xs...)\n").expect("should parse");
+    let [NovelStmt::VarDecl(v)] = stmts.as_slice() else {
+        panic!("expected one let: {stmts:?}");
+    };
+    let biwac_ast::Exprs::Primary(biwac_ast::Primary::Call(call)) = &v.init else {
+        panic!("expected a call: {:?}", v.init);
+    };
+    assert_eq!(call.args.len(), 2);
+    assert!(call.spread.is_some());
+    assert!(parse("#let v = vec(xs...,)\n").is_err());
+
+    // 関数型と無名関数の可変長引数。
+    assert!(parse("#let f: fn(Int...) -> Int = sum\n").is_ok());
+    assert!(parse("#let f = fn(xs: Int...) { 1 }\n").is_ok());
+    assert!(parse("#let f = fn(xs: Int..., y: Int) { 1 }\n").is_err());
+}

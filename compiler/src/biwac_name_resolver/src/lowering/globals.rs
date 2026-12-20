@@ -52,8 +52,15 @@ pub(super) fn build_fn_signature(
     });
     let has_self = self_arg.is_some();
 
-    let explicit_args = args.args.iter().map(|arg| {
+    let last = args.args.len().wrapping_sub(1);
+    let explicit_args = args.args.iter().enumerate().map(|(i, arg)| {
         let ty = ty_from_typ_repr(&arg.typ, self_ty_opt_kind.as_ref());
+        // 可変長引数 `xs: T...` の型は `VarArgs[T]`。
+        let ty = if args.variadic.is_some() && i == last {
+            super::varargs_ty(ty)
+        } else {
+            ty
+        };
         FnArgDecl {
             id: Ident::from(arg.id.clone()),
             ty,
@@ -75,6 +82,7 @@ pub(super) fn build_fn_signature(
     FnSignature {
         args: hir_args,
         has_self,
+        variadic: args.variadic.is_some(),
         impl_self_ty: impl_self_ty_hir,
         rty,
         genargs,
@@ -669,6 +677,7 @@ pub(super) fn lower_impl_block(
     for method_def in &impl_block.methods {
         let args_list = ArgDeclList {
             args: method_def.args.args.clone(),
+            variadic: method_def.args.variadic.clone(),
             span: method_def.args.span.clone(),
         };
         let signature = build_fn_signature(
@@ -738,6 +747,7 @@ pub(super) fn lower_impl_block(
     for method_def in &impl_block.native_methods {
         let args_list = ArgDeclList {
             args: method_def.args.args.clone(),
+            variadic: method_def.args.variadic.clone(),
             span: method_def.args.span.clone(),
         };
         let signature = build_fn_signature(
@@ -878,6 +888,7 @@ pub(crate) fn lower_trait_def(
                 biwac_ast::TraitItemArgs::Method(a) => (
                     &ArgDeclList {
                         args: a.args.clone(),
+                        variadic: a.variadic.clone(),
                         span: a.span.clone(),
                     },
                     Some(a.self_span.clone()),
@@ -1134,6 +1145,7 @@ fn normalize_signature(
             })
             .collect(),
         has_self: sig.has_self,
+        variadic: sig.variadic,
         impl_self_ty: sig.impl_self_ty.clone(),
         rty: sig.rty.clone().normalize_projections(&mut lookup),
         genargs: sig.genargs.clone(),
@@ -1189,6 +1201,7 @@ fn substitute_signature(
             })
             .collect(),
         has_self: sig.has_self,
+        variadic: sig.variadic,
         impl_self_ty: sig.impl_self_ty.as_ref().map(subst),
         rty: subst(&sig.rty),
         genargs: sig.genargs.clone(),
@@ -1216,6 +1229,15 @@ fn signature_mismatch(expected: &FnSignature, actual: &FnSignature) -> Option<St
             expected_args.len(),
             actual_args.len()
         ));
+    }
+
+    // 型だけ比べると `xs: T...` と `xs: VarArgs[T]` が同じに見えるので、印も比べる。
+    if expected.variadic != actual.variadic {
+        return Some(if expected.variadic {
+            "the trait declares the last argument as variadic (`...`)".to_string()
+        } else {
+            "the trait does not declare the last argument as variadic (`...`)".to_string()
+        });
     }
 
     for (i, (e, a)) in expected_args.iter().zip(actual_args).enumerate() {

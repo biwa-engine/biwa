@@ -1170,6 +1170,7 @@ pub(crate) fn expand_alias_ty(
                 f.rty.span.clone(),
             )),
             genargs: f.genargs.clone(),
+            variadic: f.variadic,
         }),
         other => other.clone(),
     }

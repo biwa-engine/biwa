@@ -61,6 +61,13 @@ pub(crate) fn collect_host_exports(
             let Some((name, span)) = biwac_attribute::host_export_name(&f.attrs, interner) else {
                 continue;
             };
+            // ホストは `VarArgs` を作れない。
+            if let Some(variadic) = &f.args.variadic {
+                errors.push(ResolveError::VariadicNotAllowed {
+                    place: "A `[[host_export]]` function",
+                    span: variadic.clone(),
+                });
+            }
 
             // DefId が未設定なのは def collection が失敗した場合のみで、
             // その場合は既に別のエラーが報告されている。

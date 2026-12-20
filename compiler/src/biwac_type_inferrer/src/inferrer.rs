@@ -9,7 +9,7 @@ use biwac_hir::{
     AssocValDefKind, BlockExpr, BlockStmt, Call, CallTarget, DefinedTy, Expr, ExprId, ExprVal,
     FnBody, FnSignature, FnTy, Hir, Ident, InferTy, Literal, MemberAccess, MethodTarget, Pattern,
     PatternFields, Primary, ProjTy, ResolvedVariant, Stmt, StructLiteral, TraitCond, Ty, TyDefKind,
-    TyKind, TyVar, ValDefKind, VarIdKind, VariantCtor, VariantCtorFields, Visibility,
+    TyKind, TyVar, ValDefKind, VarArgsPass, VarIdKind, VariantCtor, VariantCtorFields, Visibility,
 };
 use biwac_lang_item::LangItem;
 use biwac_span::{GenDefId, LocalGenDefId, Span, TraitAssocDefId, TyDefId, VarId};
@@ -123,6 +123,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     .collect(),
                 rty: Box::new(Ty::new(self.apply(f.rty.kind), f.rty.span)),
                 genargs: f.genargs,
+                variadic: f.variadic,
             }),
             // 基が具体の型になっていれば、その型の trait impl の関連型に正規化する。
             TyKind::Proj(p) => {
@@ -214,6 +215,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 args: fty.args.iter().map(|a| self.resolve_ty(a)).collect(),
                 rty: Box::new(self.resolve_ty(&fty.rty)),
                 genargs: fty.genargs.clone(),
+                variadic: fty.variadic,
             }),
             TyKind::Proj(p) => {
                 let p = ProjTy {
@@ -282,6 +284,9 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             (TyKind::Fn(fty1), TyKind::Fn(fty2)) => {
                 if fty1.args.len() != fty2.args.len() {
                     Err(TyError::FnArgLenMismatched(fty1, fty2))
+                } else if fty1.variadic != fty2.variadic {
+                    // `fn(T...)` と `fn(VarArgs[T])` は別の型。
+                    Err(TyError::FnVariadicMismatched(fty1, fty2))
                 } else if fty1.genargs.len() != fty2.genargs.len() {
                     Err(TyError::FnGenArgLenMismatched(fty1, fty2))
                 } else {
@@ -303,6 +308,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                         rty: Box::new(rty),
                         genargs: fty2.genargs,
                         // genargs は caller の値をそのまま使用する
+                        variadic: fty2.variadic,
                     }))
                 }
             }
@@ -470,6 +476,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 args: callee_args,
                 rty: Box::new(callee_sign.rty.clone()),
                 genargs: own.iter().copied().collect(),
+                variadic: callee_sign.variadic,
             }),
             callee_sign.span.clone(),
         );
@@ -482,6 +489,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     args,
                     rty: Box::new(Ty::new(rty, span.clone())),
                     genargs: vec![],
+                    variadic: callee_sign.variadic,
                 }),
                 span.clone(),
             ),
@@ -534,6 +542,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 })
                 .collect(),
             has_self: sig.has_self,
+            variadic: sig.variadic,
             impl_self_ty: sig
                 .impl_self_ty
                 .clone()
@@ -920,6 +929,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     .collect(),
                 rty: Box::new(Ty::new(self.call_embody(fty.rty.kind, ctx), fty.rty.span)),
                 genargs: fty.genargs,
+                variadic: fty.variadic,
             }),
             // 基 (呼び先のジェネリック引数) を呼び出しの型に置き換え、決まっていれば正規化する。
             TyKind::Proj(p) => {
@@ -977,6 +987,8 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             (TyKind::Fn(callee_fty), TyKind::Fn(caller_fty)) => {
                 if callee_fty.args.len() != caller_fty.args.len() {
                     Err(TyError::FnArgLenMismatched(callee_fty, caller_fty))
+                } else if callee_fty.variadic != caller_fty.variadic {
+                    Err(TyError::FnVariadicMismatched(callee_fty, caller_fty))
                 } else {
                     // LocalGenDefId -> Ty の割り当てが計算できるため、
                     // それによりできるだけ具体の型を計算して返す
@@ -1005,6 +1017,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                         rty: Box::new(rty),
                         genargs: caller_fty.genargs,
                         // genargs は caller の値をそのまま使用する
+                        variadic: caller_fty.variadic,
                     }))
                 }
             }
@@ -1115,6 +1128,9 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             (TyKind::Fn(fty1), TyKind::Fn(fty2)) => {
                 if fty1.args.len() != fty2.args.len() {
                     Err(TyError::FnArgLenMismatched(fty1, fty2))
+                } else if fty1.variadic != fty2.variadic {
+                    // `fn(T...)` と `fn(VarArgs[T])` は別の型。
+                    Err(TyError::FnVariadicMismatched(fty1, fty2))
                 } else if fty1.genargs.len() != fty2.genargs.len() {
                     Err(TyError::FnGenArgLenMismatched(fty1, fty2))
                 } else {
@@ -1138,6 +1154,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                         rty: Box::new(rty),
                         genargs: fty2.genargs,
                         // genargs は caller の値をそのまま使用する
+                        variadic: fty2.variadic,
                     }))
                 }
             }
@@ -1234,6 +1251,8 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 args: callee_sign.args.iter().map(|a| a.ty.clone()).collect(),
                 rty: Box::new(callee_sign.rty.clone()),
                 genargs: vec![],
+                // 可変長の関数は値にしても可変長の関数型 (`fn(T...) -> R`) になる。
+                variadic: callee_sign.variadic,
             }),
             span.clone(),
         );
@@ -2015,6 +2034,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                         .collect(),
                     rty: Box::new(self.fresh_loc_gen_ty(*fty.rty, declared, subst)),
                     genargs: fty.genargs,
+                    variadic: fty.variadic,
                 }),
                 ty.span,
             ),
@@ -2064,14 +2084,14 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             ExprVal::Primary(Primary::Variable(v)) => match &v.id {
                 VarIdKind::Fn(def_id) => {
                     set_call_target(call, CallTarget::Static(*def_id));
-                    self.infer_static_call(*def_id, StaticPrefix::None, &call.args, expr_id, span)
+                    self.infer_static_call(*def_id, StaticPrefix::None, call, expr_id, span)
                 }
                 VarIdKind::Assoc { def_id, self_ty } => {
                     set_call_target(call, CallTarget::Static(*def_id));
                     self.infer_static_call(
                         *def_id,
                         StaticPrefix::CallSiteSelfTy(self_ty.clone()),
-                        &call.args,
+                        call,
                         expr_id,
                         span,
                     )
@@ -2087,6 +2107,8 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                         .iter()
                         .map(|a| self.infer_expr(a))
                         .collect::<TyResult<Vec<_>>>()?;
+                    let fixed = callee_sign.args.len().saturating_sub(1);
+                    let args = self.pack_varargs(call, callee_sign.variadic, fixed, args, &span)?;
                     self.infer_trait_assoc_call(&callee_sign, args, None, expr_id, span)
                 }
                 VarIdKind::Local(_) => self.infer_value_callee(call, span),
@@ -2102,7 +2124,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
     fn infer_value_callee(&mut self, call: &Call, span: Span) -> TyResult<Ty> {
         set_call_target(call, CallTarget::Value);
         let callee_ty = self.infer_expr(&call.callee)?;
-        self.infer_value_call(callee_ty, &call.args, span)
+        self.infer_value_call(callee_ty, call, span)
     }
 
     /// `x.bar(..)`。`bar` が関数型のメンバならその値の呼び出し、そうでなければメソッド呼び出し。
@@ -2139,7 +2161,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 let callee_ty = Ty::new(member_ty.kind, m.member.span.clone());
                 // 呼び先の式 (メンバアクセス) の型として記録する。MIR の構築がメンバの射影に使う。
                 self.exprs.insert(callee.id, callee_ty.clone());
-                return self.infer_value_call(callee_ty, &call.args, span);
+                return self.infer_value_call(callee_ty, call, span);
             }
         }
 
@@ -2198,15 +2220,14 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     .iter()
                     .map(|a| self.infer_expr(a))
                     .collect::<TyResult<Vec<_>>>()?;
+                // 受け手は `self` の引数に入るので、固定の引数から除く。
+                let fixed = callee_sign.args.len().saturating_sub(2);
+                let args = self.pack_varargs(call, callee_sign.variadic, fixed, args, &span)?;
                 self.infer_trait_assoc_call(&callee_sign, args, Some(left), expr_id, span)
             }
-            MethodTarget::Direct(def_id) => self.infer_static_call(
-                def_id,
-                StaticPrefix::Receiver(left),
-                &call.args,
-                expr_id,
-                span,
-            ),
+            MethodTarget::Direct(def_id) => {
+                self.infer_static_call(def_id, StaticPrefix::Receiver(left), call, expr_id, span)
+            }
         }
     }
 
@@ -2226,7 +2247,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
         &mut self,
         def_id: biwac_span::ValDefId,
         prefix: StaticPrefix,
-        args: &[Expr],
+        call: &Call,
         expr_id: Option<ExprId>,
         span: Span,
     ) -> TyResult<Ty> {
@@ -2237,10 +2258,16 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             .borrow_mut()
             .depends_on_val(&def_id);
 
-        let args = args
+        let args = call
+            .args
             .iter()
             .map(|a| self.infer_expr(a))
             .collect::<TyResult<Vec<_>>>()?;
+        let callee_sign = self.tctx.get_value_signature(&def_id).unwrap();
+        // メソッド呼び出しの受け手は `self` の引数に入るので、固定の引数から除く。
+        let receiver = usize::from(matches!(prefix, StaticPrefix::Receiver(_)));
+        let fixed = callee_sign.args.len().saturating_sub(1 + receiver);
+        let args = self.pack_varargs(call, callee_sign.variadic, fixed, args, &span)?;
         self.infer_static_call_with_tys(def_id, prefix, args, expr_id, span)
     }
 
@@ -2279,6 +2306,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 args: callee_args,
                 rty: Box::new(callee_sign.rty.clone()),
                 genargs: callee_sign.genargs.iter().map(|g| g.def_id).collect(),
+                variadic: callee_sign.variadic,
             }),
             callee_sign.span.clone(),
         );
@@ -2287,6 +2315,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
 
         // NOTE: caller は genargs は 空 vec![] でよい
         // unify で計算する
+        // 可変長の部分は `pack_varargs` が `VarArgs[T]` 1 つにまとめてあるので、印は呼び先に揃える。
         let mut cctx = CallCtx::default();
         let unified_ty = self.call_unify(
             callee_ty,
@@ -2295,6 +2324,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     args,
                     rty: Box::new(Ty::new(rty, span.clone())),
                     genargs: vec![],
+                    variadic: callee_sign.variadic,
                 }),
                 span.clone(),
             ),
@@ -2318,6 +2348,136 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
         Ok(rty)
     }
 
+    /// 要素の型 `elem` から可変長引数の列の型 `VarArgs[elem]` を作る。
+    fn varargs_ty(&self, elem: Ty) -> TyResult<Ty> {
+        let span = elem.span.clone();
+        Ok(Ty::new(
+            TyKind::Defined(DefinedTy {
+                def_id: self.tctx.require_ty(LangItem::VarArgs)?,
+                genargs: vec![elem],
+            }),
+            span,
+        ))
+    }
+
+    /// 呼び先が可変長なら、実引数の型の列を呼び先の引数の並びに揃える (`docs/varargs.md`)。
+    ///
+    /// `fixed` は呼び先の固定の引数の数 (メソッド呼び出しの受け手は除く)。
+    /// 可変長の部分は `VarArgs[T]` 1 つにまとめ、その型と、列を作る lang item の呼び出しの
+    /// ジェネリック引数を [`Call::varargs_id`] に記録する。渡し方は [`Call::varargs`] に書く。
+    ///
+    /// - 普通の値: `args[fixed..]` をそれぞれ要素の型 `T` と単一化し、`va_from_array(Array[T])` で包む。
+    /// - 展開 `xs...` が `VarArgs[T]`: そのまま渡す。
+    /// - 展開 `xs...` がそれ以外: `va_from_iterable(xs)` で写す (要素の型は `C::Iter::Item`)。
+    ///
+    /// 実引数が固定の引数より少なければ何もしない (呼び出しの単一化が引数の数の食い違いとして報告する)。
+    fn pack_varargs(
+        &mut self,
+        call: &Call,
+        variadic: bool,
+        fixed: usize,
+        mut args: Vec<Ty>,
+        span: &Span,
+    ) -> TyResult<Vec<Ty>> {
+        if !variadic {
+            if let Some(spread) = &call.spread {
+                return Err(TyError::SpreadToNonVariadic {
+                    span: spread.clone(),
+                });
+            }
+            return Ok(args);
+        }
+        let lang_fn = |this: &Self, item: LangItem| {
+            this.tctx
+                .lang_items
+                .get(&item)
+                .map(biwac_span::ValDefId::new)
+                .ok_or(TyError::MissingLangItem { item })
+        };
+        let varargs_def = self.tctx.require_ty(LangItem::VarArgs)?;
+
+        if let Some(spread) = &call.spread {
+            if args.len() != fixed + 1 {
+                return Err(TyError::SpreadArgCount {
+                    fixed,
+                    found: args.len().saturating_sub(1),
+                    span: spread.clone(),
+                });
+            }
+            let last = args.pop().expect("checked above");
+            let last = self.apply_ty(last);
+            let (packed, pass) = match &last.kind {
+                TyKind::Defined(dt) if dt.def_id == varargs_def => {
+                    (last.clone(), VarArgsPass::Spread)
+                }
+                // まだ決まっていなければ `VarArgs` とみなす (写さずに渡せる形)。
+                TyKind::Infer(_) => {
+                    let elem = Ty::new(self.fresh(), spread.clone());
+                    let packed = self.varargs_ty(elem)?;
+                    self.unify(packed.clone(), last)?;
+                    (packed, VarArgsPass::Spread)
+                }
+                _ => {
+                    let from_iterable = lang_fn(self, LangItem::VaFromIterable)?;
+                    let packed = self.infer_static_call_with_tys(
+                        from_iterable,
+                        StaticPrefix::None,
+                        vec![last],
+                        Some(call.varargs_id),
+                        spread.clone(),
+                    )?;
+                    (
+                        self.apply_ty(packed),
+                        VarArgsPass::SpreadIterable { from_iterable },
+                    )
+                }
+            };
+            self.exprs.insert(call.varargs_id, packed.clone());
+            let _ = call.varargs.set(pass);
+            args.push(packed);
+            return Ok(args);
+        }
+
+        if args.len() < fixed {
+            return Ok(args);
+        }
+        let elem = Ty::new(self.fresh(), span.clone());
+        for (i, a) in args.split_off(fixed).into_iter().enumerate() {
+            // 食い違いは実引数の位置で報告する (値の型の位置は宣言などを指しうるため)。
+            let a = match call.args.get(fixed + i) {
+                Some(e) => Ty::new(a.kind, e.span()),
+                None => a,
+            };
+            self.unify(elem.clone(), a)?;
+        }
+        // `Array[T]` を `va_from_array` で包む呼び出しとして型付けし、ジェネリック引数を記録する。
+        let array_def = self.tctx.require_ty(LangItem::Array)?;
+        let array = Ty::new(
+            TyKind::Defined(DefinedTy {
+                def_id: array_def,
+                genargs: vec![elem],
+            }),
+            span.clone(),
+        );
+        let from_array = lang_fn(self, LangItem::VaFromArray)?;
+        let packed = self.infer_static_call_with_tys(
+            from_array,
+            StaticPrefix::None,
+            vec![array],
+            Some(call.varargs_id),
+            span.clone(),
+        )?;
+        let packed = self.apply_ty(packed);
+        self.exprs.insert(call.varargs_id, packed.clone());
+        let _ = call.varargs.set(VarArgsPass::Pack {
+            start: fixed,
+            array: array_def,
+            from_array,
+        });
+        args.push(packed);
+        Ok(args)
+    }
+
     /// 無名関数を型付けする。
     ///
     /// 外側の関数と同じ文脈で推論するので、注釈の無い引数・戻り値の型は、
@@ -2325,9 +2485,15 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
     /// 本体の `return` は無名関数から返るので、推論の間だけ戻り値の型を差し替える。
     fn infer_lambda(&mut self, l: &biwac_hir::Lambda) -> TyResult<Ty> {
         let mut arg_tys = Vec::with_capacity(l.args.len());
-        for arg in &l.args {
+        let last = l.args.len().wrapping_sub(1);
+        for (i, arg) in l.args.iter().enumerate() {
             let ty = match &arg.ty {
                 Some(ty) => ty.clone(),
+                // 型を省略した可変長引数 (`fn(xs...)`) は、要素の型だけを推論する。
+                None if l.variadic && i == last => {
+                    let elem = Ty::new(self.fresh(), arg.id.span.clone());
+                    self.varargs_ty(elem)?
+                }
                 None => Ty::new(self.fresh(), arg.id.span.clone()),
             };
             self.vars.insert(arg.var_id, ty.clone());
@@ -2348,6 +2514,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                 args: arg_tys,
                 rty: Box::new(rty),
                 genargs: vec![],
+                variadic: l.variadic,
             }),
             l.span.clone(),
         ))
@@ -2380,21 +2547,25 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
     ///
     /// `callee_ty` は呼び先の値の型で、span は呼び先の位置にしておく
     /// (関数型でなかったときに指すため)。
-    fn infer_value_call(&mut self, callee_ty: Ty, args: &[Expr], span: Span) -> TyResult<Ty> {
+    fn infer_value_call(&mut self, callee_ty: Ty, call: &Call, span: Span) -> TyResult<Ty> {
         let callee_ty = self.apply_ty(callee_ty);
-        match callee_ty.kind {
-            TyKind::Fn(_) | TyKind::Infer(_) => {}
+        // 呼び先の値の型が可変長の関数型なら、呼ぶ側で列をまとめる。
+        let (variadic, fixed) = match &callee_ty.kind {
+            TyKind::Fn(f) => (f.variadic, f.args.len().saturating_sub(1)),
+            TyKind::Infer(_) => (false, 0),
             _ => {
                 return Err(TyError::NotCallable {
                     ty: Box::new(callee_ty),
                 });
             }
-        }
+        };
 
-        let args = args
+        let args = call
+            .args
             .iter()
             .map(|a| self.infer_expr(a))
             .collect::<TyResult<Vec<_>>>()?;
+        let args = self.pack_varargs(call, variadic, fixed, args, &span)?;
         let rty = Ty::new(self.fresh(), span.clone());
 
         // 関数型の値は量化子を持たない (rank 1、
@@ -2413,6 +2584,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
                     args,
                     rty: Box::new(rty.clone()),
                     genargs: vec![],
+                    variadic,
                 }),
                 span,
             ),
@@ -2831,6 +3003,7 @@ fn substitute_struct_gens(ty: &Ty, params: &[GenDefId], args: &[Ty]) -> Ty {
                 .collect(),
             rty: Box::new(substitute_struct_gens(&fty.rty, params, args)),
             genargs: fty.genargs.clone(),
+            variadic: fty.variadic,
         }),
         _ => ty.kind.clone(),
     };

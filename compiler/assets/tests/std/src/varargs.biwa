@@ -1,0 +1,121 @@
+// 可変長引数 (variadic arguments)。
+//
+// 最後の引数の型の後ろに `...` を付けると、その引数は可変長引数になる。
+// 呼ばれる側では、その引数は `VarArgs[T]` (要素が `T` の、読むだけの列) として見える。
+//
+// ```biwa
+// fn sum(values: Int...) -> Int {
+//   let total = 0;
+//   for v in values { total += v; }
+//   total
+// }
+//
+// sum(1, 2, 3);      // 呼ぶ側でコンパイラが列を作る
+// sum(xs...);        // 既にある列 (`VarArgs[Int]` や `Vec[Int]`) を展開して渡す
+// ```
+//
+// 呼ぶ側の書き方は `docs/varargs.md`。
+//
+// Variadic arguments. `fn f(xs: T...)` receives `xs` as a read-only `VarArgs[T]`.
+// The caller writes the values one by one (`f(1, 2, 3)`), or spreads a list (`f(xs...)`).
+
+import package::collections::Array;
+import package::collections::Vec;
+import package::option::Option;
+import package::iter::Iterator;
+import package::iter::Iterable;
+
+// 可変長引数の列。呼ぶ側でコンパイラが作る。利用者が直接作る手段は無い
+// (要るなら `fn args[T](xs: T...) -> VarArgs[T] { xs }` のように可変長の関数を挟む)。
+//
+// 中身は読むだけである。展開 `xs...` で同じ列が別の関数に渡ることがあるため。
+//
+// The list of variadic arguments, built by the compiler at the call site. Read-only.
+[[lang="varargs"]]
+pub struct VarArgs[T] {
+  buf: Array[T],
+}
+
+impl[T] VarArgs[T] {
+  // 要素の数。
+  pub fn len(self) -> Uint {
+    self.buf.len()
+  }
+
+  pub fn is_empty(self) -> Bool {
+    self.buf.len() == 0
+  }
+
+  // `index` 番目の要素。範囲外なら None。
+  pub fn get(self, index: Uint) -> Option[T] {
+    self.buf.get(index)
+  }
+
+  // 中身を写した新しい `Array` (`Vec::vec` が使う)。列は共有されうるので、そのまま渡さない。
+  pub(package) fn to_array(self) -> Array[T] {
+    copy_array(self.buf, self.buf.len())
+  }
+}
+
+// `buf` の先頭 `len` 個を写した、長さちょうど `len` の配列。
+pub(package) fn copy_array[T](buf: Array[T], len: Uint) -> Array[T] {
+  if len == 0 {
+    Array::empty()
+  } else {
+    let out = Array::new(len, buf.at(0));
+    out.copy_from(0, buf, 0, len);
+    out
+  }
+}
+
+// `for v in values { .. }` で先頭から順に回す。
+//
+// Iterates over the variadic arguments from the front.
+pub struct VarArgsIterator[T] {
+  args: VarArgs[T],
+  index: Uint,
+}
+
+impl[T] VarArgs[T]: Iterable {
+  type Iter = VarArgsIterator[T];
+  fn iter(self) -> VarArgsIterator[T] {
+    VarArgsIterator { args = self, index = 0 }
+  }
+}
+
+impl[T] VarArgsIterator[T]: Iterator {
+  type Item = T;
+  fn next(self) -> Option[T] {
+    let item = self.args.get(self.index);
+    if item.is_some() {
+      self.index += 1;
+    }
+    item
+  }
+}
+
+// イテレータ自身も `for` で回せる (`Vec` / `Map` のイテレータと同じ)。
+impl[T] VarArgsIterator[T]: Iterable {
+  type Iter = VarArgsIterator[T];
+  fn iter(self) -> VarArgsIterator[T] {
+    self
+  }
+}
+
+// 呼ぶ側の可変長の部分 (`f(1, 2, 3)` の `1, 2, 3`) の展開先。
+// コンパイラが `array.new_fixed` で作った列を包む。利用者が直接呼ぶものではない。
+[[lang="va_from_array"]]
+fn va_from_array[T](buf: Array[T]) -> VarArgs[T] {
+  VarArgs { buf = buf }
+}
+
+// `VarArgs` でない列の展開 `f(xs...)` (`xs` が `Vec[T]` など) の展開先。回して写す。
+// 利用者が直接呼ぶものではない。
+[[lang="va_from_iterable"]]
+fn va_from_iterable[C: Iterable](c: C) -> VarArgs[C::Iter::Item] {
+  let items: Vec[C::Iter::Item] = Vec::new();
+  for x in c {
+    items.push(x);
+  }
+  VarArgs { buf = items.to_array() }
+}

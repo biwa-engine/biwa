@@ -1084,6 +1084,29 @@ impl<'a> Emitter<'a> {
                     let _ = writeln!(out, "{pad}{instr}");
                 }
             }
+            // 可変長引数の列。代入先の型 `Array[要素]` の配列型で、要素を並べたまま作る。
+            Rvalue::Array(_, ops) => {
+                let name = match dest_ty.map(|t| &t.kind) {
+                    Some(TyKind::Defined(dt)) => {
+                        let key = TyInstanceKey {
+                            def_id: dt.def_id,
+                            args: dt.genargs.clone(),
+                        };
+                        self.array_tys
+                            .iter()
+                            .find(|(k, _)| *k == key)
+                            .map(|(_, name)| name.clone())
+                    }
+                    _ => None,
+                }
+                .ok_or_else(|| WasmError::UnsupportedType {
+                    ty: "an array literal whose destination is not `Array[T]`".to_string(),
+                })?;
+                for op in ops {
+                    self.emit_operand(out, op, body, depth)?;
+                }
+                let _ = writeln!(out, "{pad}array.new_fixed ${name} {}", ops.len());
+            }
             Rvalue::Aggregate(kind, members) => {
                 // struct.new はフィールドの宣言順に積む。
                 // MIR の並びは書いた順だが、要素はすべて local か定数で
@@ -1413,6 +1436,8 @@ fn normalize_fn_ty(f: &FnTy) -> FnTy {
         args: f.args.clone(),
         rty: f.rty.clone(),
         genargs: Vec::new(),
+        // 可変長引数は呼ぶ側の書き方の違いだけで、wasm の関数型は `VarArgs` を取る普通の関数と同じ。
+        variadic: false,
     }
 }
 
@@ -1429,6 +1454,7 @@ fn body_fn_ty(b: &Body) -> FnTy {
         args: b.arg_locals().map(|l| b.local_decl(l).ty.clone()).collect(),
         rty: Box::new(b.return_ty().clone()),
         genargs: Vec::new(),
+        variadic: false,
     }
 }
 
@@ -1437,6 +1463,7 @@ fn native_fn_ty(n: &NativeItem) -> FnTy {
         args: n.self_ty.iter().chain(n.args.iter()).cloned().collect(),
         rty: Box::new(n.rty.clone()),
         genargs: Vec::new(),
+        variadic: false,
     }
 }
 
@@ -1485,6 +1512,7 @@ fn for_each_fn_def(body: &Body, mut f: impl FnMut(biwac_span::ValDefId, &biwac_m
                     }
                 }
                 Rvalue::Discriminant(_) => {}
+                Rvalue::Array(_, ops) => ops.iter().for_each(&mut visit),
             }
         }
         match &block.term.kind {

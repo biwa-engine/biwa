@@ -18,7 +18,7 @@ use super::codec::{DiskDecode, DiskEncode, DiskVec, impl_u32_newtype_codec};
 use crate::error::DepMetadataError;
 
 pub const BIWAC_DEPENDENCY_METADATA_MAGIC: &[u8; 4] = b"bwmt";
-pub const BIWAC_DEPENDENCY_METADATA_FORMAT_VERSION: u32 = 19;
+pub const BIWAC_DEPENDENCY_METADATA_FORMAT_VERSION: u32 = 20;
 
 // --- インデックス / オフセット型 ---
 
@@ -289,6 +289,8 @@ pub enum DiskTyKind {
     /// 関連型の射影 `<基 as Trait>::Name`。形式 19 で足した。
     /// `genargs = [基, trait への参照 (Defined / ExternalDefined の形)]`、`sym_id` は trait の中での関連型の位置 (宣言順)。
     Proj = 10,
+    /// 最後の引数が可変長引数の関数型 `fn(A, B...) -> R`。形式 20 で足した。並びは `Fn` と同じ。
+    VariadicFn = 11,
 }
 
 impl TryFrom<u32> for DiskTyKind {
@@ -306,6 +308,7 @@ impl TryFrom<u32> for DiskTyKind {
             9 => Ok(Self::Uint),
             8 => Ok(Self::ExternalDefined),
             10 => Ok(Self::Proj),
+            11 => Ok(Self::VariadicFn),
             _ => Err(DepMetadataError::UnknownTyKind(v)),
         }
     }
@@ -320,7 +323,7 @@ pub struct DiskTyHeader {
     //   Defined         → このファイル内のシンボルインデックス
     //   ExternalDefined → ext_sym_table のインデックス
     //   Gen / LocGen    → 宣言側の genargs 内での序数
-    //   Fn              → 引数の数
+    //   Fn / VariadicFn → 引数の数
     //   それ以外        → 0
     pub sym_id: DiskSymbolIndex,
     pub span: DiskSpan,
@@ -575,6 +578,9 @@ pub struct DiskFnData {
     pub host_export: DiskVec<DiskStringOffset>,
     /// scene なら 1。ヘッダの [`SYMBOL_FLAG_SCENE`] にも立つ。
     pub is_scene: u32,
+    /// 最後の引数が可変長引数 (`xs: T...`) なら 1。形式 20 で足した。
+    /// そのとき `args` の最後の型は `VarArgs[T]` (lang item `varargs`) である。
+    pub variadic: u32,
 }
 
 impl DiskDecode for DiskFnData {
@@ -604,6 +610,8 @@ impl DiskDecode for DiskFnData {
         pos += n;
         let (is_scene, n) = u32::decode(&bytes[pos..])?;
         pos += n;
+        let (variadic, n) = u32::decode(&bytes[pos..])?;
+        pos += n;
         Ok((
             Self {
                 name,
@@ -618,6 +626,7 @@ impl DiskDecode for DiskFnData {
                 trait_of,
                 host_export,
                 is_scene,
+                variadic,
             },
             pos,
         ))
@@ -638,6 +647,7 @@ impl DiskEncode for DiskFnData {
         self.trait_of.encode(buf);
         self.host_export.encode(buf);
         self.is_scene.encode(buf);
+        self.variadic.encode(buf);
     }
 }
 
