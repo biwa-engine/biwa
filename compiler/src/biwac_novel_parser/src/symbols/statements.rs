@@ -2,6 +2,7 @@ mod end_scene;
 mod for_stmt;
 mod if_stmt;
 mod raw_novel;
+mod select_stmt;
 mod vardecl;
 
 use biwac_ast::{AssignStmt, ExprStmt, Exprs, NovelStmt};
@@ -35,6 +36,14 @@ impl<'src> NovelSourceStream<'src> {
                                 self.indent_enter();
                                 Ok(ParsedNovelStmt::Stmts {
                                     stmts: vec![NovelStmt::If(self.consume_if_statement()?)],
+                                })
+                            }
+                            NCodeTkKind::KwSelect => {
+                                self.indent_enter();
+                                Ok(ParsedNovelStmt::Stmts {
+                                    stmts: vec![NovelStmt::Select(
+                                        self.consume_select_statement()?,
+                                    )],
                                 })
                             }
                             NCodeTkKind::KwFor => {

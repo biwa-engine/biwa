@@ -58,6 +58,7 @@ pub enum TkKind<'src> {
     KwMod,                 // mod (child module declaration)
     KwAs,                  // as (type cast)
     KwDyn,                 // dyn (trait object type)
+    KwSelect,              // select (choices; only in scene `#` lines)
     MarkLPare,             // (
     MarkRPare,             // )
     MarkLBrace,            // {
@@ -146,6 +147,7 @@ impl TkKind<'_> {
             Self::KwMod => "mod".to_string(),
             Self::KwAs => "as".to_string(),
             Self::KwDyn => "dyn".to_string(),
+            Self::KwSelect => "select".to_string(),
             Self::MarkLPare => "(".to_string(),
             Self::MarkRPare => ")".to_string(),
             Self::MarkLBrace => "{".to_string(),
@@ -235,6 +237,7 @@ pub enum TkKindName {
     KwMod,               // mod (child module declaration)
     KwAs,                // as (type cast)
     KwDyn,               // dyn (trait object type)
+    KwSelect,            // select
     MarkLPare,           // (
     MarkRPare,           // )
     MarkLBrace,          // {
@@ -323,6 +326,7 @@ impl TkKind<'_> {
             Self::KwMod => TkKindName::KwMod,         // mod
             Self::KwAs => TkKindName::KwAs,
             Self::KwDyn => TkKindName::KwDyn,
+            Self::KwSelect => TkKindName::KwSelect,
             Self::MarkLPare => TkKindName::MarkLPare,   // (
             Self::MarkRPare => TkKindName::MarkRPare,   // )
             Self::MarkLBrace => TkKindName::MarkLBrace, // {
@@ -413,6 +417,7 @@ impl TkKindName {
             Self::KwMod => "mod".to_string(),
             Self::KwAs => "as".to_string(),
             Self::KwDyn => "dyn".to_string(),
+            Self::KwSelect => "select".to_string(),
             Self::MarkLPare => "(".to_string(),
             Self::MarkRPare => ")".to_string(),
             Self::MarkLBrace => "{".to_string(),

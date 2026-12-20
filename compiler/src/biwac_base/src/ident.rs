@@ -21,6 +21,10 @@ impl InternedIdent {
     /// The actual string "self" cannot be retrieved without an IdentInterner,
     /// so this reserved value is used wherever the name is only needed as an identity.
     pub const SELF: InternedIdent = InternedIdent(u32::MAX);
+
+    /// Sentinel for variables the compiler introduces (the chosen index of `#select`).
+    /// It has no string, so source code can never refer to such a variable by name.
+    pub const HIDDEN: InternedIdent = InternedIdent(u32::MAX - 1);
 }
 
 impl IdentInterner {

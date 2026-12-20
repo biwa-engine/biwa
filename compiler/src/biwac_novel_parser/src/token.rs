@@ -31,6 +31,7 @@ pub enum NCodeTkKind {
     KwElse,                // else
     KwWhile,               // while
     KwFor,                 // for
+    KwSelect,              // select (選択肢。scene の中だけ)
     KwIn,                  // in
     KwBreak,               // break
     KwContinue,            // continue
@@ -80,6 +81,7 @@ pub enum NCodeTkKind {
     MarkDot,               // .
     MarkEllipsis,          // ...
     MarkArrow,             // ->
+    MarkFatArrow,          // =>
     MarkSceneArrow,        // -->
     MarkColon,             // :
     MarkSemiColon,         // ;
@@ -103,6 +105,7 @@ pub enum NCodeTkKindName {
     KwElse,              // else
     KwWhile,             // while
     KwFor,               // for
+    KwSelect,            // select
     KwIn,                // in
     KwBreak,             // break
     KwContinue,          // continue
@@ -152,6 +155,7 @@ pub enum NCodeTkKindName {
     MarkDot,             // .
     MarkEllipsis,        // ...
     MarkArrow,           // ->
+    MarkFatArrow,        // =>
     MarkSceneArrow,      // -->
     MarkColon,           // :
     MarkSemiColon,       // ;
@@ -597,6 +601,7 @@ impl<'src> NovelSourceStream<'src> {
                             "else" => (NCodeTkKind::KwElse, 4),
                             "while" => (NCodeTkKind::KwWhile, 5),
                             "for" => (NCodeTkKind::KwFor, 3),
+                            "select" => (NCodeTkKind::KwSelect, 6),
                             "in" => (NCodeTkKind::KwIn, 2),
                             "break" => (NCodeTkKind::KwBreak, 5),
                             "continue" => (NCodeTkKind::KwContinue, 8),
@@ -696,6 +701,7 @@ impl NCodeTkKind {
             Self::KwElse => NCodeTkKindName::KwElse,  // else
             Self::KwWhile => NCodeTkKindName::KwWhile, // while
             Self::KwFor => NCodeTkKindName::KwFor,    // for
+            Self::KwSelect => NCodeTkKindName::KwSelect, // select
             Self::KwIn => NCodeTkKindName::KwIn,      // in
             Self::KwBreak => NCodeTkKindName::KwBreak, // break
             Self::KwContinue => NCodeTkKindName::KwContinue, // continue
@@ -745,6 +751,7 @@ impl NCodeTkKind {
             Self::MarkDot => NCodeTkKindName::MarkDot,     // .
             Self::MarkEllipsis => NCodeTkKindName::MarkEllipsis, // ...
             Self::MarkArrow => NCodeTkKindName::MarkArrow, // ->
+            Self::MarkFatArrow => NCodeTkKindName::MarkFatArrow, // =>
             Self::MarkSceneArrow => NCodeTkKindName::MarkSceneArrow, // -->
             Self::MarkColon => NCodeTkKindName::MarkColon, // :
             Self::MarkSemiColon => NCodeTkKindName::MarkSemiColon, // ;
@@ -912,6 +919,7 @@ impl NCodeTkKindName {
             Self::KwElse => "else",
             Self::KwWhile => "while",
             Self::KwFor => "for",
+            Self::KwSelect => "select",
             Self::KwIn => "in",
             Self::KwBreak => "break",
             Self::KwContinue => "continue",
@@ -961,6 +969,7 @@ impl NCodeTkKindName {
             Self::MarkDot => ".",
             Self::MarkEllipsis => "...",
             Self::MarkArrow => "->",
+            Self::MarkFatArrow => "=>",
             Self::MarkSceneArrow => "-->",
             Self::MarkColon => ":",
             Self::MarkSemiColon => ";",
@@ -986,6 +995,7 @@ const MARKS: &[(&str, NCodeTkKind)] = &[
     (">>=", NCodeTkKind::MarkShrAssign),
     ("<=", NCodeTkKind::MarkLesEq),
     (">=", NCodeTkKind::MarkGrtEq),
+    ("=>", NCodeTkKind::MarkFatArrow),
     ("==", NCodeTkKind::MarkEqual),
     ("!=", NCodeTkKind::MarkNotEq),
     ("->", NCodeTkKind::MarkArrow),

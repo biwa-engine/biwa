@@ -27,6 +27,10 @@ pub enum ParseError<'src> {
         /// 書かれた場所 (`"an enum variant (..)"` など)。
         place: &'static str,
     },
+    /// `select` を scene の外に書いた (`#select` は scene の中だけ)。
+    SelectOutsideScene {
+        span: Span,
+    },
     /// 比較演算子の連鎖 (`a < b < c`、`a == b == c`)。
     ChainedComparison {
         first: biwac_ast::BinOperator,
@@ -121,6 +125,25 @@ impl BiwacError for ParseError<'_> {
                             .with_message("Remove this.")
                             .with_color(Color::Red),
                     )
+                    .finish()
+                    .print((file_name.as_str(), Source::from(&modsrc.src)))
+                    .unwrap();
+            }
+            Self::SelectOutsideScene { span } => {
+                let modsrc = ctx.srcs.mods.get(&span.module()).unwrap();
+
+                let file_name = modsrc.modu.file_name();
+                let begin = modsrc.char_offset(span.begin());
+                let end = modsrc.char_offset(span.end());
+
+                Report::build(ReportKind::Error, (file_name.as_str(), begin..end))
+                    .with_message("`select` can only be used in a scene.")
+                    .with_label(
+                        Label::new((file_name.as_str(), begin..end))
+                            .with_message("write it as `#select { .. }` in a scene body")
+                            .with_color(Color::Red),
+                    )
+                    .with_note("`select` is a reserved word, so it cannot be used as a name either")
                     .finish()
                     .print((file_name.as_str(), Source::from(&modsrc.src)))
                     .unwrap();

@@ -274,6 +274,12 @@ impl<'ctx, C: ResolveCtx> LocalResolveCtx for FnResolveCtx<'ctx, C> {
         Ok(declared)
     }
 
+    fn declare_hidden_variable(&mut self) -> VarId {
+        let var_id = VarId::new(self.next_var_id);
+        self.next_var_id += 1;
+        var_id
+    }
+
     fn inner_scope<F: FnOnce(&mut Self) -> Result<(), Vec<ResolveError>>>(
         &mut self,
         f: F,

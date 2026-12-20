@@ -32,6 +32,14 @@ pub enum NovelParseError {
     CloseLineExpected {
         span: Span,
     },
+    /// `#select { .. }` の中に、腕 (`<式> => {`) でも閉じる `}` でもない行がある。
+    SelectArmExpected {
+        span: Span,
+    },
+    /// `#select { }` に腕が 1 つも無い。
+    EmptySelect {
+        span: Span,
+    },
     StringLiteralNotClosed {
         span: Span,
     },
@@ -332,6 +340,43 @@ impl BiwacError for NovelParseError {
                     .with_label(
                         Label::new((file_name.as_str(), begin..end))
                             .with_message("`}}` must be alone on its line.")
+                            .with_color(Color::Red),
+                    )
+                    .finish()
+                    .print((file_name.as_str(), Source::from(&modsrc.src)))
+                    .unwrap();
+            }
+            Self::SelectArmExpected { span } => {
+                let modsrc = ctx.srcs.mods.get(&span.module()).unwrap();
+
+                let file_name = modsrc.modu.file_name();
+                let begin = modsrc.char_offset(span.begin());
+                let end = modsrc.char_offset(span.end());
+
+                Report::build(ReportKind::Error, (file_name.as_str(), begin..end))
+                    .with_message("Only choices can be written directly in `#select`.")
+                    .with_label(
+                        Label::new((file_name.as_str(), begin..end))
+                            .with_message("`<expression> => {` or `}` is expected here")
+                            .with_color(Color::Red),
+                    )
+                    .with_note("a choice line has no `#`; write the text of the choice inside its `{ .. }`")
+                    .finish()
+                    .print((file_name.as_str(), Source::from(&modsrc.src)))
+                    .unwrap();
+            }
+            Self::EmptySelect { span } => {
+                let modsrc = ctx.srcs.mods.get(&span.module()).unwrap();
+
+                let file_name = modsrc.modu.file_name();
+                let begin = modsrc.char_offset(span.begin());
+                let end = modsrc.char_offset(span.end());
+
+                Report::build(ReportKind::Error, (file_name.as_str(), begin..end))
+                    .with_message("`#select` has no choices.")
+                    .with_label(
+                        Label::new((file_name.as_str(), begin..end))
+                            .with_message("write at least one `<expression> => { .. }`")
                             .with_color(Color::Red),
                     )
                     .finish()

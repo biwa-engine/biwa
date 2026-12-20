@@ -71,6 +71,8 @@ pub fn lex<'src>(
                         "mod" => TkKind::KwMod,
                         "as" => TkKind::KwAs,
                         "dyn" => TkKind::KwDyn,
+                        // scene の `#select` だけで使う。scene の外では書けない (識別子にもならない)。
+                        "select" => TkKind::KwSelect,
                         // 数値リテラルは pre_lex が読み切っているので、
                         // ここに来る語は必ず識別子である
                         // (biwa の識別子は数字始まりになりえない)。

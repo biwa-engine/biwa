@@ -2781,6 +2781,61 @@ fn made[T: Make](x: T) -> Int { x.get() }
         }
     }
 
+    /// scene の `#select` が lang item `selection_wait` の呼び出しと番号の分岐に下りること、
+    /// `select` が scene の外では書けないこと。
+    ///
+    /// テスト用の std の `selection_wait` は、最後の選択肢を選んだことにする。
+    #[test]
+    fn select_statement() {
+        let prelude = "import std::game::Game;
+struct St {}
+type MyGame = Game[St];
+";
+        let select_scene = "scene s(g: MyGame) -> MyGame {{
+    どっち?
+    #select {
+        1 => {
+            a >>
+        }
+        2 + 3 => {
+            #let x = 1
+            b $(x) >>
+        }
+        4 => {
+            c >>
+        }
+    }
+    #endscene g
+}}";
+        // (名前, 本体, 通るか)
+        let cases = [
+            ("ok", select_scene, true),
+            // 選択肢の型は `dyn Sel` に変換できなければならない。
+            (
+                "not_a_selector",
+                "scene s(g: MyGame) -> MyGame {{\n    #select {\n        1.5 => {\n            a >>\n        }\n    }\n    #endscene g\n}}",
+                false,
+            ),
+            // 腕の中の変数は腕の外から見えない。
+            (
+                "arm_scope",
+                "scene s(g: MyGame) -> MyGame {{\n    #select {\n        1 => {\n            #let x = 1\n        }\n    }\n    $(x) >>\n    #endscene g\n}}",
+                false,
+            ),
+            // scene の外では書けない。
+            ("outside_scene", "fn f() { select { } }", false),
+            // 予約語なので名前にもならない。
+            ("as_name", "fn f() { let select = 1; }", false),
+        ];
+        for (name, body, ok) in cases {
+            let result = compile_snippet(
+                &format!("select_{name}"),
+                &snippet_with(&format!("{prelude}{body}")),
+            );
+            assert_eq!(result.is_ok(), ok, "{name}: `{body}`");
+        }
+    }
+
     /// その場で作った 1 ファイルのパッケージ (依存は std だけ) をビルドする。
     ///
     /// 型エラーになるはずの小さなコードを、フィクスチャを増やさずに確かめるのに使う。

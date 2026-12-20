@@ -39,6 +39,10 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                     self.consume_while_statement()?,
                 ))),
                 TkKind::KwFor => Ok(ExprOrStmt::Stmt(Stmt::For(self.consume_for_statement()?))),
+                // `select` は scene の `#select` だけで書ける (`docs/select.md`)。
+                TkKind::KwSelect => Err(ParseError::SelectOutsideScene {
+                    span: t.span.clone(),
+                }),
                 TkKind::KwBreak | TkKind::KwContinue => {
                     Ok(ExprOrStmt::Stmt(self.consume_loop_control_statement()?))
                 }

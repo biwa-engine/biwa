@@ -79,6 +79,25 @@ impl[S] Game[S] {
 // キャラクターを表す構造体
 // P: 個々のキャラクターが持つ特有のプロパティを格納するcustom properties
 //    ゲーム開発者が必要に応じて定義する
+// 選択肢 (`#select`)。本物は library/std の `game::ui::Selector` と `game::journal::selection_wait`。
+// テストでは選ばれたことにする番号 (最後の選択肢) を返すだけ。
+pub trait Selector {
+  fn description(self) -> Option[String];
+}
+
+impl String: Selector {
+  fn description(self) -> Option[String] { Option::Some(self) }
+}
+
+impl Int: Selector {
+  fn description(self) -> Option[String] { Option::None }
+}
+
+[[lang="selection_wait"]]
+fn selection_wait[S](game: Game[S], selectors: dyn Selector...) -> Uint {
+  selectors.len() - 1
+}
+
 [[lang="character"]]
 pub struct Character[P] {
   pub name: String,
