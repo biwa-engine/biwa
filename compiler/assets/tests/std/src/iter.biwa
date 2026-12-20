@@ -1,0 +1,50 @@
+// イテレータ。
+//
+// `for x in e { .. }` は、`e` が `Iterable` であることを要求し、
+// 次と同じ意味になる (コンパイラが lang item の呼び出しに展開する)。
+//
+// ```biwa
+// let iter = iterator_from_iterable(e);   // e.iter()
+// while TRUE {
+//   match iterator_next(iter) {          // iter.next()
+//     Some(x) => { .. }
+//     None => { break; }
+//   }
+// }
+// ```
+//
+// 要素の型は関連型にしてある。要素の型はイテレータの側が決めるもので、
+// 1 つの型が 2 種類の要素のイテレータになることは無いからである
+// (呼ぶ側が選ぶ変換先を表す `Into[T]` がジェネリクスなのと対照的)。
+//
+// Iterators. The element type is an associated type because the iterator
+// decides it, unlike `Into[T]` whose target is chosen by the caller.
+
+import package::option::Option;
+
+// 要素を 1 つずつ返す。尽きたら `None`。
+//
+// Yields elements one by one, then `None`.
+pub trait Iterator {
+  type Item;
+  fn next(self) -> Option[Self::Item];
+}
+
+// `for` で回せるもの。イテレータを作る。
+//
+// Something `for` can loop over: it makes an iterator.
+pub trait Iterable {
+  type Iter: Iterator;
+  fn iter(self) -> Self::Iter;
+}
+
+// `for` の展開先。利用者が直接呼ぶものではない。
+[[lang="iterator_from_iterable"]]
+fn iterator_from_iterable[I: Iterable](iterable: I) -> I::Iter {
+  iterable.iter()
+}
+
+[[lang="iterator_next"]]
+fn iterator_next[I: Iterator](iter: I) -> Option[I::Item] {
+  iter.next()
+}

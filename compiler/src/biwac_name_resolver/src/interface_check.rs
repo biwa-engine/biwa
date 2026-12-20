@@ -583,7 +583,9 @@ impl Checker<'_> {
     /// 型の中に現れる型・trait (型引数・関数型の引数と戻り値まで辿る) が、持ち主以上に見えるか。
     fn check_ty(&mut self, owner: &Owner, typ: &TypRepr) {
         match &typ.val {
-            TypReprVal::Primitive(_) | TypReprVal::SelfTyp => {}
+            // 射影の先の型は impl が決めるので、ここでは見ない (先頭のジェネリック引数・`Self` は持ち主の中のもの)。
+            TypReprVal::Primitive(_) | TypReprVal::SelfTyp | TypReprVal::SelfProj(_) => {}
+            TypReprVal::Defined(d) if d.proj_traits.get().is_some() => {}
             TypReprVal::Fn(f) => {
                 for a in &f.args {
                     self.check_ty(owner, a);

@@ -1,4 +1,5 @@
 mod end_scene;
+mod for_stmt;
 mod if_stmt;
 mod raw_novel;
 mod vardecl;
@@ -34,6 +35,27 @@ impl<'src> NovelSourceStream<'src> {
                                 self.indent_enter();
                                 Ok(ParsedNovelStmt::Stmts {
                                     stmts: vec![NovelStmt::If(self.consume_if_statement()?)],
+                                })
+                            }
+                            NCodeTkKind::KwFor => {
+                                self.indent_enter();
+                                Ok(ParsedNovelStmt::Stmts {
+                                    stmts: vec![NovelStmt::For(self.consume_for_statement()?)],
+                                })
+                            }
+                            NCodeTkKind::KwBreak | NCodeTkKind::KwContinue => {
+                                let t = self.next_token()?.ok_or_else(|idx| {
+                                    NovelParseError::GeneralCommandLineOnlyPrefix {
+                                        span: self.span_from(idx, 1),
+                                    }
+                                })?;
+                                self.must_be_line_end()?;
+                                Ok(ParsedNovelStmt::Stmts {
+                                    stmts: vec![if matches!(t.kind, NCodeTkKind::KwBreak) {
+                                        NovelStmt::Break(t.span)
+                                    } else {
+                                        NovelStmt::Continue(t.span)
+                                    }],
                                 })
                             }
                             NCodeTkKind::KwLet => Ok(ParsedNovelStmt::Stmts {

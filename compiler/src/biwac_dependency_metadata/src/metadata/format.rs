@@ -18,7 +18,7 @@ use super::codec::{DiskDecode, DiskEncode, DiskVec, impl_u32_newtype_codec};
 use crate::error::DepMetadataError;
 
 pub const BIWAC_DEPENDENCY_METADATA_MAGIC: &[u8; 4] = b"bwmt";
-pub const BIWAC_DEPENDENCY_METADATA_FORMAT_VERSION: u32 = 18;
+pub const BIWAC_DEPENDENCY_METADATA_FORMAT_VERSION: u32 = 19;
 
 // --- インデックス / オフセット型 ---
 
@@ -286,6 +286,9 @@ pub enum DiskTyKind {
     ExternalDefined = 8,
     /// 符号なし整数 `Uint`。形式 18 で足した (それまで `Uint` は `Int` に落ちていた)。
     Uint = 9,
+    /// 関連型の射影 `<基 as Trait>::Name`。形式 19 で足した。
+    /// `genargs = [基, trait への参照 (Defined / ExternalDefined の形)]`、`sym_id` は trait の中での関連型の位置 (宣言順)。
+    Proj = 10,
 }
 
 impl TryFrom<u32> for DiskTyKind {
@@ -302,6 +305,7 @@ impl TryFrom<u32> for DiskTyKind {
             7 => Ok(Self::Fn),
             9 => Ok(Self::Uint),
             8 => Ok(Self::ExternalDefined),
+            10 => Ok(Self::Proj),
             _ => Err(DepMetadataError::UnknownTyKind(v)),
         }
     }
@@ -650,6 +654,10 @@ pub struct DiskTraitData {
     pub genargs: DiskVec<DiskGenArg>,
     /// 宣言順。添字がそのまま `TraitAssocOwner::index` になる。
     pub item_symbols: DiskVec<DiskSymbolIndex>,
+    /// 関連型の宣言 (名前と制限)。宣言順で、添字が射影の `assoc_index` になる。形式 19 で足した。
+    ///
+    /// 名前と制限の組はジェネリック引数の宣言と同じ形なので [`DiskGenArg`] を使う。
+    pub assoc_tys: DiskVec<DiskGenArg>,
 }
 
 impl DiskDecode for DiskTraitData {
@@ -669,6 +677,8 @@ impl DiskDecode for DiskTraitData {
         pos += n;
         let (item_symbols, n) = DiskVec::<DiskSymbolIndex>::decode(&bytes[pos..])?;
         pos += n;
+        let (assoc_tys, n) = DiskVec::<DiskGenArg>::decode(&bytes[pos..])?;
+        pos += n;
         Ok((
             Self {
                 name,
@@ -678,6 +688,7 @@ impl DiskDecode for DiskTraitData {
                 self_gen,
                 genargs,
                 item_symbols,
+                assoc_tys,
             },
             pos,
         ))
@@ -693,6 +704,7 @@ impl DiskEncode for DiskTraitData {
         self.self_gen.encode(buf);
         self.genargs.encode(buf);
         self.item_symbols.encode(buf);
+        self.assoc_tys.encode(buf);
     }
 }
 
@@ -748,6 +760,9 @@ pub struct DiskTraitImplData {
     pub trait_ref: DiskTy,
     /// 実装の実体。`Fn` シンボルを指す。名前はその先から引く。
     pub item_symbols: DiskVec<DiskSymbolIndex>,
+    /// 関連型の定義。trait の関連型の宣言順 (添字が `assoc_index`)。形式 19 で足した。
+    /// 型の中のジェネリック引数は `self_ty` と同じ番号付け (impl ブロックの序数) で書く。
+    pub assoc_tys: DiskVec<DiskTy>,
 }
 
 impl DiskDecode for DiskTraitImplData {
@@ -759,11 +774,14 @@ impl DiskDecode for DiskTraitImplData {
         pos += n;
         let (item_symbols, n) = DiskVec::<DiskSymbolIndex>::decode(&bytes[pos..])?;
         pos += n;
+        let (assoc_tys, n) = DiskVec::<DiskTy>::decode(&bytes[pos..])?;
+        pos += n;
         Ok((
             Self {
                 self_ty,
                 trait_ref,
                 item_symbols,
+                assoc_tys,
             },
             pos,
         ))
@@ -775,6 +793,7 @@ impl DiskEncode for DiskTraitImplData {
         self.self_ty.encode(buf);
         self.trait_ref.encode(buf);
         self.item_symbols.encode(buf);
+        self.assoc_tys.encode(buf);
     }
 }
 

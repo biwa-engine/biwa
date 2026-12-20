@@ -315,6 +315,8 @@ pub struct ImplBlock {
     /// `impl[T] Foo[T]: Bar[T, Int]` の `Bar[T, Int]`。
     /// trait を実装しない普通の impl なら `None`。
     pub trait_typ: Option<TypRepr>,
+    /// 関連型の定義 (`type Iter = VecIterator[T];`)。trait impl の中にだけ書ける。
+    pub assoc_tys: Vec<ImplAssocTyDef>,
     pub span: Span,
 }
 
@@ -342,8 +344,29 @@ pub struct TraitDef {
     /// 宣言順。添字がそのまま `TraitAssocOwner::index` になるので
     /// 並べ替えてはならない。
     pub items: Vec<TraitItemDecl>,
+    /// 関連型の宣言 (`type Item;`、`type Iter: Iterator;`)。宣言順。
+    pub assoc_tys: Vec<TraitAssocTyDecl>,
     pub genargs: Option<GenArgsDecl<GenDefId>>,
     pub attrs: Attrs,
+    pub span: Span,
+}
+
+/// trait の関連型の宣言 `type Name: Bound && Bound;`。
+#[derive(Debug, Clone)]
+pub struct TraitAssocTyDecl {
+    pub id: Ident,
+    /// 関連型が満たすべき制限。書き方はジェネリック引数の制限と同じ (`&&` 区切り)。
+    pub bounds: Vec<TypRepr>,
+    pub span: Span,
+}
+
+/// trait impl の関連型の定義 `type Name = Type;`。
+#[derive(Debug, Clone)]
+pub struct ImplAssocTyDef {
+    pub id: Ident,
+    pub typ: TypRepr,
+    /// trait の中での関連型の位置 (宣言順)。名前解決が埋める。
+    pub index: OnceCell<u32>,
     pub span: Span,
 }
 

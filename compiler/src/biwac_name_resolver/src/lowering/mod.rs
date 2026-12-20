@@ -66,10 +66,16 @@ pub(crate) fn lower(
 
     // Pass 3: lower all values (fns, impls, novel scenes, native code).
     let mut chains = Vec::new();
-    let vals = lower_module_vals(&pkg.root_module, lang_items, &parents, &mut chains, &mut errors)
-        .into_iter()
-        .map(|(def_id, val)| (def_id, val))
-        .collect();
+    let vals = lower_module_vals(
+        &pkg.root_module,
+        lang_items,
+        &parents,
+        &mut chains,
+        &mut errors,
+    )
+    .into_iter()
+    .map(|(def_id, val)| (def_id, val))
+    .collect();
 
     // Pass 4: lower native codes
     let native_codes = lower_native_codes(&pkg.root_module);
@@ -198,7 +204,9 @@ fn lower_module_vals(
         }
     }
     for (_, child) in module.children_ordered() {
-        vals.extend(lower_module_vals(child, lang_items, parents, chains, errors));
+        vals.extend(lower_module_vals(
+            child, lang_items, parents, chains, errors,
+        ));
     }
 
     vals
@@ -231,6 +239,29 @@ pub(crate) fn ty_kind_from_typ_repr(typ: &TypRepr, self_typ: Option<&TyKind>) ->
             PrimTyp::Float => TyKind::Float,
             PrimTyp::Bool => TyKind::Bool,
         },
+        // `T::Item`、`T::Iter::Item`。先頭 (ジェネリック引数) から内側の射影を順に被せる。
+        TypReprVal::Defined(deftyp) if let Some(traits) = deftyp.proj_traits.get() => {
+            let head = &deftyp.path.segments[0];
+            let base_kind = match head.resolved_id.get() {
+                Some(biwac_ast::PathSegmentResolution::Ok(DefIdKind::LocalGen(lgid))) => {
+                    TyKind::LocGen(*lgid)
+                }
+                Some(biwac_ast::PathSegmentResolution::Ok(DefIdKind::Gen(gid))) => {
+                    TyKind::Gen(*gid)
+                }
+                _ => TyKind::Infer(biwac_hir::InferTy::Unknown),
+            };
+            proj_chain(Ty::new(base_kind, head.span()), traits, &typ.span).kind
+        }
+        TypReprVal::SelfProj(proj) => {
+            let base = self_typ
+                .unwrap_or_else(|| panic!("compiler bug: Self::.. outside impl or trait: {typ:?}"))
+                .clone();
+            match proj.traits.get() {
+                Some(traits) => proj_chain(Ty::new(base, typ.span.clone()), traits, &typ.span).kind,
+                None => TyKind::Infer(biwac_hir::InferTy::Unknown),
+            }
+        }
         TypReprVal::Defined(deftyp) => match ty_def_id_kind_from_path(&deftyp.path) {
             Ok(TyDefIdKind::Ty(def_id)) => TyKind::Defined(DefinedTy {
                 def_id,
@@ -269,6 +300,24 @@ pub(crate) fn ty_kind_from_typ_repr(typ: &TypRepr, self_typ: Option<&TyKind>) ->
             genargs: Vec::new(),
         }),
     }
+}
+
+/// 基の型に、関連型の射影を順に被せる (`T` → `T::Iter` → `T::Iter::Item`)。
+fn proj_chain(base: Ty, traits: &[(biwac_span::TraitDefId, u32)], span: &biwac_span::Span) -> Ty {
+    traits
+        .iter()
+        .fold(base, |base, (trait_def_id, assoc_index)| {
+            Ty::new(
+                TyKind::Proj(Box::new(biwac_hir::ProjTy {
+                    base,
+                    trait_def_id: *trait_def_id,
+                    // 名前解決が制限から trait の引数を写す部分はまだ無い (引数を持つ trait は名前解決が弾く)。
+                    trait_genargs: Vec::new(),
+                    assoc_index: *assoc_index,
+                })),
+                span.clone(),
+            )
+        })
 }
 
 pub(crate) fn ty_from_typ_repr(typ: &TypRepr, self_typ: Option<&TyKind>) -> Ty {

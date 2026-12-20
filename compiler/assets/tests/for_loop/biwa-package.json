@@ -1,0 +1,14 @@
+{
+  "name": "for_loop",
+  "version": "0.1.0",
+  "description": "for, break, continue, associated types and std::iter",
+  "dependencies": [
+    {
+      "name": "std",
+      "version": {
+        "min": "0.1.0",
+        "max": "0.2.0"
+      }
+    }
+  ]
+}

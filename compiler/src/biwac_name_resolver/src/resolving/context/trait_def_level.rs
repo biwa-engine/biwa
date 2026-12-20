@@ -31,6 +31,8 @@ pub struct TraitDefResolveCtx<'ctx, C: ResolveCtx> {
     ctx: &'ctx C,
     genargs: HashMap<InternedIdent, GenDefId>,
     self_gen: GenDefId,
+    /// 宣言している trait (`Self::Item` を引く先)。
+    trait_def_id: Option<biwac_span::TraitDefId>,
 }
 
 impl<C: ResolveCtx> ResolveCtx for TraitDefResolveCtx<'_, C> {
@@ -62,6 +64,18 @@ impl<C: ResolveCtx> ResolveCtx for TraitDefResolveCtx<'_, C> {
     fn opt_self_ty(&self) -> Option<TyKind> {
         Some(TyKind::Gen(self.self_gen))
     }
+
+    fn self_proj_traits(&self) -> Option<Vec<biwac_span::TraitDefId>> {
+        self.trait_def_id.map(|t| vec![t])
+    }
+
+    fn lookup_assoc_ty(
+        &self,
+        traits: &[biwac_span::TraitDefId],
+        name: &biwac_ast::Ident,
+    ) -> Result<(biwac_span::TraitDefId, u32, Vec<biwac_span::TraitDefId>), ResolveError> {
+        self.ctx.lookup_assoc_ty(traits, name)
+    }
 }
 
 impl<'ctx, C: ResolveCtx> TraitDefResolveCtx<'ctx, C> {
@@ -85,6 +99,7 @@ impl<'ctx, C: ResolveCtx> TraitDefResolveCtx<'ctx, C> {
             ctx,
             genargs,
             self_gen,
+            trait_def_id: trait_def.def_id.get().copied(),
         })
     }
 }

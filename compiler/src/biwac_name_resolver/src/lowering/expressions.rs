@@ -21,6 +21,9 @@ pub(crate) struct ExprLowerCtx {
     next_expr_id: usize,
     vars: HashMap<VarId, DecledVar>,
     self_var_id: Option<VarId>,
+    /// いま中にいるループの深さ。`break` / `continue` がループの外に無いかの検査に使う。
+    /// 無名関数の本体は別の関数なので、そこでは 0 から数え直す。
+    pub(crate) loop_depth: usize,
 }
 
 impl ExprLowerCtx {
@@ -30,6 +33,7 @@ impl ExprLowerCtx {
             next_expr_id: 0,
             vars: HashMap::new(),
             self_var_id: None,
+            loop_depth: 0,
         }
     }
 
@@ -302,14 +306,21 @@ fn lower_fn_literal(
     let rty = f.rtype.as_ref().map(|t| ctx.lower_ty(t));
 
     use super::statements::lower_stmt;
+    // 本体は別の関数なので、外側のループは見えない (`break` で外側のループを抜けられない)。
+    let outer_loop_depth = std::mem::replace(&mut ctx.loop_depth, 0);
     let stmts = f
         .stmts
         .iter()
         .filter_map(|s| lower_stmt(ctx, s, errors))
         .collect();
     let expr = match &f.expr {
-        Some(e) => Some(Box::new(lower_expr(ctx, e, errors)?)),
+        Some(e) => lower_expr(ctx, e, errors).map(Box::new),
         None => None,
+    };
+    ctx.loop_depth = outer_loop_depth;
+    let expr = match (&f.expr, expr) {
+        (Some(_), None) => return None,
+        (_, e) => e,
     };
 
     Some(Primary::Lambda(Lambda {

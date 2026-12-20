@@ -1,0 +1,190 @@
+// for / break / continue、関連型、std::iter。
+//
+// 各関数を `[[host_export]]` で export してあり、生成した wasm をホストから呼ぶと
+// コメントに書いた値になる (`~/memo/biwa-for-loop.md` の実行確認を参照)。
+// テストは wasm を作れることと、展開先の関数が呼ばれていることを確かめる。
+
+import std::collections::Vec;
+import std::collections::Map;
+import std::iter::Iterable;
+import std::option::Option;
+import std::option::Option::Some;
+import std::option::Option::None;
+import std::game::Game;
+import std::game::window::Window;
+
+struct State {}
+
+fn main() {
+  Window::new().show();
+}
+
+fn make() -> Vec[Int] {
+  let v = Vec::of(1);
+  v.push(2);
+  v.push(3);
+  v.push(4);
+  v
+}
+
+// ---- for ----
+
+// 10
+[[host_export="for_sum"]]
+fn for_sum() -> Int {
+  let total = 0;
+  for x in make() {
+    total += x;
+  }
+  total
+}
+
+// 3 を飛ばし、4 で抜ける: 1 + 2 = 3
+[[host_export="for_control"]]
+fn for_control() -> Int {
+  let total = 0;
+  for x in make() {
+    if x == 3 { continue; }
+    if x == 4 { break; }
+    total += x;
+  }
+  total
+}
+
+// 制限越し (`I::Iter::Item` は射影のまま)。4
+fn count[C: Iterable](c: C) -> Int {
+  let n = 0;
+  for x in c {
+    n += 1;
+  }
+  n
+}
+
+[[host_export="for_generic"]]
+fn for_generic() -> Int {
+  count(make())
+}
+
+// 入れ子。内側の break は内側だけを抜ける。4 * 2 = 8
+[[host_export="for_nested"]]
+fn for_nested() -> Int {
+  let n = 0;
+  for x in make() {
+    for y in make() {
+      if y > 2 { break; }
+      n += 1;
+    }
+  }
+  n
+}
+
+// Map は入れた順にキーと値の組を回す。既存のキーへの insert は順番を変えない。
+// 10*1 + 20*2 + 30*3 = 140 に、キーの並び 1, 2, 3 を 1 + 2*10 + 3*100 = 321 として足す: 461
+[[host_export="for_map"]]
+fn for_map() -> Int {
+  let m: Map[Int, Int] = Map::new();
+  m.insert(1, 99);
+  m.insert(2, 20);
+  m.insert(3, 30);
+  m.insert(1, 10);
+  let sum = 0;
+  let order = 0;
+  let scale = 1;
+  for e in m {
+    sum += e.key * e.value;
+    order += e.key * scale;
+    scale *= 10;
+  }
+  sum + order
+}
+
+// Map も Iterable の制限越しに回せる。3
+[[host_export="for_map_generic"]]
+fn for_map_generic() -> Int {
+  let m: Map[Int, Int] = Map::new();
+  m.insert(5, 0);
+  m.insert(6, 0);
+  m.insert(7, 0);
+  count(m)
+}
+
+// ---- while と break / continue ----
+
+// 1 + 2 + 4 + 5 = 12
+[[host_export="while_control"]]
+fn while_control() -> Int {
+  let i = 0;
+  let sum = 0;
+  while TRUE {
+    i += 1;
+    if i == 3 { continue; }
+    if i == 6 { break; }
+    sum += i;
+  }
+  sum
+}
+
+// ---- 関連型 ----
+
+trait Counter {
+  type Item;
+  fn next_item(self) -> Option[Self::Item];
+}
+
+trait Counters {
+  type Iter: Counter;
+  fn counter(self) -> Self::Iter;
+}
+
+struct UpTo { n: Int, max: Int }
+
+impl UpTo: Counter {
+  type Item = Int;
+  fn next_item(self) -> Option[Int] {
+    if self.n < self.max {
+      self.n += 1;
+      Some(self.n)
+    } else {
+      None
+    }
+  }
+}
+
+struct Range { max: Int }
+
+impl Range: Counters {
+  type Iter = UpTo;
+  fn counter(self) -> Self::Iter {
+    UpTo { n = 0, max = self.max }
+  }
+}
+
+// 入れ子の射影 `C::Iter::Item`。
+fn first[C: Counters](c: C) -> Option[C::Iter::Item] {
+  c.counter().next_item()
+}
+
+// 1
+[[host_export="assoc_nested"]]
+fn assoc_nested() -> Int {
+  match first(Range { max = 3 }) {
+    Some(x) => x,
+    None => 0,
+  }
+}
+
+// ---- scene の #for ----
+
+scene numbers(g: Game[State]) -> Game[State] {{
+    #for n in make() {
+        #if n == 2 {
+            #continue
+        }
+        #if n == 4 {
+            #break
+        }
+        $(n) 番目です。
+    }
+    >>
+    #endscene g
+}}

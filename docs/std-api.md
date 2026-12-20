@@ -214,8 +214,11 @@ images.len()
 中身は wasm 側 (WasmGC の配列) にあり、ホストは関わらない。要素の型に制限は無い (`Vec[Int]`、`Vec[String]`、関数型も入る)。
 `Array[T]` は `pub(package)` で、std の中だけで使う部品である (利用者には `Vec` だけを見せ、同じ種類の列の API を 2 つ並べない)。
 
+`Vec[T]` は `std::iter::Iterable` で、`for x in images { .. }` で先頭から回せる (`docs/iteration.md`)。
+
 `Map[K, V]` も std の struct で、キーは `std::ops::Eq` で**中身で**比べる (今は線形に探す)。
 `Eq` は `Int` (`Uint`)、`Float`、`Bool`、`String` に実装してある。
+`Map[K, V]` も `Iterable` で、`for e in map { .. }` はキーと値の組 `MapIteratorItem { key, value }` を入れた順に回す。
 
 `Vec::new()` は要素の型が戻り値にしか現れないので、
 関数の中でどこからも決まらないと単相化できない (下記)。
@@ -329,6 +332,7 @@ AliasOther::new("a", "b", BiwaCharacterProps {}, img, img)
 - `if` は文の末尾 (ブロックの値) には書けるが、関数の引数の位置には書けない。小さな関数に分ける
   (`fn flag(b: Bool) -> Uint { if b { 1 } else { 0 } }`)。
 - `return` は無い。
+- (`for` / `break` / `continue` は書けるようになった。`docs/iteration.md`)
 - `else` のブロックの中で、ブロックを腕に持つ `match` の後に文を続けると構文エラーになることがある。
   `match` を別の関数に分ければ通る。
 - ラムダの引数の型は、型引数 (`self` の `V` など) を通しては推論されない

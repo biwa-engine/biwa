@@ -130,6 +130,27 @@ pub enum TyKind {
 
     // Infer は型推論で用いられる
     Infer(InferTy),
+
+    /// 関連型の射影 `<base as Trait>::Name` (`T::Item`、`Self::Iter`)。
+    ///
+    /// 基が具体の型なら、その型の trait impl の `type Name = ..` に正規化される
+    /// ([`Ty::normalize_projections`])。基がジェネリック引数 (やその射影) なら単相化まで射影のまま残る。
+    Proj(Box<ProjTy>),
+}
+
+/// [`TyKind::Proj`] の中身。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ProjTy {
+    pub base: Ty,
+    /// `Name` を宣言している trait。名前解決が決める。
+    pub trait_def_id: biwac_span::TraitDefId,
+    /// その trait のジェネリック引数 (`<T as Add[U]>::Output` の `[U]`)。制限に書かれたものを写す。
+    pub trait_genargs: Vec<Ty>,
+    /// trait の関連型の宣言順の位置 ([`crate::TraitDef::assoc_tys`] の添字)。
+    ///
+    /// 名前でなく位置で持つのは、パッケージをまたいでも同じ値になり (`.biwameta` にそのまま書ける)、
+    /// 名前の intern に頼らずに済むからである (trait の項目の `TraitAssocOwner::index` と同じ考え方)。
+    pub assoc_index: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -279,6 +300,9 @@ impl TyKind {
             (_, Self::LocGen(_)) => true,
             (Self::Infer(_), _) => true,
             (_, Self::Infer(_)) => true,
+            // 射影は正規化してみるまで何の型か分からないので、安全側に倒す。
+            (Self::Proj(_), _) => true,
+            (_, Self::Proj(_)) => true,
             // (Self::Infer(_), _) => panic!("compiler bug: inferrence needed type cannot be impled"),
             // (_, Self::Infer(_)) => panic!("compiler bug: inferrence needed type cannot be impled"),
             (_, _) => false,
@@ -313,6 +337,16 @@ impl TyKind {
                     .map(|aty| aty.embody_by_gen_ty_id(assigns))
                     .collect(),
             }),
+            Self::Proj(p) => Self::Proj(Box::new(ProjTy {
+                base: p.base.embody_by_gen_ty_id(assigns),
+                trait_def_id: p.trait_def_id,
+                trait_genargs: p
+                    .trait_genargs
+                    .into_iter()
+                    .map(|t| t.embody_by_gen_ty_id(assigns))
+                    .collect(),
+                assoc_index: p.assoc_index,
+            })),
             Self::Int
             | Self::Uint
             | Self::Float
@@ -351,6 +385,16 @@ impl TyKind {
                     .map(|aty| aty.embody_by_loc_gen_ty_id(assigns))
                     .collect(),
             }),
+            Self::Proj(p) => Self::Proj(Box::new(ProjTy {
+                base: p.base.embody_by_loc_gen_ty_id(assigns),
+                trait_def_id: p.trait_def_id,
+                trait_genargs: p
+                    .trait_genargs
+                    .into_iter()
+                    .map(|t| t.embody_by_loc_gen_ty_id(assigns))
+                    .collect(),
+                assoc_index: p.assoc_index,
+            })),
             Self::Int
             | Self::Uint
             | Self::Float
@@ -369,7 +413,7 @@ impl TyKind {
             Self::Float => Some(TyDefId::FLOAT_TY_DEF_ID),
             Self::Bool => Some(TyDefId::BOOL_TY_DEF_ID),
             Self::Void => Some(TyDefId::VOID_TY_DEF_ID),
-            Self::Gen(_) | Self::LocGen(_) | Self::Fn(_) | Self::Infer(_) => None,
+            Self::Gen(_) | Self::LocGen(_) | Self::Fn(_) | Self::Infer(_) | Self::Proj(_) => None,
         }
     }
 }
@@ -377,6 +421,67 @@ impl TyKind {
 impl Ty {
     pub fn new(kind: TyKind, span: Span) -> Self {
         Self { kind, span }
+    }
+
+    /// 関連型の射影を、引ける限り正規化する。
+    ///
+    /// `lookup(射影)` (基と trait の引数は正規化済み) が `Some` を返した射影はその型に置き換え、置き換えた先もまた正規化する
+    /// (`T::Iter::Item` の内側が決まれば外側も引ける)。引けない射影 (基がジェネリック引数など) は射影のまま残す。
+    /// 正規化は「型の trait impl を引く」ことなので、環境を持つ呼び出し側が `lookup` を与える。
+    pub fn normalize_projections(self, lookup: &mut dyn FnMut(&ProjTy) -> Option<Ty>) -> Ty {
+        let span = self.span;
+        let kind = match self.kind {
+            TyKind::Proj(p) => {
+                let ProjTy {
+                    base,
+                    trait_def_id,
+                    trait_genargs,
+                    assoc_index,
+                } = *p;
+                let proj = ProjTy {
+                    base: base.normalize_projections(lookup),
+                    trait_def_id,
+                    trait_genargs: trait_genargs
+                        .into_iter()
+                        .map(|t| t.normalize_projections(lookup))
+                        .collect(),
+                    assoc_index,
+                };
+                match lookup(&proj) {
+                    Some(t) => return t.normalize_projections(lookup),
+                    None => TyKind::Proj(Box::new(proj)),
+                }
+            }
+            TyKind::Defined(dt) => TyKind::Defined(DefinedTy {
+                def_id: dt.def_id,
+                genargs: dt
+                    .genargs
+                    .into_iter()
+                    .map(|t| t.normalize_projections(lookup))
+                    .collect(),
+            }),
+            TyKind::Fn(f) => TyKind::Fn(FnTy {
+                args: f
+                    .args
+                    .into_iter()
+                    .map(|t| t.normalize_projections(lookup))
+                    .collect(),
+                rty: Box::new(f.rty.normalize_projections(lookup)),
+                genargs: f.genargs,
+            }),
+            other => other,
+        };
+        Ty { kind, span }
+    }
+
+    /// 型の中に関連型の射影があるか。
+    pub fn contains_proj(&self) -> bool {
+        match &self.kind {
+            TyKind::Proj(_) => true,
+            TyKind::Defined(dt) => dt.genargs.iter().any(Ty::contains_proj),
+            TyKind::Fn(f) => f.args.iter().any(Ty::contains_proj) || f.rty.contains_proj(),
+            _ => false,
+        }
     }
 
     // ジェネリック型の具体型への割り当て assigns を受け取り

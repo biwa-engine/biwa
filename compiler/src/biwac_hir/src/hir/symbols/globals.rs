@@ -294,9 +294,24 @@ pub struct TraitDef {
     /// 並べ替えてはならない (`.biwameta` にも順序が出る)。
     pub items: Vec<TraitItemDef>,
     pub genargs: Vec<GenDefId>,
+    /// 関連型の宣言 (`type Item;`、`type Iter: Iterator;`)。宣言順。
+    pub assoc_tys: Vec<TraitAssocTyDef>,
+}
+
+/// trait の関連型の宣言。
+#[derive(Debug, Clone)]
+pub struct TraitAssocTyDef {
+    pub name: Ident,
+    /// 関連型が満たすべき制限。制限の中の `Self` は trait の `self_gen` で表す。
+    pub bounds: Vec<crate::TraitCond>,
 }
 
 impl TraitDef {
+    /// 関連型の宣言を名前で引く。
+    pub fn assoc_ty(&self, name: &InternedIdent) -> Option<&TraitAssocTyDef> {
+        self.assoc_tys.iter().find(|a| a.name.id == *name)
+    }
+
     pub fn item(&self, name: &InternedIdent) -> Option<(u32, &TraitItemDef)> {
         self.items
             .iter()

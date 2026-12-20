@@ -614,6 +614,17 @@ pub(super) fn lower_impl_block(
                     ty_genargs: ty_genargs.clone(),
                     trait_genargs: trait_genargs.clone(),
                     vals,
+                    // 関連型の定義。中の `Self` は impl の対象型。位置は名前解決が埋めた。
+                    assoc_tys: impl_block
+                        .assoc_tys
+                        .iter()
+                        .filter_map(|a| {
+                            Some((
+                                *a.index.get()?,
+                                ty_from_typ_repr(&a.typ, Some(&self_ty_kind)),
+                            ))
+                        })
+                        .collect(),
                     span: impl_block.span.clone(),
                     impl_genargs: impl_genargs.clone(),
                 });
@@ -894,6 +905,15 @@ pub(crate) fn lower_trait_def(
         })
         .collect();
 
+    let assoc_tys = trait_def
+        .assoc_tys
+        .iter()
+        .map(|a| biwac_hir::TraitAssocTyDef {
+            name: a.id.clone().into(),
+            bounds: a.bounds.iter().filter_map(lower_trait_cond).collect(),
+        })
+        .collect();
+
     (
         def_id,
         TraitDef {
@@ -902,6 +922,7 @@ pub(crate) fn lower_trait_def(
             self_gen,
             items,
             genargs,
+            assoc_tys,
         },
     )
 }
@@ -1018,6 +1039,10 @@ fn check_trait_impl(
             .collect();
 
         let expected = substitute_signature(&item.signature, &assigns, &loc_assigns);
+        // 関連型の射影 (`Self::Item`) は、この impl の定義 (`type Item = T;`) に置き換えてから比べる。
+        let self_kind = assigns.get(&trait_def.self_gen).cloned();
+        let expected = normalize_signature(&expected, imp, self_kind.as_ref(), tys);
+        let actual = &normalize_signature(actual, imp, self_kind.as_ref(), tys);
         if let Some(detail) = signature_mismatch(&expected, actual) {
             errors.push(ResolveError::TraitItemSignatureMismatch {
                 name: item.name.id,
@@ -1055,6 +1080,91 @@ fn find_signature<'a>(
     {
         AssocValDefKind::Fn(f) => Some(&f.signature),
         AssocValDefKind::NativeFn(f) => Some(&f.signature),
+    }
+}
+
+/// シグニチャの中の関連型の射影を正規化する。
+///
+/// この impl の対象の型に対する、この impl の trait の射影はこの impl の定義で置き換える。
+/// それ以外 (入れ子の `Self::Iter::Item` の外側など) は、この パッケージが持つ他の trait impl から引く。
+/// 外部パッケージの impl はこの段では見えないので、引けなければ射影のまま残る。
+fn normalize_signature(
+    sig: &FnSignature,
+    imp: &biwac_hir::TyTraitImpl,
+    self_kind: Option<&TyKind>,
+    tys: &HashMap<TyDefId, DefinedTyImpl>,
+) -> FnSignature {
+    let mut lookup = |p: &biwac_hir::ProjTy| -> Option<Ty> {
+        if p.trait_def_id == imp.trait_def_id && Some(&p.base.kind) == self_kind {
+            return imp.assoc_tys.get(&p.assoc_index).cloned();
+        }
+        let def_id = p.base.kind.def_id()?;
+        let base_genargs: &[Ty] = match &p.base.kind {
+            TyKind::Defined(dt) => &dt.genargs,
+            _ => &[],
+        };
+        for other in &tys.get(&def_id)?.trait_impls {
+            if other.trait_def_id != p.trait_def_id || other.ty_genargs.len() != base_genargs.len()
+            {
+                continue;
+            }
+            let mut bound: HashMap<LocalGenDefId, TyKind> = HashMap::new();
+            if other
+                .ty_genargs
+                .iter()
+                .zip(base_genargs)
+                .all(|(pat, actual)| bind_loc_gens(&pat.kind, &actual.kind, &mut bound))
+            {
+                return other
+                    .assoc_tys
+                    .get(&p.assoc_index)
+                    .map(|t| t.clone().embody_by_loc_gen_ty_id(&bound));
+            }
+        }
+        None
+    };
+    FnSignature {
+        args: sig
+            .args
+            .iter()
+            .map(|a| FnArgDecl {
+                id: a.id.clone(),
+                ty: a.ty.clone().normalize_projections(&mut lookup),
+                var_id: a.var_id,
+            })
+            .collect(),
+        has_self: sig.has_self,
+        impl_self_ty: sig.impl_self_ty.clone(),
+        rty: sig.rty.clone().normalize_projections(&mut lookup),
+        genargs: sig.genargs.clone(),
+        impl_genargs: sig.impl_genargs.clone(),
+        span: sig.span.clone(),
+    }
+}
+
+/// impl の対象の型 (`pattern`) を `actual` に突き合わせ、impl ブロックのジェネリック引数を束縛する。
+fn bind_loc_gens(
+    pattern: &TyKind,
+    actual: &TyKind,
+    bound: &mut HashMap<LocalGenDefId, TyKind>,
+) -> bool {
+    match (pattern, actual) {
+        (TyKind::LocGen(id), _) => match bound.get(id) {
+            Some(prev) => prev == actual,
+            None => {
+                bound.insert(*id, actual.clone());
+                true
+            }
+        },
+        (TyKind::Defined(p), TyKind::Defined(a)) => {
+            p.def_id == a.def_id
+                && p.genargs.len() == a.genargs.len()
+                && p.genargs
+                    .iter()
+                    .zip(&a.genargs)
+                    .all(|(p, a)| bind_loc_gens(&p.kind, &a.kind, bound))
+        }
+        _ => pattern == actual,
     }
 }
 

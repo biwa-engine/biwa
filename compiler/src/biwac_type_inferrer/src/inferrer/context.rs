@@ -61,8 +61,10 @@ impl<'a> TyCtx<'a> {
     /// エラー時にしか通らないので、素朴に全部歩いてよい。
     pub(crate) fn report(&self, error: TyError) -> TyErrorReport {
         let mut tys = HashMap::new();
+        let mut assoc_tys = HashMap::new();
         for ty in crate::error_tys(&error) {
             self.collect_ty_names(&ty.kind, &mut tys);
+            self.collect_assoc_ty_names(&ty.kind, &mut assoc_tys);
         }
         for def_id in crate::error_ty_def_ids(&error) {
             self.insert_ty_name(def_id, &mut tys);
@@ -73,6 +75,7 @@ impl<'a> TyCtx<'a> {
             TyNames {
                 tys,
                 gens: self.collect_gen_names(),
+                assoc_tys,
             },
         )
     }
@@ -102,8 +105,46 @@ impl<'a> TyCtx<'a> {
         }
     }
 
+    /// 型の中の関連型の射影の名前を集める。
+    fn collect_assoc_ty_names(
+        &self,
+        kind: &TyKind,
+        out: &mut HashMap<(biwac_span::TraitDefId, u32), String>,
+    ) {
+        match kind {
+            TyKind::Proj(p) => {
+                if let Some(name) = self
+                    .get_trait_def(&p.trait_def_id)
+                    .and_then(|t| t.assoc_tys.get(p.assoc_index as usize))
+                    .and_then(|a| {
+                        self.interner
+                            .borrow()
+                            .get_str(&a.name.id)
+                            .map(str::to_string)
+                    })
+                {
+                    out.insert((p.trait_def_id, p.assoc_index), name);
+                }
+                self.collect_assoc_ty_names(&p.base.kind, out);
+            }
+            TyKind::Defined(dt) => {
+                for g in &dt.genargs {
+                    self.collect_assoc_ty_names(&g.kind, out);
+                }
+            }
+            TyKind::Fn(f) => {
+                for a in &f.args {
+                    self.collect_assoc_ty_names(&a.kind, out);
+                }
+                self.collect_assoc_ty_names(&f.rty.kind, out);
+            }
+            _ => {}
+        }
+    }
+
     fn collect_ty_names(&self, kind: &TyKind, out: &mut HashMap<TyDefId, String>) {
         match kind {
+            TyKind::Proj(p) => self.collect_ty_names(&p.base.kind, out),
             TyKind::Defined(defined_ty) => {
                 self.insert_ty_name(defined_ty.def_id, out);
                 for g in &defined_ty.genargs {
@@ -347,6 +388,35 @@ impl<'a> TyCtx<'a> {
         Some(unsafe { &*(b.as_ref() as *const biwac_hir::TraitDef) })
     }
 
+    /// 関連型の射影が満たす制限 (関連型の宣言の制限)。
+    ///
+    /// 制限の中の `Self` (trait の `self_gen`) は射影の基、trait のジェネリック引数は射影のものに置き換える。
+    pub(super) fn bounds_of_proj(&self, proj: &biwac_hir::ProjTy) -> Vec<biwac_hir::TraitCond> {
+        let Some(trait_def) = self.get_trait_def(&proj.trait_def_id) else {
+            return Vec::new();
+        };
+        let Some(decl) = trait_def.assoc_tys.get(proj.assoc_index as usize) else {
+            return Vec::new();
+        };
+        let mut assigns: HashMap<biwac_span::GenDefId, TyKind> = HashMap::new();
+        assigns.insert(trait_def.self_gen, proj.base.kind.clone());
+        for (gid, ty) in trait_def.genargs.iter().zip(&proj.trait_genargs) {
+            assigns.insert(*gid, ty.kind.clone());
+        }
+        decl.bounds
+            .iter()
+            .map(|b| biwac_hir::TraitCond {
+                def_id: b.def_id,
+                genargs: b
+                    .genargs
+                    .iter()
+                    .map(|t| t.clone().embody_by_gen_ty_id(&assigns))
+                    .collect(),
+                span: b.span.clone(),
+            })
+            .collect()
+    }
+
     /// trait の項目の宣言を引く。
     pub(super) fn get_trait_item(
         &self,
@@ -492,8 +562,11 @@ impl<'a> TyCtx<'a> {
             method: Box::new(method.clone()),
         };
 
-        // ジェネリック引数には直接の impl が無い。制限から探す。
-        if matches!(ty.kind, TyKind::LocGen(_) | TyKind::Gen(_)) {
+        // ジェネリック引数 (と、射影のまま残る関連型) には直接の impl が無い。制限から探す。
+        if matches!(
+            ty.kind,
+            TyKind::LocGen(_) | TyKind::Gen(_) | TyKind::Proj(_)
+        ) {
             return self.solve_method_by_trait(ty, method, module, bounds);
         }
 
@@ -642,6 +715,10 @@ impl TraitEnv for ModuleTraitEnv<'_, '_> {
     fn bounds_of_local_gen(&self, def_id: LocalGenDefId) -> Vec<biwac_hir::TraitCond> {
         self.bounds.get(&def_id).cloned().unwrap_or_default()
     }
+
+    fn bounds_of_proj(&self, proj: &biwac_hir::ProjTy) -> Vec<biwac_hir::TraitCond> {
+        self.tctx.bounds_of_proj(proj)
+    }
 }
 
 pub struct FnTyCtx<'tctx, 'a> {
@@ -657,6 +734,9 @@ pub struct FnTyCtx<'tctx, 'a> {
     /// 呼び出しの時点では割り当てがまだ型変数のことがあるので、
     /// 本体を推論し終えてからまとめて解く。
     pub(super) obligations: Vec<Obligation>,
+    /// 基がまだ型変数の射影と、別の型との等式。基が決まってから突き合わせる
+    /// (`solve_obligations` の手前で `solve_deferred_projections` が解く)。
+    pub(super) deferred_projections: Vec<(Ty, Ty)>,
     /// 演算子を適用した時点では型がまだ型変数だった、という宿題。
     ///
     /// 演算子が受け付ける型は単一化の後で検査するが、その時点で型変数のままなら
@@ -732,6 +812,7 @@ impl<'tctx, 'a> FnTyCtx<'tctx, 'a> {
             module,
             genarg_bounds,
             obligations: Vec::new(),
+            deferred_projections: Vec::new(),
             deferred_operators: Vec::new(),
             next_tv: 0,
             int_vars: HashSet::new(),

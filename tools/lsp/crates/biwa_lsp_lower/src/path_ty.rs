@@ -109,6 +109,22 @@ pub(crate) fn path_is_usable_as_value(path: &Path) -> bool {
     !path.segments.is_empty()
 }
 
+/// `IdentPath` が `Self::A::B` なら、`Self` の後ろの名前。
+fn self_proj_names(
+    mod_id: ModId,
+    interner: &mut IdentInterner,
+    node: &SyntaxNode,
+) -> Option<Vec<biwac_ast::Ident>> {
+    let mut children = Children::of(node);
+    children.eat_token(SyntaxKind::KwSelfType)?;
+    let mut names = Vec::new();
+    while children.eat_token(SyntaxKind::ColonColon).is_some() {
+        let tok = children.eat_token(SyntaxKind::Ident)?;
+        names.push(intern_ident_token(mod_id, interner, &tok));
+    }
+    (!names.is_empty()).then_some(names)
+}
+
 /// `IdentPath` ノードが `Self` 単独 (続きが無い) かどうかを見る。
 /// 型位置の `Self` を `TypReprVal::SelfTyp` として特別扱いするための判定。
 fn is_bare_self_type(node: &SyntaxNode) -> bool {
@@ -190,6 +206,16 @@ pub(crate) fn lower_type_repr(
             if is_bare_self_type(&path_node) {
                 return Some(TypRepr {
                     val: TypReprVal::SelfTyp,
+                    span,
+                });
+            }
+            // `Self::Item`、`Self::Iter::Item` (関連型の射影)。実コンパイラのパーサと同じ形にする。
+            if let Some(names) = self_proj_names(mod_id, interner, &path_node) {
+                return Some(TypRepr {
+                    val: TypReprVal::SelfProj(biwac_ast::SelfProjTyp {
+                        names,
+                        traits: std::cell::OnceCell::new(),
+                    }),
                     span,
                 });
             }

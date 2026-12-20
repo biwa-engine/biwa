@@ -30,6 +30,10 @@ pub enum SyntaxKind {
     KwWhile,
     KwFor,
     KwIn,
+    /// `break` (最も内側のループを抜ける)。
+    KwBreak,
+    /// `continue` (最も内側のループの次の周回へ)。
+    KwContinue,
     KwSelf,
     /// `Self` (大文字)。値としての `self` (`KwSelf`) とは別トークン。
     KwSelfType,
@@ -174,6 +178,14 @@ pub enum SyntaxKind {
     IfStmt,
     WhileStmt,
     ForStmt,
+    /// `break;` (ノベルの `#break` は `;` 無し)。
+    BreakStmt,
+    /// `continue;` (ノベルの `#continue` は `;` 無し)。
+    ContinueStmt,
+    /// trait の関連型の宣言 `type Name: Bound && Bound;`。
+    TraitAssocTyDecl,
+    /// trait impl の関連型の定義 `type Name = Type;`。
+    ImplAssocTyDef,
     IfExpr,
     MatchStmt,
     MatchExpr,

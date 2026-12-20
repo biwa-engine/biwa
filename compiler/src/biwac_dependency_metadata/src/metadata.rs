@@ -1123,6 +1123,48 @@ impl DepMetadata {
                 .filter_map(|i| trait_assoc_to_sym.get(&i.def_id).copied())
                 .collect();
 
+            // 関連型の宣言。制限の中の `Self` と trait のジェネリック引数は、trait の項目と同じ序数で書く。
+            let mut trait_gen_ord: HashMap<GenDefId, u32> = item
+                .def
+                .genargs
+                .iter()
+                .enumerate()
+                .map(|(i, gid)| (*gid, i as u32))
+                .collect();
+            trait_gen_ord.insert(item.def.self_gen, TRAIT_SELF_GEN_ORD);
+            let empty_loc_gen: HashMap<LocalGenDefId, u32> = HashMap::new();
+            let assoc_tys = DiskVec(
+                item.def
+                    .assoc_tys
+                    .iter()
+                    .map(|a| DiskGenArg {
+                        name: strings.push(interner.get_str(&a.name.id).unwrap_or("")),
+                        name_span: impl_to_disk_span(&a.name.span, &mod_to_file_idx),
+                        bounds: DiskVec(
+                            a.bounds
+                                .iter()
+                                .map(|b| {
+                                    impl_encode_ty(
+                                        &biwac_hir::Ty::new(
+                                            biwac_hir::TyKind::Defined(biwac_hir::DefinedTy {
+                                                def_id: TyDefId::new(b.def_id.def_id()),
+                                                genargs: b.genargs.clone(),
+                                            }),
+                                            b.span.clone(),
+                                        ),
+                                        &ty_to_sym,
+                                        &trait_gen_ord,
+                                        &empty_loc_gen,
+                                        &mod_to_file_idx,
+                                        &mut ext_syms,
+                                    )
+                                })
+                                .collect(),
+                        ),
+                    })
+                    .collect(),
+            );
+
             let body = SymbolBody::Trait(format::DiskTraitData {
                 name: disk_name,
                 name_span,
@@ -1131,6 +1173,7 @@ impl DepMetadata {
                 self_gen,
                 genargs: disk_genargs,
                 item_symbols: DiskVec(item_symbols),
+                assoc_tys,
             });
             push_body(
                 &mut body_builder,
@@ -1259,10 +1302,32 @@ impl DepMetadata {
                 .collect();
             item_symbols.sort_by_key(|s| s.0);
 
+            // 関連型の定義を、trait の関連型の宣言順に並べる。
+            // ジェネリック引数は `self_ty` と同じ序数 (impl ブロックの中の位置) で書く。
+            let assoc_count = item.imp.assoc_tys.keys().map(|i| i + 1).max().unwrap_or(0);
+            let assoc_tys = DiskVec(
+                (0..assoc_count)
+                    .map(|i| {
+                        let ty = item.imp.assoc_tys.get(&i).cloned().unwrap_or_else(|| {
+                            biwac_hir::Ty::new(biwac_hir::TyKind::Void, item.imp.span.clone())
+                        });
+                        impl_encode_ty(
+                            &ty,
+                            &ty_to_sym,
+                            &empty_gen_ord,
+                            &impl_loc_gen,
+                            &mod_to_file_idx,
+                            &mut ext_syms,
+                        )
+                    })
+                    .collect(),
+            );
+
             let body = SymbolBody::TraitImpl(format::DiskTraitImplData {
                 self_ty,
                 trait_ref,
                 item_symbols: DiskVec(item_symbols),
+                assoc_tys,
             });
             push_body(
                 &mut body_builder,
@@ -2339,12 +2404,22 @@ impl DepMetadata {
                 );
             }
 
+            // 関連型の定義。`self_ty` と同じ規則で読む (impl ブロックのジェネリック引数の id を揃える)。
+            let assoc_tys = data
+                .assoc_tys
+                .0
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (i as u32, self.impl_disk_ty_to_ty(t, pkg_id, None, None)))
+                .collect();
+
             out.push(biwac_hir::TyTraitImpl {
                 trait_def_id,
                 impl_block_genargs: std::collections::HashMap::new(),
                 ty_genargs,
                 trait_genargs,
                 vals,
+                assoc_tys,
                 span: biwac_span::Span::dummy(),
                 // TODO: impl の制限を `.biwameta` に書く。それまでは外部の impl の制限は単相化で検査される。
                 impl_genargs: Vec::new(),
@@ -2396,6 +2471,59 @@ impl DepMetadata {
         }
 
         None
+    }
+
+    /// trait の関連型の名前 (宣言順)。intern されていない名前は `None`
+    /// (こちらのソースが一度も書いていない名前なので、impl が定義しているはずがない)。
+    pub fn trait_assoc_ty_names(
+        &self,
+        trait_sym_idx: u32,
+        interner: &biwac_base::IdentInterner,
+    ) -> Vec<Option<biwac_base::InternedIdent>> {
+        let Ok(SymbolBody::Trait(data)) = self.get_symbol_body(trait_sym_idx as usize) else {
+            return Vec::new();
+        };
+        data.assoc_tys
+            .0
+            .iter()
+            .map(|a| interner.get(self.get_str(a.name).unwrap_or("")))
+            .collect()
+    }
+
+    /// trait の関連型を名前で引く。見つかれば (宣言順の位置, 制限の trait, trait のジェネリック引数の数)。
+    ///
+    /// 名前解決が射影 (`T::Item`) を解くのに使う。制限は trait の id だけを返す
+    /// (入れ子の射影 `T::Iter::Item` の外側の名前を、内側の関連型の制限から引くのに使う)。
+    pub fn trait_assoc_ty(
+        &self,
+        trait_sym_idx: u32,
+        name: biwac_base::InternedIdent,
+        pkg_id: biwac_base::PackageId,
+        interner: &biwac_base::IdentInterner,
+    ) -> Option<(u32, Vec<biwac_span::TraitDefId>, usize)> {
+        let SymbolBody::Trait(data) = self.get_symbol_body(trait_sym_idx as usize).ok()? else {
+            return None;
+        };
+        let name_str = interner.get_str(&name)?;
+        let (index, decl) = data
+            .assoc_tys
+            .0
+            .iter()
+            .enumerate()
+            .find(|(_, a)| self.get_str(a.name).ok() == Some(name_str))?;
+        let bounds = decl
+            .bounds
+            .0
+            .iter()
+            .filter_map(|b| {
+                let ty = self.impl_disk_ty_to_ty(b, pkg_id, Some(trait_sym_idx), None);
+                let biwac_hir::TyKind::Defined(dt) = &ty.kind else {
+                    return None;
+                };
+                Some(biwac_span::TraitDefId::new(dt.def_id.def_id()))
+            })
+            .collect();
+        Some((index as u32, bounds, data.genargs.0.len()))
     }
 
     /// 外部パッケージの trait 宣言を復元する。
@@ -2464,7 +2592,37 @@ impl DepMetadata {
             })
             .collect();
 
+        // 関連型の宣言。制限の中の `Self` と trait のジェネリック引数は trait のシンボルで読む。
+        let assoc_tys = data
+            .assoc_tys
+            .0
+            .iter()
+            .map(|a| biwac_hir::TraitAssocTyDef {
+                name: Ident {
+                    id: interner.get_or_insert(self.get_str(a.name).unwrap_or("")),
+                    span: Span::dummy(),
+                },
+                bounds: a
+                    .bounds
+                    .0
+                    .iter()
+                    .filter_map(|b| {
+                        let ty = self.impl_disk_ty_to_ty(b, pkg_id, Some(sym_idx), None);
+                        let biwac_hir::TyKind::Defined(dt) = &ty.kind else {
+                            return None;
+                        };
+                        Some(biwac_hir::TraitCond {
+                            def_id: biwac_span::TraitDefId::new(dt.def_id.def_id()),
+                            genargs: dt.genargs.clone(),
+                            span: Span::dummy(),
+                        })
+                    })
+                    .collect(),
+            })
+            .collect();
+
         Some(biwac_hir::TraitDef {
+            assoc_tys,
             name: Ident {
                 id: name_id,
                 span: Span::dummy(),
@@ -2968,6 +3126,28 @@ impl DepMetadata {
             DiskTyKind::Float => TyKind::Float,
             DiskTyKind::Bool => TyKind::Bool,
             DiskTyKind::Void => TyKind::Void,
+            DiskTyKind::Proj => {
+                let [base, trait_ref] = disk_ty.genargs.as_slice() else {
+                    return biwac_hir::Ty::new(TyKind::Void, Span::dummy());
+                };
+                let base =
+                    self.impl_disk_ty_to_ty(base, pkg_id, struct_gen_sym_idx, fn_loc_gen_sym_idx);
+                let trait_ref = self.impl_disk_ty_to_ty(
+                    trait_ref,
+                    pkg_id,
+                    struct_gen_sym_idx,
+                    fn_loc_gen_sym_idx,
+                );
+                let TyKind::Defined(trait_ref) = trait_ref.kind else {
+                    return biwac_hir::Ty::new(TyKind::Void, Span::dummy());
+                };
+                TyKind::Proj(Box::new(biwac_hir::ProjTy {
+                    base,
+                    trait_def_id: biwac_span::TraitDefId::new(trait_ref.def_id.def_id()),
+                    trait_genargs: trait_ref.genargs,
+                    assoc_index: disk_ty.hdr.sym_id.0,
+                }))
+            }
             DiskTyKind::Defined => {
                 let sym_idx = disk_ty.hdr.sym_id.0;
                 let genargs = disk_ty
@@ -3253,6 +3433,41 @@ fn impl_encode_ty(
             },
             genargs: vec![],
         },
+        // `genargs = [基, trait への参照]`、`sym_id` は trait の中での関連型の位置 (宣言順)。
+        // trait への参照は trait impl の trait と同じく `Defined` の形で運ぶ (trait の引数ごと)。
+        TyKind::Proj(p) => {
+            let trait_ref = biwac_hir::Ty::new(
+                TyKind::Defined(biwac_hir::DefinedTy {
+                    def_id: biwac_span::TyDefId::new(p.trait_def_id.def_id()),
+                    genargs: p.trait_genargs.clone(),
+                }),
+                ty.span.clone(),
+            );
+            let base = impl_encode_ty(
+                &p.base,
+                ty_to_sym,
+                gen_ord,
+                loc_gen_ord,
+                mod_to_file_idx,
+                ext,
+            );
+            let trait_ref = impl_encode_ty(
+                &trait_ref,
+                ty_to_sym,
+                gen_ord,
+                loc_gen_ord,
+                mod_to_file_idx,
+                ext,
+            );
+            DiskTy {
+                hdr: DiskTyHeader {
+                    kind: DiskTyKind::Proj as u32,
+                    sym_id: DiskSymbolIndex(p.assoc_index),
+                    span,
+                },
+                genargs: vec![base, trait_ref],
+            }
+        }
         TyKind::Defined(dt) => {
             let genargs: Vec<DiskTy> = dt
                 .genargs

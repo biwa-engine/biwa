@@ -99,6 +99,9 @@ struct BodyBuilder<'a> {
     /// この関数のジェネリック引数。無名関数を持ち上げた関数はこれを引き継いでいるので、
     /// 無名関数への参照はこれをそのまま (恒等の割り当てで) 渡す。
     own_genargs: Vec<biwac_span::LocalGenDefId>,
+
+    /// いま中にいるループの (`continue` の行き先, `break` の行き先)。内側ほど後ろ。
+    loops: Vec<(BasicBlock, BasicBlock)>,
 }
 
 impl<'a> BodyBuilder<'a> {
@@ -121,6 +124,7 @@ impl<'a> BodyBuilder<'a> {
             blocks: Vec::new(),
             var_map: HashMap::new(),
             own_genargs: Vec::new(),
+            loops: Vec::new(),
         }
     }
 
@@ -450,8 +454,10 @@ impl<'a> BodyBuilder<'a> {
                     w.cond.span(),
                 );
 
+                self.loops.push((head_bb, exit_bb));
                 let body_end = self.lower_stmts(body_bb, &w.stmts.stmts);
-                // 後方辺。ここだけが CFG に循環を作る。
+                self.loops.pop();
+                // 後方辺。ここだけが CFG に循環を作る (`continue` もループ頭へ戻る)。
                 self.terminate(
                     body_end,
                     TerminatorKind::Goto { target: head_bb },
@@ -460,6 +466,22 @@ impl<'a> BodyBuilder<'a> {
 
                 exit_bb
             }
+
+            Stmt::Break(span) | Stmt::Continue(span) => {
+                let &(continue_bb, break_bb) = self.loops.last().expect(
+                    "compiler bug: `break` / `continue` outside of a loop passed name resolution",
+                );
+                let target = if matches!(stmt, Stmt::Break(_)) {
+                    break_bb
+                } else {
+                    continue_bb
+                };
+                self.terminate(bb, TerminatorKind::Goto { target }, span.clone());
+                // `return` と同じく、後ろに文が続いていても行き先が要るので、到達しないブロックを開けておく。
+                self.new_block()
+            }
+
+            Stmt::For(f) => self.lower_for(bb, f),
 
             // novel 文は lowering の時点で普通の呼び出し式になっている。MIR には中断は現れない。
             Stmt::NovelSyscall(syscall) => {
@@ -1051,6 +1073,130 @@ impl<'a> BodyBuilder<'a> {
         }
 
         join_bb
+    }
+
+    /// `for x in iterable { .. }` を下ろす。
+    ///
+    /// ```text
+    /// bb:    iter = iterator_from_iterable(iterable) -> head
+    /// head:  opt = iterator_next(iter) -> test
+    /// test:  switch discr(opt) == Some ? body : exit
+    /// body:  x = (opt as Some).0; ..; goto head      (`continue` も head、`break` は exit)
+    /// exit:
+    /// ```
+    fn lower_for(&mut self, bb: BasicBlock, f: &biwac_hir::ForStmt) -> BasicBlock {
+        let resolved = f
+            .resolved
+            .get()
+            .expect("compiler bug: `for` was not resolved by inference")
+            .clone();
+        let span = f.span.clone();
+        let ty_of = |this: &Self, id: ExprId| {
+            this.expr_tys.get(&id).cloned().unwrap_or_else(|| {
+                panic!("compiler bug: type of the desugared call {id:?} of `for` is missing")
+            })
+        };
+
+        // イテレータを作る。
+        let (bb, iterable) = self.lower_operand(bb, &f.iterable);
+        let iter_local = self.new_local(ty_of(self, f.iter_call_id), span.clone());
+        let head_bb = self.new_block();
+        self.terminate(
+            bb,
+            TerminatorKind::Call {
+                callee: Callee::Direct {
+                    def_id: resolved.iter_fn,
+                    genargs: self.genargs_of(f.iter_call_id),
+                },
+                args: vec![iterable],
+                dest: Place::from_local(iter_local),
+                target: head_bb,
+            },
+            span.clone(),
+        );
+
+        // ループ頭: 次の要素を取る。
+        let opt_local = self.new_local(ty_of(self, f.next_call_id), span.clone());
+        let test_bb = self.new_block();
+        self.terminate(
+            head_bb,
+            TerminatorKind::Call {
+                callee: Callee::Direct {
+                    def_id: resolved.next_fn,
+                    genargs: self.genargs_of(f.next_call_id),
+                },
+                args: vec![Operand::from_local(iter_local)],
+                dest: Place::from_local(opt_local),
+                target: test_bb,
+            },
+            span.clone(),
+        );
+
+        // `Some` なら本体へ、`None` なら出口へ。
+        let discr_local = self.new_local(Ty::new(TyKind::Int, span.clone()), span.clone());
+        self.push_assign(
+            test_bb,
+            Place::from_local(discr_local),
+            Rvalue::Discriminant(Place::from_local(opt_local)),
+            span.clone(),
+        );
+        let body_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(
+            test_bb,
+            TerminatorKind::SwitchInt {
+                discr: Operand::from_local(discr_local),
+                targets: SwitchTargets::new(
+                    vec![resolved.some.index as u128],
+                    vec![body_bb],
+                    exit_bb,
+                ),
+            },
+            span.clone(),
+        );
+
+        // ループ変数に `Some` の中身を写す。
+        let decl_ty = self
+            .vars
+            .get(&f.var)
+            .map(|d| d.ty.clone())
+            .unwrap_or_else(|| {
+                panic!(
+                    "compiler bug: the loop variable {:?} is not in the body",
+                    f.var
+                )
+            });
+        let x_ty = self.var_ty(f.var, &decl_ty);
+        let x_local = self.new_local(x_ty.clone(), span.clone());
+        self.var_map.insert(f.var, x_local);
+        let field = *resolved
+            .some
+            .field_names
+            .first()
+            .expect("compiler bug: `Some` has no field");
+        self.push_assign(
+            body_bb,
+            Place::from_local(x_local),
+            Rvalue::Use(Operand::Place(Place {
+                local: opt_local,
+                projection: vec![
+                    PlaceElem::Downcast(resolved.some.index),
+                    PlaceElem::Field(field, x_ty),
+                ],
+            })),
+            span.clone(),
+        );
+
+        self.loops.push((head_bb, exit_bb));
+        let body_end = self.lower_stmts(body_bb, &f.stmts.stmts);
+        self.loops.pop();
+        self.terminate(
+            body_end,
+            TerminatorKind::Goto { target: head_bb },
+            f.stmts.span.clone(),
+        );
+
+        exit_bb
     }
 
     /// アームの先頭で、パターンが束縛する変数に値を写す。

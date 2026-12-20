@@ -153,6 +153,48 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
         })
     }
 
+    /// trait の関連型の宣言。
+    ///
+    /// ```biwa
+    /// type Item;
+    /// type Iter: Iterator;
+    /// ```
+    fn consume_trait_assoc_ty(&mut self) -> Result<biwac_ast::TraitAssocTyDecl, ParseError<'src>> {
+        let begin = self
+            .must_consume_next(vec![TkKindName::KwType])?
+            .span
+            .clone();
+        let id = self.consume_identifier()?;
+
+        // 制限の書き方はジェネリック引数の制限と同じ (`&&` 区切り)。
+        let mut bounds = Vec::new();
+        if self
+            .consume_next_if_match(vec![TkKindName::MarkColon])
+            .is_some()
+        {
+            loop {
+                bounds.push(self.consume_type_representaion()?);
+                if self
+                    .consume_next_if_match(vec![TkKindName::MarkAndAnd])
+                    .is_none()
+                {
+                    break;
+                }
+            }
+        }
+
+        let end = self
+            .must_consume_next(vec![TkKindName::MarkSemiColon])?
+            .span
+            .clone();
+
+        Ok(biwac_ast::TraitAssocTyDecl {
+            id,
+            bounds,
+            span: Span::merge(&begin, &end),
+        })
+    }
+
     fn consume_function_or_method_definition(
         &mut self,
         attrs: Attrs,
@@ -518,6 +560,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                     let mut methods = vec![];
                     let mut native_assoc_fns = vec![];
                     let mut native_methods = vec![];
+                    let mut assoc_tys = vec![];
 
                     loop {
                         if let Some(t) = self.peek().copied()
@@ -535,8 +578,25 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                                 genargs_decl,
                                 self_typ,
                                 trait_typ,
+                                assoc_tys,
                                 span: Span::merge(&begin, &end),
                             })));
+                        } else if let Some(t) = self.peek().copied()
+                            && TkKind::KwType == t.kind
+                        {
+                            // `type Name = Type;` (関連型の定義)。trait impl でなければ名前解決が弾く。
+                            let begin = t.span.clone();
+                            self.next();
+                            let id = self.consume_identifier()?;
+                            self.must_consume_next(vec![TkKindName::MarkAssign])?;
+                            let typ = self.consume_type_representaion()?;
+                            let end = self.must_consume_semicolon()?.span.clone();
+                            assoc_tys.push(biwac_ast::ImplAssocTyDef {
+                                id,
+                                typ,
+                                index: std::cell::OnceCell::new(),
+                                span: Span::merge(&begin, &end),
+                            });
                         } else {
                             let attrs = self.consume_attributes()?;
                             let item_vis = self.opt_consume_visibility()?;
@@ -578,6 +638,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                     self.must_consume_next(vec![TkKindName::MarkLBrace])?;
 
                     let mut items = Vec::new();
+                    let mut assoc_tys = Vec::new();
 
                     let end = loop {
                         let t = self.peek().ok_or(ParseError::InvalidEOF {
@@ -590,7 +651,11 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                             break end;
                         }
 
-                        items.push(self.consume_trait_item()?);
+                        if let TkKind::KwType = t.kind {
+                            assoc_tys.push(self.consume_trait_assoc_ty()?);
+                        } else {
+                            items.push(self.consume_trait_item()?);
+                        }
                     };
 
                     Ok(Some(Globals::TraitDef(TraitDef {
@@ -599,6 +664,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                         def_id: OnceCell::new(),
                         self_gen: OnceCell::new(),
                         items,
+                        assoc_tys,
                         genargs,
                         attrs,
                         span: Span::merge(&begin, &end),
@@ -623,14 +689,20 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                     let id = self.consume_identifier()?;
 
                     // "scene" <identifier> "=" <path> ("-->" <path>)* ";"
-                    if self.consume_next_if_match(vec![TkKindName::MarkAssign]).is_some() {
+                    if self
+                        .consume_next_if_match(vec![TkKindName::MarkAssign])
+                        .is_some()
+                    {
                         let mut parts = Vec::new();
                         loop {
                             let path = self.consume_qualified_identifier()?;
                             parts.push(biwac_ast::Exprs::Primary(biwac_ast::Primary::Variable(
                                 biwac_ast::Variable::Path(path),
                             )));
-                            if self.consume_next_if_match(vec![TkKindName::MarkSceneArrow]).is_none() {
+                            if self
+                                .consume_next_if_match(vec![TkKindName::MarkSceneArrow])
+                                .is_none()
+                            {
                                 break;
                             }
                         }
@@ -640,7 +712,10 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                             vis,
                             id,
                             def_id: OnceCell::new(),
-                            args: biwac_ast::ArgDeclList { args: Vec::new(), span: empty.clone() },
+                            args: biwac_ast::ArgDeclList {
+                                args: Vec::new(),
+                                span: empty.clone(),
+                            },
                             rtype: RetTypRepr::Void(empty),
                             stmts: Vec::new(),
                             span: Span::merge(&begin, &end),

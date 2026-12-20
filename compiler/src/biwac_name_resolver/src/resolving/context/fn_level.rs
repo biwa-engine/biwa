@@ -133,6 +133,27 @@ impl<'ctx, C: ResolveCtx> ResolveCtx for FnResolveCtx<'ctx, C> {
     fn opt_self_ty(&self) -> Option<biwac_hir::TyKind> {
         self.ctx.opt_self_ty()
     }
+
+    fn proj_head(&self, path: &biwac_ast::Path) -> Option<(DefIdKind, Vec<TraitDefId>)> {
+        if path.abs_header.is_none() && path.segments.len() >= 2 {
+            if let Some(entry) = self.genargs.get(&path.segments[0].ident.id) {
+                return Some((DefIdKind::LocalGen(entry.def_id), entry.bounds.clone()));
+            }
+        }
+        self.ctx.proj_head(path)
+    }
+
+    fn self_proj_traits(&self) -> Option<Vec<TraitDefId>> {
+        self.ctx.self_proj_traits()
+    }
+
+    fn lookup_assoc_ty(
+        &self,
+        traits: &[TraitDefId],
+        name: &biwac_ast::Ident,
+    ) -> Result<(TraitDefId, u32, Vec<TraitDefId>), ResolveError> {
+        self.ctx.lookup_assoc_ty(traits, name)
+    }
 }
 
 impl<'ctx, C: ResolveCtx> FnResolveCtx<'ctx, C> {

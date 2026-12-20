@@ -12,6 +12,11 @@ pub enum Stmt {
     If(IfStmt),
     Match(MatchStmt),
     While(WhileStmt),
+    For(ForStmt),
+    /// `break;`。最も内側のループを抜ける。
+    Break(Span),
+    /// `continue;`。最も内側のループの次の周回へ進む。
+    Continue(Span),
     VarDecl(VarDecl),
     Assign(AssignStmt),
 }
@@ -61,6 +66,20 @@ pub struct MatchStmtArm {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhileStmt {
     pub cond: Exprs,
+    pub stmts: BlockStmt,
+    pub span: Span,
+}
+
+/// `for x in iterable { .. }`。
+///
+/// 糖衣だが AST では展開しない。展開先が lang item の関数の呼び出しで、
+/// それをパスとして書けないためである。型推論と MIR の構築が直接扱う。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForStmt {
+    /// ループ変数。各周回でイテレータの次の要素に束縛される。
+    pub id: Ident,
+    pub var_id: OnceCell<VarId>,
+    pub iterable: Exprs,
     pub stmts: BlockStmt,
     pub span: Span,
 }

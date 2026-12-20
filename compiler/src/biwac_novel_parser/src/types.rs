@@ -65,7 +65,11 @@ impl<'src> NovelSourceStream<'src> {
 
                     Ok(TypRepr {
                         span: path.span(),
-                        val: TypReprVal::Defined(DefTyp { path, genargs }),
+                        val: TypReprVal::Defined(DefTyp {
+                            path,
+                            genargs,
+                            proj_traits: std::cell::OnceCell::new(),
+                        }),
                     })
                 } else if let NCodeTkKind::KwPackage | NCodeTkKind::KwSuper = t.kind {
                     let path = self.consume_qualified_identifier()?;
@@ -73,7 +77,11 @@ impl<'src> NovelSourceStream<'src> {
 
                     Ok(TypRepr {
                         span: path.span(),
-                        val: TypReprVal::Defined(DefTyp { path, genargs }),
+                        val: TypReprVal::Defined(DefTyp {
+                            path,
+                            genargs,
+                            proj_traits: std::cell::OnceCell::new(),
+                        }),
                     })
                 } else if let NCodeTkKind::KwFn = t.kind {
                     self.consume_fn_type_representation()

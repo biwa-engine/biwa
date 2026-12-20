@@ -219,6 +219,11 @@ fn expand_stmt(stmt: &mut Stmt, aliases: &HashMap<TyDefId, TypeAliasDef>) {
             expand_expr(&mut w.cond, aliases);
             expand_block_stmt(&mut w.stmts, aliases);
         }
+        Stmt::For(f) => {
+            expand_expr(&mut f.iterable, aliases);
+            expand_block_stmt(&mut f.stmts, aliases);
+        }
+        Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::Match(m) => {
             expand_expr(&mut m.scrutinee, aliases);
             for arm in &mut m.arms {

@@ -1,6 +1,6 @@
 use biwac_hir::{
-    AssignStmt, BlockStmt, DecledVar, ExprStmt, Ident, IfStmt, MatchStmt, MatchStmtArm, ReturnStmt,
-    Stmt, Ty, TyKind, VarDecl, WhileStmt,
+    AssignStmt, BlockStmt, DecledVar, ExprStmt, ForStmt, Ident, IfStmt, MatchStmt, MatchStmtArm,
+    ReturnStmt, Stmt, Ty, TyKind, VarDecl, WhileStmt,
 };
 
 use crate::ResolveError;
@@ -77,8 +77,56 @@ pub(crate) fn lower_stmt(
 
         biwac_ast::Stmt::While(while_stmt) => {
             let cond = lower_expr(ctx, &while_stmt.cond, errors)?;
+            ctx.loop_depth += 1;
             let stmts = lower_block_stmt(ctx, &while_stmt.stmts, errors);
+            ctx.loop_depth -= 1;
             Some(Stmt::While(WhileStmt { cond, stmts }))
+        }
+
+        biwac_ast::Stmt::For(for_stmt) => {
+            let var = *for_stmt.var_id.get()?;
+            let iterable = lower_expr(ctx, &for_stmt.iterable, errors)?;
+            // ループ変数の型は、反復する式の型から型推論が決める。
+            ctx.declare_var(
+                var,
+                DecledVar {
+                    id: Ident::from(for_stmt.id.clone()),
+                    ty: Ty::new(
+                        TyKind::Infer(biwac_hir::InferTy::Unknown),
+                        for_stmt.id.span.clone(),
+                    ),
+                },
+            );
+            ctx.loop_depth += 1;
+            let stmts = lower_block_stmt(ctx, &for_stmt.stmts, errors);
+            ctx.loop_depth -= 1;
+            let iter_call_id = ctx.alloc_expr_id();
+            let next_call_id = ctx.alloc_expr_id();
+            Some(Stmt::For(ForStmt {
+                var,
+                iterable,
+                stmts,
+                iter_call_id,
+                next_call_id,
+                resolved: std::cell::OnceCell::new(),
+                span: for_stmt.span.clone(),
+            }))
+        }
+
+        biwac_ast::Stmt::Break(span) | biwac_ast::Stmt::Continue(span) => {
+            let is_break = matches!(stmt, biwac_ast::Stmt::Break(_));
+            if ctx.loop_depth == 0 {
+                errors.push(ResolveError::LoopControlOutsideLoop {
+                    is_break,
+                    span: span.clone(),
+                });
+                return None;
+            }
+            Some(if is_break {
+                Stmt::Break(span.clone())
+            } else {
+                Stmt::Continue(span.clone())
+            })
         }
 
         biwac_ast::Stmt::VarDecl(var_decl) => {

@@ -19,14 +19,16 @@ pub use crate::hir::{
         globals::{
             AssocValDefKind, DecledArg, EnumDef, FnArgDecl, FnBody, FnDef, FnSignature, GenArgDef,
             NativeCode, NativeFnArgDecl, NativeFnDef, NativeTypeAliasDef, NovelSceneDef, StructDef,
-            TraitAssocOwner, TraitCond, TraitDef, TraitItemDef, TyDefKind, TypeAliasDef,
-            ValDefKind, VariantDef, VariantOwner,
+            TraitAssocOwner, TraitAssocTyDef, TraitCond, TraitDef, TraitItemDef, TyDefKind,
+            TypeAliasDef, ValDefKind, VariantDef, VariantOwner,
         },
         statements::{
-            AssignStmt, BlockStmt, DecledVar, ExprStmt, IfStmt, MatchStmt, MatchStmtArm,
-            NovelSyscallStmt, ReturnStmt, Stmt, VarDecl, WhileStmt,
+            AssignStmt, BlockStmt, DecledVar, ExprStmt, ForResolved, ForStmt, IfStmt, MatchStmt,
+            MatchStmtArm, NovelSyscallStmt, ReturnStmt, Stmt, VarDecl, WhileStmt,
         },
         visibility::{DeclaredVisibility, Visibility, VisibilityScope},
     },
-    types::{DefinedTy, FnTy, InferTy, Ty, TyKind, TyVar, genargs_overlap, genargs_overlap_with},
+    types::{
+        DefinedTy, FnTy, InferTy, ProjTy, Ty, TyKind, TyVar, genargs_overlap, genargs_overlap_with,
+    },
 };

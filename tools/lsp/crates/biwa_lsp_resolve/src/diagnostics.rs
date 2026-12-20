@@ -405,6 +405,66 @@ fn to_diagnostic(err: &ResolveError, interner: &IdentInterner) -> Option<RawDiag
             "This trait is implemented twice for the same type.".to_string(),
         ),
 
+        E::AssocTyNotFound { name: n } => {
+            let s = name(interner, &n.id);
+            raw(
+                n.span.clone(),
+                format!("No associated type `{s}` is found."),
+            )
+        }
+        E::AmbiguousAssocTy { name: n, .. } => {
+            let s = name(interner, &n.id);
+            raw(
+                n.span.clone(),
+                format!("The associated type `{s}` is ambiguous."),
+            )
+        }
+        E::AssocTyOfGenericTraitUnsupported { name: n } => {
+            let s = name(interner, &n.id);
+            raw(
+                n.span.clone(),
+                format!(
+                    "The associated type `{s}` of a trait with generic arguments cannot be referred to yet."
+                ),
+            )
+        }
+        E::GenericArgsOnAssocTy { span } => raw(
+            span.clone(),
+            "An associated type does not take generic arguments.".to_string(),
+        ),
+        E::AssocTyInInherentImpl { span } => raw(
+            span.clone(),
+            "An associated type can only be defined in a trait impl.".to_string(),
+        ),
+        E::MissingAssocTy { name: n, span } => {
+            let n = name(interner, n);
+            raw(
+                span.clone(),
+                format!("The associated type `{n}` is not defined."),
+            )
+        }
+        E::UnknownAssocTy { name: n } => {
+            let s = name(interner, &n.id);
+            raw(
+                n.span.clone(),
+                format!("The trait does not declare the associated type `{s}`."),
+            )
+        }
+        E::DuplicatedAssocTy { name: n, span2, .. } => {
+            let n = name(interner, n);
+            raw(
+                span2.clone(),
+                format!("The associated type `{n}` is written twice."),
+            )
+        }
+        E::LoopControlOutsideLoop { is_break, span } => raw(
+            span.clone(),
+            format!(
+                "`{}` is outside of a loop.",
+                if *is_break { "break" } else { "continue" }
+            ),
+        ),
+
         E::TraitImplNameConflict { name: n, span } => {
             let n = name(interner, n);
             raw(

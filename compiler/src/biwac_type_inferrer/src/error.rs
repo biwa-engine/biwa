@@ -211,6 +211,8 @@ pub struct TyNames {
     pub tys: HashMap<TyDefId, String>,
     /// ジェネリック引数の宣言名。`GenDefId` / `LocalGenDefId` の生の値で引く。
     pub gens: HashMap<u64, String>,
+    /// 関連型の名前。(trait, 宣言順の位置) で引く。
+    pub assoc_tys: HashMap<(biwac_span::TraitDefId, u32), String>,
 }
 
 impl TyNames {
@@ -226,6 +228,15 @@ impl TyNames {
             TyKind::Infer(_) => "_".to_string(),
             TyKind::Gen(id) => self.gen_name(id.value()),
             TyKind::LocGen(id) => self.gen_name(id.value()),
+            // 関連型の名前は表に無いので、何番目の関連型かで見せる。
+            TyKind::Proj(p) => {
+                let name = self
+                    .assoc_tys
+                    .get(&(p.trait_def_id, p.assoc_index))
+                    .cloned()
+                    .unwrap_or_else(|| format!("<associated type #{}>", p.assoc_index));
+                format!("{}::{name}", self.render(&p.base.kind))
+            }
             TyKind::Defined(defined_ty) => {
                 let name = self
                     .tys

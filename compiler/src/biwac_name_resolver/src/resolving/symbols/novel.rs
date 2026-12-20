@@ -7,6 +7,8 @@ impl<C: LocalResolveCtx> LocalNameResolve<C> for biwac_ast::NovelStmt {
     fn resolve(&self, ctx: &mut C) -> Result<(), Vec<crate::ResolveError>> {
         match self {
             biwac_ast::NovelStmt::If(if_stmt) => if_stmt.resolve(ctx),
+            biwac_ast::NovelStmt::For(for_stmt) => for_stmt.resolve(ctx),
+            biwac_ast::NovelStmt::Break(_) | biwac_ast::NovelStmt::Continue(_) => Ok(()),
             biwac_ast::NovelStmt::Expr(expr) => expr.expr.resolve(ctx),
             biwac_ast::NovelStmt::VarDecl(var_decl) => var_decl.resolve(ctx),
             biwac_ast::NovelStmt::Assign(assign) => assign.resolve(ctx),
@@ -37,6 +39,34 @@ impl<C: LocalResolveCtx> LocalNameResolve<C> for biwac_ast::NovelIfStmt {
         if let Some(els) = &self.els {
             els.resolve(ctx).handle(&mut errors);
         }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+impl<C: LocalResolveCtx> LocalNameResolve<C> for biwac_ast::NovelForStmt {
+    fn resolve(&self, ctx: &mut C) -> Result<(), Vec<crate::ResolveError>> {
+        let mut errors = Vec::new();
+
+        // 通常のコードの `for` と同じく、反復する式はループ変数より外側で解決する。
+        self.iterable.resolve(ctx).handle(&mut errors);
+
+        ctx.inner_scope(|ctx: &mut C| {
+            let mut inner = Vec::new();
+            match ctx.declare_variable(&self.id) {
+                Ok(var_id) => {
+                    self.var_id.set(var_id).unwrap();
+                }
+                Err(e) => inner.push(e),
+            }
+            self.body.resolve(ctx).handle(&mut inner);
+            if inner.is_empty() { Ok(()) } else { Err(inner) }
+        })
+        .handle(&mut errors);
 
         if errors.is_empty() {
             Ok(())

@@ -959,3 +959,61 @@ fn lowers_scene_defined_by_a_chain() {
     assert_eq!(lens, ["1", "2", "1"]);
     assert!(scene.stmts.is_empty());
 }
+
+#[test]
+fn lowers_for_break_and_continue() {
+    let (ast, errors) = lower("fn f() { for x in v { if x { break; } continue; } }");
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    let Globals::FnDef(f) = &ast.globals[0] else {
+        panic!("expected a function");
+    };
+    let [Stmt::For(for_stmt)] = f.stmts.as_slice() else {
+        panic!("expected a for statement: {:#?}", f.stmts);
+    };
+    assert!(matches!(
+        for_stmt.stmts.stmts.as_slice(),
+        [Stmt::If(_), Stmt::Continue(_)]
+    ));
+}
+
+#[test]
+fn lowers_associated_types() {
+    let src = "trait It { type Item; type Iter: A && B; fn next(self) -> Self::Iter::Item; }\n\
+               impl X: It { type Item = Int; type Iter = Y; fn next(self) -> Int { 1 } }";
+    let (ast, errors) = lower(src);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    let Globals::TraitDef(t) = &ast.globals[0] else {
+        panic!("expected a trait");
+    };
+    assert_eq!(t.assoc_tys.len(), 2);
+    assert_eq!(t.assoc_tys[1].bounds.len(), 2);
+    let biwac_ast::RetTypRepr::Typ(rty) = &t.items[0].rtype else {
+        panic!("no return type");
+    };
+    assert!(
+        matches!(&rty.val, biwac_ast::TypReprVal::SelfProj(p) if p.names.len() == 2),
+        "{rty:?}"
+    );
+    let Globals::ImplBlock(i) = &ast.globals[1] else {
+        panic!("expected an impl");
+    };
+    assert_eq!(i.assoc_tys.len(), 2);
+}
+
+#[test]
+fn lowers_novel_for_break_and_continue() {
+    use biwac_ast::NovelStmt;
+    let src = "scene s(g: G) -> G {{\n    #for x in items() {\n        #if x {\n            #continue\n        }\n        #break\n    }\n    #endscene g\n}}\n";
+    let (ast, errors) = lower(src);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    let Globals::NovelScene(scene) = &ast.globals[0] else {
+        panic!("expected a scene");
+    };
+    let Some(NovelStmt::For(f)) = scene.stmts.first() else {
+        panic!("expected a for: {:#?}", scene.stmts);
+    };
+    assert!(matches!(
+        f.body.stmts.as_slice(),
+        [NovelStmt::If(_), NovelStmt::Break(_)]
+    ));
+}
