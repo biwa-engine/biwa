@@ -251,6 +251,62 @@ native の本体では、単相化ごとに変わる型を **`%ret%`** で書け
 - 数値からの変換 (`Int` / `Float` を `Content` にするとき) も std にある。`Float` は f32 として往復できる最短の表記
   (`0.3` は `"0.3"`、`1e+21`、`1.5e-7`。切り替えの範囲と `NaN` / `Infinity` は JavaScript と同じ)。
 
+### 文字列への変換 (`std::string::ToString`)
+
+```biwa
+import std::string::ToString;
+
+42.to_string();     // "42"
+TRUE.to_string();   // "TRUE" (biwa のリテラルと同じ)
+1.5.to_string();    // "1.5"
+```
+
+`Int` / `Uint` / `Float` / `Bool` / `String` に実装してある。
+`impl[T: Display] T: ToString` のような impl はまだ書けないので、`Display` を実装した型ごとに手で書く。
+自分の型なら `format("{}", self)` で書ける (下の `std::fmt`)。
+
+## 書式化 (`std::fmt`)
+
+```biwa
+import std::fmt::format;
+
+format("x = {}, y = {}", 1, 2.5);   // "x = 1, y = 2.5"
+format("{{}} {{{}}}", 3);           // "{} {3}"
+```
+
+`fn format(fmt: String, args: dyn Display...) -> String`。
+引数は trait object (`docs/trait-object.md`) なので、`Display` を実装した型の値を混ぜて渡せる。
+
+- `{}` に `args` を前から順に入れる。字下げや桁数の指定はまだ無い。
+- `{` / `}` そのものは `{{` / `}}` と書く。
+- 書式は実行時の `String` なので、コンパイル時には検査しない。誤りは寛容に扱う。
+  - `{}` が引数より多ければ、余りは空にする。引数が余れば捨てる。
+  - 対になっていない `{` / `}` (`{x}` など) はそのまま書く。
+
+自分の型は `Display` を実装すると `format` に渡せる。
+
+```biwa
+import std::fmt::Display;
+import std::fmt::Formatter;
+import std::fmt::format;
+import std::string::ToString;
+
+impl Point: Display {
+  fn fmt(self, f: Formatter) {
+    f.write_fmt("({}, {})", self.x, self.y);   // `format` と同じ規則
+  }
+}
+
+impl Point: ToString {
+  fn to_string(self) -> String { format("{}", self) }
+}
+```
+
+- `Formatter` は伸びる UTF-8 のバッファで、`write_str(s)` と `write_fmt(fmt, args...)` を持つ。
+  利用者は作れない (`format` の中で作られ、`fmt` に渡される)。
+- `Display` は `Int` / `Uint` / `Float` / `Bool` / `String` に実装してある (表記は `ToString` と同じ)。
+- ログへの出力 (`println`) はまだ無い (出力先が無いため)。
+
 ## コンパイラ側の制限
 
 std を書く / std を使うときに踏むもの。回避方法つき。
