@@ -7,10 +7,15 @@
 - ゲームの状態 `S` (`Game[S]`) に `[[serialize]]` を付ける (`serialize.md`)。`Game::exec` / `Game::load` は `S: Serialize + Deserialize` を要求する。
 - セーブ・ロードの画面は UI の Page で作り、ハンドラから `window.save_slots()` を使う (`ui-event-loop.md`)。
   - `save_slots().save_on_id(id)`: 実行中のゲームの今待っているページを、`id` のスロットにセーブする。ゲームの外では何もしない。
-  - `save_slots().get_by_id(id) -> Option[SaveData]`。`SaveData::headline()` はセーブしたページの本文 (スロットの見出し)。
+  - `save_slots().get_by_id(id) -> Option[SaveData]`。
+    `SaveData::checkpoint_record() -> SavedCheckpointRecord` はセーブしたチェックポイントの記録 (スロットの見出しに使う)。
+    - `Normal { message }`: `>>` で待っていた。`message` はそのページの本文。
+    - `Selection { message, selections }`: `#select` で待っていた。`message` は直前の本文 (問いの文。無ければ None)、
+      `selections` は選択肢ごとの文字 (`Selector::description`。文字で表せない選択肢は None)。
+    - 見出しの見せ方 (選択肢をどう書くか・長い本文をどこで切るか・言語) はゲームの UI が決める。std は固定の文字を足さない。
   - `window.load_scene_page(Some(save))`: ロード。ゲームの外ならゲームの画面を見せ、その `on_load` にセーブを渡す
     (そこで `Game::load(window, save).unwrap().exec(scene)`)。ゲームの中なら、そのまま今のゲームをそのセーブに戻す。
-- 選択肢は `g.choose(options)` (raw な API。選ばれた番号を返す)。Selection API で置き換える予定。
+- 選択肢は scene の `#select` 文 (`select.md`)。選ばれた番号は記録され、ロードの早送りでは記録の番号で進む。
 - **規則:** scene の流れ (チェックポイントの並び) は、`S` と入力 (選択) だけで決まること。設定 (`Config`) や時刻で変えない。
   ロードは scene の先頭からの早送りで同じ流れをたどる。
 
@@ -25,9 +30,11 @@
 - **基点は scene の先頭。** ドライバ (`game/driver.biwa`) は葉の scene を始めるたびに、ジャーナル (`game/journal.biwa`) に
   その scene の記録を作る: id と版、先頭の `Game[S]` の名前と状態を直列化したもの、ドライバのスタックの各段の位置、
   スタックの上の段を積んだ (`#-->` した) scene の記録。
-- scene の中では、チェックポイント (`>>`) の数・選択の番号・各ページの本文を記録する。
+- scene の中では、チェックポイント (`>>` と `#select`) の数・選択の番号・各ページの本文を記録する。
+  `#select` で待っている間は、選択肢の文字も持つ (セーブの記録に書く)。
 - **セーブ** は今の scene の記録と、今のチェックポイントの番号と、根の scene (`exec` に渡したもの) の葉の id の列をファイルに書く
-  (`saves/<id>.sav`。id は `A-Za-z0-9.-` 以外のバイトを `_` と 16 進 2 桁にしたもの)。形式の版は 2。
+  (`saves/<id>.sav`。id は `A-Za-z0-9.-` 以外のバイトを `_` と 16 進 2 桁にしたもの)。形式の版は 3
+  (2 から、見出しの文字列をチェックポイントの記録 `SavedCheckpointRecord` に替えた)。
 - **ロード** は std の例外 (`$biwa.scene_load`) でドライバまで戻り、スタックを組み直す:
   1. 0 段目は根の scene の葉の列。
   2. 1 段目以降は `#-->` の行き先。その下の段の今の葉 (`#-->` した scene) を基点から早送りで再実行し、投げられた行き先を受け取る。
@@ -48,5 +55,5 @@
 ## 制限 (今は扱わない)
 
 - Window の寿命のもの (音量の設定・ゲームが作ったバス) と、経路の副作用は保存しない。
-- セーブの日時は無い (時刻の syscall が無い)。見出しはセーブしたページの本文。
-- 選択肢はメッセージ欄の文字で、キーとホイールで選ぶ。クリックで選ぶには、選択肢を UI Element で出して `ClickTarget::Ui` と突き合わせる (次の段)。
+- セーブの日時は無い (時刻の syscall が無い)。見出しはチェックポイントの記録から作る。
+- 選択肢はキーで選べない (UI に focus の仕組みを入れるときに足す)。

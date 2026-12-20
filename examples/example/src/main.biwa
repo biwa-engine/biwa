@@ -28,6 +28,7 @@ import std::game::ui::Link;
 import std::game::ui::Vertical;
 import std::game::ui::Canvas;
 import std::game::ui::MessageArea;
+import std::game::ui::SelectorArea;
 import std::game::ui::Layers;
 import std::game::ui::Horizontal;
 import std::game::ui::WindowHandle;
@@ -35,6 +36,8 @@ import std::game::ui::UiEvent;
 import std::game::ui::NoValue;
 import std::game::ui::TextOverflow;
 import std::game::save::SaveData;
+import std::game::save::SavedCheckpointRecord;
+import std::fmt::format;
 import std::option::Option;
 import std::option::Option::Some;
 import std::option::Option::None;
@@ -178,12 +181,36 @@ fn slot_button(id: String, label: String, on_click: fn(WindowHandle, UiEvent[NoV
         into()
 }
 
-// スロットの見出し。
+// スロットの見出し。選択肢で待っていたセーブは、問いの文と選択肢を並べる。
 fn slot_headline(window: WindowHandle, slot: String) -> String {
     match window.save_slots().get_by_id(slot) {
-        Some(save) => save.headline(),
+        Some(save) => match save.checkpoint_record() {
+            SavedCheckpointRecord::Normal { message = message } => message,
+            SavedCheckpointRecord::Selection { message = message, selections = selections } =>
+                selection_headline(message, selections),
+        },
         None => "(空き)",
     }
+}
+
+fn selection_headline(message: Option[String], selections: Vec[Option[String]]) -> String {
+    let text = "[選択肢] ";
+    match message {
+        Some(m) => { text = text.concat(m).concat(" "); },
+        None => {},
+    }
+    let i: Uint = 0;
+    for s in selections {
+        let label = "?";
+        match s {
+            Some(d) => { label = d; },
+            None => {},
+        }
+        if i > 0 { text = text.concat(" / "); }
+        text = text.concat(format("{}. {}", i + 1, label));
+        i += 1;
+    }
+    text
 }
 
 fn refresh_slots(window: WindowHandle, prefix: String) {
@@ -495,12 +522,34 @@ fn main() {
         background_color(Color::new(0, 0, 0, 191)).
         // 本文はゲームに同梱したフォント (Kiwi Maru) で出す。無い字は既定のゴシック体に落ちる。
         text_font(Font::new(FontFamily::from_file("fonts/KiwiMaru/KiwiMaru-Regular.ttf")));
+    // `#select` の選択肢を出すところ (画面の中ほどに縦に並ぶ)。
+    let scene_selector_area = SelectorArea::new().
+        width(vw(60.0)).
+        margin_left(vw(20.0)).
+        margin_top(vh(18.0)).
+        item_ui(fn (text: String) -> UiElement {
+            Box::new().
+                text(text).
+                text_size(vh(3.2)).
+                text_color(Color::white()).
+                text_align(TextAlign::Center).
+                justify(Justify::Center).
+                height(vh(8.0)).
+                margin_bottom(vh(2.0)).
+                background_color(Color::new(20, 40, 80, 210)).
+                border_width(vh(0.3)).
+                border_color(Color::new(180, 200, 255, 255)).
+                corner_radius(vh(4.0)).
+                into()
+        });
     let scene_page = ScenePage::new(
         scene_canvas.canvas_id(),
         scene_message_area.message_area_id(),
+        scene_selector_area.selector_area_id(),
         Layers::new(
             scene_canvas.into(),
             scene_message_area.into(),
+            scene_selector_area.into(),
             // 右上のメニューのボタン
             Box::new().
                 width(vw(12.0)).
@@ -649,27 +698,23 @@ scene prologue(g: MyGame) -> MyGame {{
     $white("揺れながら左へ歩いていきます。") $red(">>")
     >>
 
-    // TODO: Select API 対応時に差し替え
-    Biwa Engine についてもっと知りたくなった? >>
-    #let choices = vec(
-        "はい、そうです",
-        "多分そう、部分的にそう",
-        "いいえ、違います")
-    #let chosen = g.choose(choices)
-    #if chosen == 0 {
-        「はい、そうです」を選んだね。 >>
-        いいね。じゃあ、ついて来てね。 >>
-        #--> explain_details
-    }
-    #if chosen == 1 {
-        「多分そう、部分的にそう」を選んだね。 >>
-        そこまで言うなら仕方ないなあ。
-        こっちに来てね。 >>
-        #--> explain_details
-    }
-    #if chosen == 2 {
-        「いいえ、違います」を選んだね。 >>
-        残念、終わるね。 >>
+    Biwa Engine についてもっと知りたくなった?
+    #select {
+        "はい、そうです" => {
+            「はい、そうです」を選んだね。 >>
+            いいね。じゃあ、ついて来てね。 >>
+            #--> explain_details
+        }
+        "多分そう、部分的にそう" => {
+            「多分そう、部分的にそう」を選んだね。 >>
+            そこまで言うなら仕方ないなあ。
+            こっちに来てね。 >>
+            #--> explain_details
+        }
+        "いいえ、違います" => {
+            「いいえ、違います」を選んだね。 >>
+            残念、終わるね。 >>
+        }
     }
 
     #endscene g
