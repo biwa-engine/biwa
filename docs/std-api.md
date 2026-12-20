@@ -204,8 +204,10 @@ wasm の `unreachable` (trap) になる。
 ## Vec
 
 ```biwa
-let images = Vec::of(a);
-images.push(b);
+import std::collections::Vec::vec;
+
+let images = vec(a, b);      // 可変長引数 (`docs/varargs.md`)
+images.push(c);
 let found = images.get(1);   // Option[T]。範囲外なら none
 images.len()
 ```
@@ -216,13 +218,16 @@ images.len()
 
 `Vec[T]` は `std::iter::Iterable` で、`for x in images { .. }` で先頭から回せる (`docs/iteration.md`)。
 
+可変長引数を受け取る側の型 `std::varargs::VarArgs[T]` も `Iterable` で、`len` / `is_empty` / `get` を持つ (`docs/varargs.md`)。
+
 `Map[K, V]` も std の struct で、キーは `std::ops::Eq` で**中身で**比べる (今は線形に探す)。
 `Eq` は `Int` (`Uint`)、`Float`、`Bool`、`String` に実装してある。
 `Map[K, V]` も `Iterable` で、`for e in map { .. }` はキーと値の組 `MapIteratorItem { key, value }` を入れた順に回す。
 
 `Vec::new()` は要素の型が戻り値にしか現れないので、
 関数の中でどこからも決まらないと単相化できない (下記)。
-最初の 1 要素から作る `Vec::of()` ならどこでも書ける。
+要素を渡す `vec(..)` ならそこから決まる (`vec()` の 0 個は `Vec::new()` と同じ)。
+既にある列は展開して渡せる (`vec(xs...)`)。
 
 native の本体では、単相化ごとに変わる型を **`%ret%`** で書ける
 (`%param0%`, `%param1%`, … も同様に引数の型になる。

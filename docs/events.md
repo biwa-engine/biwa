@@ -9,7 +9,7 @@ std が決める。UI の要素を押したときの動き (ハンドラ・Page 
 ```biwa
 // 開発者の既定を変える (Enter だけで進む)。
 let bindings = KeyBindings::standard().
-    with_advance(Vec::of(Trigger::Key(InputKey::Enter)));
+    with_advance(Vec::vec(Trigger::Key(InputKey::Enter)));
 Window::new(..).config(Config::new(DeveloperConfig::default().with_key_bindings(bindings)))
 
 // プレイヤーの設定 (scene の中や設定画面から)。プレイをまたいで (Window の寿命で) 続く。

@@ -250,11 +250,11 @@ object.stop() / stop_after(d) / fade_out(d) / fade_to(v, d) / move_to(p, d)
 // effect: 作った時点で完成している。手元に残した値がパラメータを動かすハンドルになる
 let filter = PassFilter::new(FilterSlope::Steep, None, None);   // None はその側を削らない。PassFilter::open(slope) も同じ
 Compressor::new(threshold, ratio, attack, release, makeup) / Compressor::limiter()
-Duck::new(Vec::of(DuckKey::new(key_bus, Volume::db(-10.0))), DuckTiming::new(attack, release))  // key はいくつでも。重なれば最も深い下げ幅
+Duck::new(Vec::vec(DuckKey::new(key_bus, Volume::db(-10.0))), DuckTiming::new(attack, release))  // key はいくつでも。重なれば最も深い下げ幅
 duck.set_amount(key_bus, Volume::db(-6.0)) / duck.set_timing(DuckTiming::default())
 
 // バス: 親・音量・effect の列を一度に渡す。返るときには木に繋がっている
-let bus = Bus::new(BusParent::Bus(g.sound().buses().master()), Volume::db(0.0), Vec::of(BusEffect::PassFilter(filter)));
+let bus = Bus::new(BusParent::Bus(g.sound().buses().master()), Volume::db(0.0), Vec::vec(BusEffect::PassFilter(filter)));
 Bus::under(parent)                                           // 0 dB・effect 無し
 filter.high_cut_to(Some(hz(500.0)), ms(1000));               // 水に潜る
 bus.fade_to(v, d) / bus.set_volume(v) / bus.stop_all(fade) / bus.delete(after)
