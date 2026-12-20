@@ -184,6 +184,8 @@ enum CodeToken {
     Comma,
     #[token(".")]
     Dot,
+    #[token("...")]
+    Ellipsis,
     #[token("=")]
     Eq,
     #[token("!")]
@@ -308,6 +310,7 @@ fn code_token_to_syntax_kind(t: &CodeToken) -> SyntaxKind {
         CodeToken::Colon => SyntaxKind::Colon,
         CodeToken::Comma => SyntaxKind::Comma,
         CodeToken::Dot => SyntaxKind::Dot,
+        CodeToken::Ellipsis => SyntaxKind::Ellipsis,
         CodeToken::Eq => SyntaxKind::Eq,
         CodeToken::Bang => SyntaxKind::Bang,
         CodeToken::Plus => SyntaxKind::Plus,

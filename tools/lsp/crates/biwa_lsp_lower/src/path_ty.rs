@@ -234,8 +234,14 @@ pub(crate) fn lower_type_repr(
             children.next_elem();
             children.eat_token(SyntaxKind::LParen);
             let mut args = Vec::new();
+            let mut variadic = false;
             while let Some(arg_node) = children.eat_node(SyntaxKind::TypeRepr) {
                 args.push(lower_type_repr(mod_id, interner, &arg_node, errors)?);
+                // `fn(Int, String...)`: 最後の引数の型の後ろの `...` は可変長引数。
+                if children.eat_token(SyntaxKind::Ellipsis).is_some() {
+                    variadic = true;
+                    break;
+                }
                 if children.eat_token(SyntaxKind::Comma).is_none() {
                     break;
                 }
@@ -250,7 +256,11 @@ pub(crate) fn lower_type_repr(
                 None
             };
             Some(TypRepr {
-                val: TypReprVal::Fn(biwac_ast::FnTyp { args, rty }),
+                val: TypReprVal::Fn(biwac_ast::FnTyp {
+                    args,
+                    rty,
+                    variadic,
+                }),
                 span,
             })
         }

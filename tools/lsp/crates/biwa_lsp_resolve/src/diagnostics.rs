@@ -465,6 +465,16 @@ fn to_diagnostic(err: &ResolveError, interner: &IdentInterner) -> Option<RawDiag
             ),
         ),
 
+        E::VariadicNotAllowed { place, span } => raw(
+            span.clone(),
+            format!("{place} cannot take variadic arguments."),
+        ),
+
+        E::SpreadToVariant { span } => raw(
+            span.clone(),
+            "A variant cannot take a spread argument.".to_string(),
+        ),
+
         E::TraitImplNameConflict { name: n, span } => {
             let n = name(interner, n);
             raw(
