@@ -1017,3 +1017,54 @@ fn lowers_novel_for_break_and_continue() {
         [NovelStmt::If(_), NovelStmt::Break(_)]
     ));
 }
+
+#[test]
+fn lowers_variadic_arguments_and_spreads() {
+    let src = "fn f(a: Int, xs: Int...) -> Int { g(a, xs...) }\n\
+               impl X { fn m(self, ys: Y...) {} }\n\
+               fn h() { let k: fn(Int, String...) -> Int = f; let l = fn(zs: Int...) { 1 }; }";
+    let (ast, errors) = lower(src);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+
+    let Globals::FnDef(f) = &ast.globals[0] else {
+        panic!("expected a function");
+    };
+    assert_eq!(f.args.args.len(), 2);
+    assert!(f.args.variadic.is_some());
+    let Some(Exprs::Primary(Primary::Call(call))) = f.expr.as_ref() else {
+        panic!("expected a call: {:#?}", f.expr);
+    };
+    assert_eq!(call.args.len(), 2);
+    assert!(call.spread.is_some());
+
+    let Globals::ImplBlock(i) = &ast.globals[1] else {
+        panic!("expected an impl");
+    };
+    assert!(i.methods[0].args.variadic.is_some());
+
+    let Globals::FnDef(h) = &ast.globals[2] else {
+        panic!("expected a function");
+    };
+    let [Stmt::VarDecl(k), Stmt::VarDecl(l)] = h.stmts.as_slice() else {
+        panic!("expected two lets: {:#?}", h.stmts);
+    };
+    let biwac_ast::TypDecl::Typ(typ) = &k.typ else {
+        panic!("no type annotation: {:?}", k.typ);
+    };
+    assert!(
+        matches!(&typ.val, biwac_ast::TypReprVal::Fn(t) if t.variadic && t.args.len() == 2),
+        "{typ:?}"
+    );
+    assert!(
+        matches!(&l.init, Exprs::Primary(Primary::FnLiteral(lit)) if lit.variadic.is_some()),
+        "{:?}",
+        l.init
+    );
+}
+
+#[test]
+fn lowers_spread_in_novel_command() {
+    let src = "scene s(g: G) -> G {{\n    #let v = vec(\n        1,\n        xs...)\n    #endscene g\n}}\n";
+    let (_ast, errors) = lower(src);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+}

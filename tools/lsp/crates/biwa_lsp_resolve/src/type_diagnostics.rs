@@ -372,6 +372,23 @@ fn to_diagnostic(report: &TyErrorReport, interner: &IdentInterner) -> Option<(Sp
         )),
 
         // パッケージ横断のメタ情報の欠如であり、特定のソース位置に紐づかない。
+        TyError::FnVariadicMismatched(_, caller) => Some((
+            fn_ty_span(caller).clone(),
+            "Function types do not match: only one of them takes variadic arguments.".to_string(),
+        )),
+
+        TyError::SpreadToNonVariadic { span } => Some((
+            span.clone(),
+            "This function does not take variadic arguments.".to_string(),
+        )),
+
+        TyError::SpreadArgCount { fixed, found, span } => Some((
+            span.clone(),
+            format!(
+                "A spread must follow exactly {fixed} fixed argument(s), but {found} were given."
+            ),
+        )),
+
         TyError::MissingLangItem { .. } => None,
     }
 }

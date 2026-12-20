@@ -318,11 +318,15 @@ impl NovelCtx<'_> {
             id: VarIdKind::Fn(def_id),
             span: span.clone(),
         }));
+        let varargs_id = ctx.alloc_expr_id();
         let call = ctx.expr(Primary::Call(Call {
             callee: Box::new(callee),
             args,
             span: span.clone(),
+            spread: None,
+            varargs_id,
             target: OnceCell::new(),
+            varargs: OnceCell::new(),
         }));
 
         Some(Stmt::NovelSyscall(NovelSyscallStmt { call, span }))

@@ -35,12 +35,13 @@ impl<'src> NovelSourceStream<'src> {
                 )))
             }
             NCodeTkKind::MarkLPare => {
-                let (args, span) = self.consume_arguments()?;
+                let (args, spread, span) = self.consume_arguments()?;
 
                 self.consume_postfix_after_expression(Exprs::Primary(Primary::Call(CallExpr {
                     span: Span::merge(&expr.span(), &span),
                     callee: Box::new(expr),
                     args,
+                    spread,
                 })))
             }
             _ => Ok(expr),

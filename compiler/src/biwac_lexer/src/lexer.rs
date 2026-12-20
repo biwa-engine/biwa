@@ -319,6 +319,7 @@ pub(crate) fn pre_lex<'src>(
 /// `>>=` を `>>` と `=` に、`-->` を `->` の手前の `-` に切ってしまわないためである。
 const MARKS: &[(&str, TkKind<'static>)] = &[
     ("-->", TkKind::MarkSceneArrow),
+    ("...", TkKind::MarkEllipsis),
     ("<<=", TkKind::MarkShlAssign),
     (">>=", TkKind::MarkShrAssign),
     ("<=", TkKind::MarkLesEq),

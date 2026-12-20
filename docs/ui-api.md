@@ -165,20 +165,20 @@ fn main() -> Window[S] {
 - `Window`
   ウィンドウ。UIのrootとなるElement.
   - Properties:
-    - `children: Iterable[Page]`
+    - `pages: Page...` (可変長引数。`Window::new(scene_page, page1, page2)`)
     - `scene_page_id: String` property に設定されたPageに遷移するとfn on_new_game()
     - `on_event: fn(Event)`
 - `Page`
   ページ。Windowの子ElementはPageのリストである必要がある。
   page_id で区別され、Linkでページ遷移することができる
   - Properties:
-    - `children: Iterable[Element]`
+    - `children: Element...` (可変長引数。`Page::new("main", a, b)`)
     - `page_id: String`
 - `Layers`
   いくつかのレイヤー。
-  子 Element は syscall で渡された順に上のレイヤーに積み上がっていく。
+  子 Element は渡された順に上のレイヤーに積み上がっていく。
   - Properties:
-    - `children: Iterable[Element]`
+    - `children: Element...` (可変長引数。`Layers::new(下, 上)`)
 - `Box`
   領域を区切る最も基本的な Element.
   - Properties:
@@ -440,20 +440,22 @@ fn(
   // 子Element以外の引数も0個以上取れる
 ) -> UiElement;
 
-fn[C: Iterable[UiElement]](
-  children: C,
+// 子は可変長引数で渡す (`docs/varargs.md`)。可変長引数は最後なので、他の引数は前に置く。
+// 実行時に組み立てた列は展開して渡す (`Vertical::new(buttons...)`)。
+fn(
   // 子Element以外の引数も0個以上取れる
+  children: UiElement...
 ) -> UiElement;
 
 // UiPage を返す場合も同様
-fn[C: Iterable[UiElement]](
-  children: C,
+fn(
   // 子Element以外の引数も0個以上取れる
+  children: UiElement...
 ) -> UiPage;
 
-fn[C: Iterable[UiPage]](
-  children: C,
+fn(
   // 子Element以外の引数も0個以上取れる
+  pages: UiPage...
 ) -> Window;
 ```
 

@@ -92,6 +92,7 @@ fn lower_plain_arg_decl_list(
     children.eat_token(SyntaxKind::LParen);
 
     let mut args = Vec::new();
+    let mut variadic = None;
     while let Some(id_tok) = children.eat_token(SyntaxKind::Ident) {
         let id = intern_ident_token(mod_id, interner, &id_tok);
         children.eat_token(SyntaxKind::Colon);
@@ -106,13 +107,22 @@ fn lower_plain_arg_decl_list(
                 });
             }
         }
+        // 最後の引数の型の後ろの `...` は可変長引数。
+        if let Some(tok) = children.eat_token(SyntaxKind::Ellipsis) {
+            variadic = Some(token_span(mod_id, &tok));
+            break;
+        }
         if children.eat_token(SyntaxKind::Comma).is_none() {
             break;
         }
     }
     children.eat_token(SyntaxKind::RParen);
 
-    ArgDeclList { args, span }
+    ArgDeclList {
+        args,
+        variadic,
+        span,
+    }
 }
 
 fn lower_method_arg_decl_list(
@@ -129,6 +139,7 @@ fn lower_method_arg_decl_list(
     children.eat_token(SyntaxKind::Comma);
 
     let mut args = Vec::new();
+    let mut variadic = None;
     while let Some(id_tok) = children.eat_token(SyntaxKind::Ident) {
         let id = intern_ident_token(mod_id, interner, &id_tok);
         children.eat_token(SyntaxKind::Colon);
@@ -143,6 +154,11 @@ fn lower_method_arg_decl_list(
                 });
             }
         }
+        // 最後の引数の型の後ろの `...` は可変長引数。
+        if let Some(tok) = children.eat_token(SyntaxKind::Ellipsis) {
+            variadic = Some(token_span(mod_id, &tok));
+            break;
+        }
         if children.eat_token(SyntaxKind::Comma).is_none() {
             break;
         }
@@ -152,6 +168,7 @@ fn lower_method_arg_decl_list(
     Some(MethodArgDeclList {
         self_span,
         args,
+        variadic,
         span,
     })
 }
@@ -735,6 +752,7 @@ fn lower_scene_def(
             def_id: OnceCell::new(),
             args: biwac_ast::ArgDeclList {
                 args: Vec::new(),
+                variadic: None,
                 span: empty.clone(),
             },
             rtype: biwac_ast::RetTypRepr::Void(empty),

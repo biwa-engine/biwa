@@ -211,6 +211,12 @@ fn parse_function_arg_decl(p: &mut Parser) {
         p.expect(SyntaxKind::Ident);
         p.expect(SyntaxKind::Colon);
         parse_type_repr(p);
+        // 最後の引数の型の後ろの `...` は可変長引数。後ろに `,` は続かない。
+        if p.at(SyntaxKind::Ellipsis) {
+            p.skip_trivia();
+            p.bump();
+            break;
+        }
         if p.at(SyntaxKind::Comma) {
             p.skip_trivia();
             p.bump();
@@ -236,6 +242,12 @@ fn parse_method_arg_decl(p: &mut Parser) {
         p.expect(SyntaxKind::Ident);
         p.expect(SyntaxKind::Colon);
         parse_type_repr(p);
+        // 最後の引数の型の後ろの `...` は可変長引数。後ろに `,` は続かない。
+        if p.at(SyntaxKind::Ellipsis) {
+            p.skip_trivia();
+            p.bump();
+            break;
+        }
         if p.at(SyntaxKind::Comma) {
             p.skip_trivia();
             p.bump();
@@ -896,6 +908,12 @@ fn parse_type_repr(p: &mut Parser) {
             p.expect(SyntaxKind::LParen);
             while !p.at(SyntaxKind::RParen) && p.current_non_trivia() != SyntaxKind::Eof {
                 parse_type_repr(p);
+                // `fn(Int, String...)`: 最後の引数の型の後ろの `...` は可変長引数。
+                if p.at(SyntaxKind::Ellipsis) {
+                    p.skip_trivia();
+                    p.bump();
+                    break;
+                }
                 if p.at(SyntaxKind::Comma) {
                     p.skip_trivia();
                     p.bump();
@@ -1502,6 +1520,12 @@ fn parse_call_arg_list(p: &mut Parser) {
     p.expect(SyntaxKind::LParen);
     while !p.at(SyntaxKind::RParen) && p.current_non_trivia() != SyntaxKind::Eof {
         parse_delimited_expression(p);
+        // 最後の実引数の後ろの `...` は展開。後ろに `,` は続かない。
+        if p.at(SyntaxKind::Ellipsis) {
+            p.skip_trivia();
+            p.bump();
+            break;
+        }
         if p.at(SyntaxKind::Comma) {
             p.skip_trivia();
             p.bump();
@@ -1584,7 +1608,16 @@ fn parse_fn_literal(p: &mut Parser) {
             p.bump(); // :
             parse_type_repr(p);
         }
+        // 最後の引数の後ろの `...` は可変長引数。
+        let variadic = p.at(SyntaxKind::Ellipsis);
+        if variadic {
+            p.skip_trivia();
+            p.bump();
+        }
         p.finish_node();
+        if variadic {
+            break;
+        }
         if p.at(SyntaxKind::Comma) {
             p.skip_trivia();
             p.bump();

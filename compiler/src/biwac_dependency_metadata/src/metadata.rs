@@ -1856,6 +1856,8 @@ impl DepMetadata {
                     }
                     // scene かどうかも、依存側の値の作り方 (`scene_new`) を変えるのでインタフェースである。
                     h.write_u32(d.is_scene);
+                    // 可変長かどうかで呼ぶ側の渡し方が変わる。
+                    h.write_u32(d.variadic);
                 }
                 SymbolBody::Trait(d) => {
                     h.write_str("trait");
@@ -3092,6 +3094,7 @@ impl DepMetadata {
             // `impl_self_ty` は関連関数にも入るので、それだけでは区別できない。
             args,
             has_self,
+            variadic: fn_data.variadic != 0,
             impl_self_ty: self.impl_decode_impl_self_ty(fn_data, fn_sym_idx, pkg_id),
             rty,
             genargs,
@@ -3210,7 +3213,8 @@ impl DepMetadata {
                     PackageLocalDefId::new(ext_loc_gen_id(fn_sym_idx, ordinal)),
                 )))
             }
-            DiskTyKind::Fn => {
+            DiskTyKind::Fn | DiskTyKind::VariadicFn => {
+                let variadic = matches!(kind, DiskTyKind::VariadicFn);
                 // sym_id = 引数の数; genargs = [arg0, ..., argN, rty]
                 let arg_count = disk_ty.hdr.sym_id.0 as usize;
                 if arg_count + 1 > disk_ty.genargs.len() {
@@ -3232,6 +3236,7 @@ impl DepMetadata {
                     args,
                     rty: Box::new(rty),
                     genargs: vec![],
+                    variadic,
                 })
             }
         };
@@ -3550,7 +3555,11 @@ fn impl_encode_ty(
             ));
             DiskTy {
                 hdr: DiskTyHeader {
-                    kind: DiskTyKind::Fn as u32,
+                    kind: if ft.variadic {
+                        DiskTyKind::VariadicFn as u32
+                    } else {
+                        DiskTyKind::Fn as u32
+                    },
                     sym_id: DiskSymbolIndex(ft.args.len() as u32),
                     span,
                 },
@@ -3803,5 +3812,6 @@ fn impl_encode_fn_data(
         impl_self_ty: disk_impl_self_ty,
         host_export: DiskVec(host_export.map(|n| strings.push(n)).into_iter().collect()),
         is_scene: 0,
+        variadic: u32::from(signature.variadic),
     }
 }

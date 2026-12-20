@@ -129,6 +129,7 @@ impl TyCtx<'_> {
         let signature = FnSignature {
             args,
             has_self: false,
+            variadic: fty.variadic,
             impl_self_ty: None,
             rty: (*fty.rty).clone(),
             // 外側の定義のジェネリック引数と制限をそのまま引き継ぐ。

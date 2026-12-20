@@ -96,6 +96,8 @@ pub enum TypReprVal {
 pub struct FnTyp {
     pub args: Vec<TypRepr>,
     pub rty: Option<Box<TypRepr>>,
+    /// 最後の引数が可変長引数か (`fn(Int, String...) -> R`)。
+    pub variadic: bool,
 }
 
 /// Primitive(built-in) types like `Int`, `Uint`, `Float`, `Bool` ...

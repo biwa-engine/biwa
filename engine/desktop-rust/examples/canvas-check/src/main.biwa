@@ -49,10 +49,10 @@ fn main() {
       padding_top(percent(1.0)).
       padding_left(percent(2.0)).
       background_color(Color::new(0, 0, 0, 191));
-  let body: CheckUi = Layers::new(Vec::of(canvas.into())).push(message_area.into()).into();
-  let scene_page = ScenePage::new(canvas.canvas_id(), message_area.message_area_id(), Vec::of(body));
+  let body: CheckUi = Layers::new(canvas.into(), message_area.into()).into();
+  let scene_page = ScenePage::new(canvas.canvas_id(), message_area.message_area_id(), body);
   // Page を渡さないので、ScenePage がすぐに見え、`start_game` が `None` で呼ばれる。
-  Window::new(scene_page.on_load(start_game), Vec::new()).show();
+  Window::new(scene_page.on_load(start_game)).show();
 }
 
 fn start_game(window: WindowHandle, save: Option[SaveData]) {

@@ -122,6 +122,7 @@ impl<'src> NovelSourceStream<'src> {
         let _ = self.must_consume_next(vec![NCodeTkKindName::MarkLPare])?;
 
         let mut args = Vec::new();
+        let mut variadic = false;
         let mut end = loop {
             if let NCodeTokenOption::Some(t) = self.peek_token()?
                 && let NCodeTkKind::MarkRPare = t.kind
@@ -132,6 +133,14 @@ impl<'src> NovelSourceStream<'src> {
                     .clone();
             }
             args.push(self.consume_type_representaion()?);
+            // `fn(Int, String...)`: 最後の引数の型の後ろの `...` は可変長引数。
+            if self.opt_consume_ellipsis()?.is_some() {
+                variadic = true;
+                break self
+                    .must_consume_next(vec![NCodeTkKindName::MarkRPare])?
+                    .span
+                    .clone();
+            }
             let t = self
                 .must_consume_next(vec![NCodeTkKindName::MarkComma, NCodeTkKindName::MarkRPare])?;
             if let NCodeTkKind::MarkRPare = t.kind {
@@ -151,7 +160,11 @@ impl<'src> NovelSourceStream<'src> {
         };
 
         Ok(TypRepr {
-            val: TypReprVal::Fn(biwac_ast::FnTyp { args, rty }),
+            val: TypReprVal::Fn(biwac_ast::FnTyp {
+                args,
+                rty,
+                variadic,
+            }),
             span: biwac_span::Span::merge(&begin, &end),
         })
     }

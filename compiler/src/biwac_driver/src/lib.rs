@@ -1105,6 +1105,7 @@ mod tests {
             | "operators"
             | "trait_impl_by_args"
             | "for_loop"
+            | "varargs"
             | "trait_args_lib" => &["std"],
             "trait_args_user" => &["std", "trait_args_lib"],
             "fn_user" | "fn_user_scene" => &["std", "fn_lib"],
@@ -2413,6 +2414,40 @@ impl Q: Into[A] { fn into(self) -> A { A { v = 0 } } }",
         }
     }
 
+    /// 可変長引数と展開: 列を作る命令と lang item の呼び出しが出ること
+    /// (値は `[[host_export]]` の関数をホストから呼んで確かめる。`~/memo/biwa-variadic-args.md`)。
+    #[test]
+    fn variadic_arguments() {
+        ensure_fixture_deps("varargs");
+        let root = Path::new("../../assets/tests/varargs");
+        with_build_lock(|_| {
+            compile(
+                root.to_path_buf(),
+                BuildOptions {
+                    force_rebuild: true,
+                    emit_mir: false,
+                    target: biwac_base::Target::Wasm,
+                },
+            )
+            .expect("wasm build of varargs failed");
+        });
+
+        let dir = root
+            .join(biwac_base::BIWA_BUILD_DIRECTORY_NAME)
+            .join(biwac_base::Target::Wasm.build_subdir());
+        let wat = std::fs::read_to_string(dir.join("varargs.wat")).expect(".wat was not written");
+        for needle in [
+            "array.new_fixed",
+            "call $_ZN3std7varargs13va_from_arrayE",
+            "call $_ZN3std7varargs16va_from_iterableE",
+        ] {
+            assert!(
+                wat.contains(needle),
+                "`{needle}` is not in the output:\n{wat}"
+            );
+        }
+    }
+
     /// ループと関連型の誤りが報告されること。
     #[test]
     fn loop_and_associated_type_errors() {
@@ -2476,6 +2511,92 @@ impl C: It { type Item = Int; fn next(self) -> Option[Int] { None } }
         for (name, body, ok) in cases {
             let result = compile_snippet(
                 &format!("loops_{name}"),
+                &snippet_with(&format!("{prelude}{body}")),
+            );
+            assert_eq!(result.is_ok(), ok, "{name}: `{body}`");
+        }
+    }
+
+    /// 可変長引数と展開の誤りが報告されること。
+    #[test]
+    fn variadic_argument_errors() {
+        let prelude = "import std::collections::Vec;
+import std::varargs::VarArgs;
+import std::option::Option;
+fn sum(xs: Int...) -> Int { 0 }
+fn one(x: Int) -> Int { x }
+struct S {}
+";
+        // (名前, 本体, 通るか)
+        let cases = [
+            ("ok_values", "fn f() -> Int { sum(1, 2) + sum() }", true),
+            ("ok_spread", "fn f(xs: Int...) -> Int { sum(xs...) }", true),
+            (
+                "ok_spread_vec",
+                "fn f() -> Int { let v: Vec[Int] = Vec::vec(1); sum(v...) }",
+                true,
+            ),
+            (
+                "ok_fn_type",
+                "fn f() -> Int { let g: fn(Int...) -> Int = sum; g(1) }",
+                true,
+            ),
+            ("element_mismatch", "fn f() -> Int { sum(1, 2.0) }", false),
+            (
+                "spread_to_non_variadic",
+                "fn f(xs: Int...) -> Int { one(xs...) }",
+                false,
+            ),
+            (
+                "spread_mixed_with_values",
+                "fn f(xs: Int...) -> Int { sum(1, xs...) }",
+                false,
+            ),
+            (
+                "spread_of_wrong_element",
+                "fn f(xs: Float...) -> Int { sum(xs...) }",
+                false,
+            ),
+            (
+                "trailing_comma_after_spread",
+                "fn f(xs: Int...) -> Int { sum(xs...,) }",
+                false,
+            ),
+            ("variadic_not_last", "fn f(xs: Int..., y: Int) {}", false),
+            (
+                "trailing_comma_after_variadic",
+                "fn f(xs: Int...,) {}",
+                false,
+            ),
+            (
+                "variadic_type_outside_args",
+                "fn f() { let x: Int... = 1; }",
+                false,
+            ),
+            (
+                "fn_type_mismatch",
+                "fn f() { let g: fn(VarArgs[Int]) -> Int = sum; }",
+                false,
+            ),
+            (
+                "trait_impl_variadic_mismatch",
+                "trait T { fn t(self, xs: Int...); }\nimpl S: T { fn t(self, xs: VarArgs[Int]) {} }",
+                false,
+            ),
+            (
+                "host_export_variadic",
+                "[[host_export=\"vh\"]]\nfn h(xs: Int...) -> Int { 0 }",
+                false,
+            ),
+            (
+                "spread_to_variant",
+                "fn f(xs: Int...) { let o = Option::Some(xs...); }",
+                false,
+            ),
+        ];
+        for (name, body, ok) in cases {
+            let result = compile_snippet(
+                &format!("varargs_{name}"),
                 &snippet_with(&format!("{prelude}{body}")),
             );
             assert_eq!(result.is_ok(), ok, "{name}: `{body}`");

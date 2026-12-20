@@ -10,9 +10,9 @@ use std::collections::HashMap;
 
 use biwac_ast::{BinOperator, UnOperator};
 use biwac_hir::{
-    BlockExpr, BlockStmt, CallTarget, DecledVar, Expr, ExprId, ExprVal, FnBody, FnDef, FnSignature,
-    Literal, MethodTarget, NativeFnDef, NovelSceneDef, Pattern, PatternFields, Primary, Stmt, Ty,
-    TyKind, VarIdKind, Variable, VariantCtorFields,
+    BlockExpr, BlockStmt, CallTarget, DecledVar, DefinedTy, Expr, ExprId, ExprVal, FnBody, FnDef,
+    FnSignature, Literal, MethodTarget, NativeFnDef, NovelSceneDef, Pattern, PatternFields,
+    Primary, Stmt, Ty, TyKind, VarArgsPass, VarIdKind, Variable, VariantCtorFields,
 };
 use biwac_mir::{
     AggregateKind, BasicBlock, BasicBlockData, BinOp, Body, Callee, Const, GenArgs, Local,
@@ -607,6 +607,105 @@ impl<'a> BodyBuilder<'a> {
         (bb, out)
     }
 
+    /// 呼び出しの実引数を評価する。呼び先が可変長なら、可変長の部分を `VarArgs[T]` 1 つにする
+    /// (`docs/varargs.md`)。
+    ///
+    /// ```text
+    /// f(a, 1, 2)    _3 = array T [_1, _2]; call _4 = va_from_array[T](_3); call f(a, _4)
+    /// f(a, xs...)   (xs が VarArgs[T]) call f(a, xs)
+    /// f(a, v...)    (v が Vec[T] など) call _4 = va_from_iterable[C](v); call f(a, _4)
+    /// ```
+    fn lower_call_args(
+        &mut self,
+        bb: BasicBlock,
+        first: Option<Operand>,
+        call: &biwac_hir::Call,
+    ) -> (BasicBlock, Vec<Operand>) {
+        let (bb, mut args) = self.lower_args(bb, first.clone(), &call.args);
+        let Some(pass) = call.varargs.get().copied() else {
+            return (bb, args);
+        };
+        let span = call.span.clone();
+        let packed_ty = self
+            .expr_tys
+            .get(&call.varargs_id)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!("compiler bug: the variadic list type of a call is missing after inference")
+            });
+        let mut bb = bb;
+        match pass {
+            VarArgsPass::Spread => {}
+            VarArgsPass::SpreadIterable { from_iterable } => {
+                let iterable = args
+                    .pop()
+                    .expect("compiler bug: a spread call without arguments");
+                let va = self.new_local(packed_ty, span.clone());
+                let next = self.new_block();
+                self.terminate(
+                    bb,
+                    TerminatorKind::Call {
+                        callee: Callee::Direct {
+                            def_id: from_iterable,
+                            genargs: self.genargs_of(call.varargs_id),
+                        },
+                        args: vec![iterable],
+                        dest: Place::from_local(va),
+                        target: next,
+                    },
+                    span.clone(),
+                );
+                bb = next;
+                args.push(Operand::from_local(va));
+            }
+            VarArgsPass::Pack {
+                start,
+                array,
+                from_array,
+            } => {
+                let TyKind::Defined(dt) = &packed_ty.kind else {
+                    panic!("compiler bug: the variadic list type is not `VarArgs[T]`");
+                };
+                let elem = dt.genargs[0].clone();
+                // `args` の先頭には受け手 (`first`) が入っている。
+                let start = start + usize::from(first.is_some());
+                let values = args.split_off(start);
+                let array_ty = Ty::new(
+                    TyKind::Defined(DefinedTy {
+                        def_id: array,
+                        genargs: vec![elem.clone()],
+                    }),
+                    span.clone(),
+                );
+                let arr = self.new_local(array_ty, span.clone());
+                self.push_assign(
+                    bb,
+                    Place::from_local(arr),
+                    Rvalue::Array(elem, values),
+                    span.clone(),
+                );
+                let va = self.new_local(packed_ty, span.clone());
+                let next = self.new_block();
+                self.terminate(
+                    bb,
+                    TerminatorKind::Call {
+                        callee: Callee::Direct {
+                            def_id: from_array,
+                            genargs: self.genargs_of(call.varargs_id),
+                        },
+                        args: vec![Operand::from_local(arr)],
+                        dest: Place::from_local(va),
+                        target: next,
+                    },
+                    span.clone(),
+                );
+                bb = next;
+                args.push(Operand::from_local(va));
+            }
+        }
+        (bb, args)
+    }
+
     /// 無名関数の、持ち上げた関数への参照。
     ///
     /// 持ち上げた関数は外側 (この関数) のジェネリック引数を引き継いでいるので、
@@ -814,7 +913,7 @@ impl<'a> BodyBuilder<'a> {
                     // 呼び出し位置に書かれた型は推論で型引数を決めるために使うだけなので、
                     // ここまで来たら `call_genargs` に畳まれている。
                     CallTarget::Static(def_id) => {
-                        let (bb, args) = self.lower_args(bb, None, &c.args);
+                        let (bb, args) = self.lower_call_args(bb, None, c);
                         let callee = Callee::Direct {
                             def_id,
                             genargs: self.genargs_of(expr.id),
@@ -830,7 +929,7 @@ impl<'a> BodyBuilder<'a> {
                         else {
                             panic!("compiler bug: a trait item call without a trait item callee")
                         };
-                        let (bb, args) = self.lower_args(bb, None, &c.args);
+                        let (bb, args) = self.lower_call_args(bb, None, c);
                         let callee = Callee::TraitAssoc {
                             assoc,
                             self_ty: self_ty.clone(),
@@ -845,7 +944,7 @@ impl<'a> BodyBuilder<'a> {
                             panic!("compiler bug: a method call without a member access callee")
                         };
                         let (bb, receiver) = self.lower_operand(bb, &m.left);
-                        let (bb, args) = self.lower_args(bb, Some(receiver), &c.args);
+                        let (bb, args) = self.lower_call_args(bb, Some(receiver), c);
                         let genargs = self.genargs_of(expr.id);
                         let callee = match method {
                             MethodTarget::Direct(def_id) => Callee::Direct { def_id, genargs },
@@ -863,7 +962,7 @@ impl<'a> BodyBuilder<'a> {
                     // 関数型のメンバ (`self.on_click(e)`) ならメンバの場所がそのまま呼び先になる。
                     CallTarget::Value => {
                         let (bb, f) = self.lower_operand(bb, &c.callee);
-                        let (bb, args) = self.lower_args(bb, None, &c.args);
+                        let (bb, args) = self.lower_call_args(bb, None, c);
                         (bb, Callee::Indirect(f), args)
                     }
                 };

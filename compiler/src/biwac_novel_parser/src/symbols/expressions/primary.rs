@@ -13,6 +13,9 @@ use crate::{
 };
 
 // Primary = Literal | Identifier ( "(" ")" )? | "(" Exprs ")"
+
+/// 実引数の並び: (実引数, 展開の `...` の位置, 全体の位置)。
+type CallArguments = (Vec<Exprs>, Option<Span>, Span);
 impl<'src> NovelSourceStream<'src> {
     pub(super) fn consume_primary_expression(&mut self) -> Result<Exprs, NovelParseError> {
         // Primary = Literal | "(" Expr ")"
@@ -127,6 +130,7 @@ impl<'src> NovelSourceStream<'src> {
         let _ = self.must_consume_next(vec![NCodeTkKindName::MarkLPare])?;
 
         let mut args = Vec::new();
+        let mut variadic = None;
         loop {
             if let NCodeTokenOption::Some(t) = self.peek_token()?
                 && let NCodeTkKind::MarkRPare = t.kind
@@ -148,8 +152,17 @@ impl<'src> NovelSourceStream<'src> {
                 typ,
                 var_id: OnceCell::new(),
             });
-            let t = self
-                .must_consume_next(vec![NCodeTkKindName::MarkComma, NCodeTkKindName::MarkRPare])?;
+            // 最後の引数の後ろの `...` は可変長引数。`,` は続けられない。
+            if let Some(span) = self.opt_consume_ellipsis()? {
+                variadic = Some(span);
+                let _ = self.must_consume_next(vec![NCodeTkKindName::MarkRPare])?;
+                break;
+            }
+            let t = self.must_consume_next(vec![
+                NCodeTkKindName::MarkComma,
+                NCodeTkKindName::MarkRPare,
+                NCodeTkKindName::MarkEllipsis,
+            ])?;
             if let NCodeTkKind::MarkRPare = t.kind {
                 break;
             }
@@ -173,6 +186,7 @@ impl<'src> NovelSourceStream<'src> {
 
         Ok(FnLiteral {
             args,
+            variadic,
             rtype,
             stmts: Vec::new(),
             expr: Some(Box::new(expr)),
@@ -180,12 +194,18 @@ impl<'src> NovelSourceStream<'src> {
         })
     }
 
-    pub(super) fn consume_arguments(&mut self) -> Result<(Vec<Exprs>, Span), NovelParseError> {
+    /// 実引数の並び `( <式> ,* )`。最後の実引数の後ろの `...` は展開で、その後ろに `,` は書けない。
+    ///
+    /// 戻り値は (実引数, 展開の `...` の位置, 全体の位置)。
+    pub(super) fn consume_arguments(
+        &mut self,
+    ) -> Result<CallArguments, NovelParseError> {
         let begin = self
             .must_consume_next(vec![NCodeTkKindName::MarkLPare])?
             .span
             .clone();
         let mut args: Vec<Exprs> = vec![];
+        let mut spread = None;
 
         let span = loop {
             // 行が尽きたら閉じていない。継続トークン (`(` `,`) の後ろでは
@@ -207,6 +227,12 @@ impl<'src> NovelSourceStream<'src> {
             } else {
                 let expr = self.consume_delimited_expression()?;
                 args.push(expr);
+
+                if let Some(ellipsis) = self.opt_consume_ellipsis()? {
+                    spread = Some(ellipsis);
+                    let end = self.must_consume_next(vec![NCodeTkKindName::MarkRPare])?;
+                    break Span::merge(&begin, &end.span);
+                }
 
                 match self.peek_token()? {
                     NCodeTokenOption::Some(t) => {
@@ -235,7 +261,19 @@ impl<'src> NovelSourceStream<'src> {
             }
         };
 
-        Ok((args, span))
+        Ok((args, spread, span))
+    }
+
+    /// 次が `...` なら読み、その位置を返す。
+    pub(crate) fn opt_consume_ellipsis(&mut self) -> Result<Option<Span>, NovelParseError> {
+        if let NCodeTokenOption::Some(t) = self.peek_token()?
+            && let NCodeTkKind::MarkEllipsis = t.kind
+        {
+            let span = t.span.clone();
+            self.next_token()?;
+            return Ok(Some(span));
+        }
+        Ok(None)
     }
 
     fn consume_struct_members(

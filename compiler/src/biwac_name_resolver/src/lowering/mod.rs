@@ -17,6 +17,58 @@ use biwac_span::{DefIdKind, GenDefId, LocalGenDefId, TraitDefId, TyDefId, ValDef
 
 use crate::{ResolveError, resolving::def_collector::ImplCollector, visibility::ModuleParents};
 
+thread_local! {
+    /// lang item `varargs` (`VarArgs[T]`)。[`lower`] の間だけ入っている。
+    ///
+    /// 型表現を下ろす関数 ([`ty_kind_from_typ_repr`]) は文脈を持たない自由関数で呼び出し元も多いので、
+    /// 引数で回さずにここに置く。
+    static VARARGS_TY: std::cell::Cell<Option<TyDefId>> = const { std::cell::Cell::new(None) };
+    /// 可変長引数を下ろそうとしたが lang item `varargs` が無かった。
+    static VARARGS_MISSING: std::cell::Cell<Option<biwac_span::Span>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// 可変長引数の要素の型 `T` から、引数の型 `VarArgs[T]` を作る。
+///
+/// lang item が無ければ (std の無いパッケージ)、型を推論に任せ、[`lower`] がエラーを報告する。
+pub(crate) fn varargs_ty(elem: Ty) -> Ty {
+    let span = elem.span.clone();
+    match VARARGS_TY.with(|c| c.get()) {
+        Some(def_id) => Ty::new(
+            TyKind::Defined(DefinedTy {
+                def_id,
+                genargs: vec![elem],
+            }),
+            span,
+        ),
+        None => {
+            VARARGS_MISSING.with(|c| {
+                let prev = c.take();
+                c.set(prev.or(Some(span.clone())));
+            });
+            Ty::new(TyKind::Infer(biwac_hir::InferTy::Unknown), span)
+        }
+    }
+}
+
+/// [`VARARGS_TY`] を `lower` の間だけ設定する。
+struct VarArgsTyGuard;
+
+impl VarArgsTyGuard {
+    fn set(def_id: Option<TyDefId>) -> Self {
+        VARARGS_TY.with(|c| c.set(def_id));
+        VARARGS_MISSING.with(|c| c.set(None));
+        Self
+    }
+}
+
+impl Drop for VarArgsTyGuard {
+    fn drop(&mut self) {
+        VARARGS_TY.with(|c| c.set(None));
+        VARARGS_MISSING.with(|c| c.set(None));
+    }
+}
+
 pub(crate) fn lower(
     pkg_name: PackageName,
     pkg: &Pkg,
@@ -28,6 +80,11 @@ pub(crate) fn lower(
     lang_items: &biwac_lang_item::LangItemTable,
 ) -> Result<Hir, Vec<ResolveError>> {
     let mut errors = Vec::new();
+    let _varargs = VarArgsTyGuard::set(
+        lang_items
+            .get(&biwac_lang_item::LangItem::VarArgs)
+            .map(TyDefId::new),
+    );
 
     // 宣言の可視性を見える範囲に直すのに使う。
     let parents = ModuleParents::of(pkg);
@@ -79,6 +136,14 @@ pub(crate) fn lower(
 
     // Pass 4: lower native codes
     let native_codes = lower_native_codes(&pkg.root_module);
+
+    if VARARGS_MISSING.with(|c| c.take()).is_some() {
+        errors.push(ResolveError::LangItem(
+            biwac_lang_item::LangItemError::MissingDefinition {
+                item: biwac_lang_item::LangItem::VarArgs,
+            },
+        ));
+    }
 
     if !errors.is_empty() {
         return Err(errors);
@@ -286,8 +351,18 @@ pub(crate) fn ty_kind_from_typ_repr(typ: &TypRepr, self_typ: Option<&TyKind>) ->
             args: fn_typ
                 .args
                 .iter()
-                .map(|t| ty_from_typ_repr(t, self_typ))
+                .enumerate()
+                .map(|(i, t)| {
+                    let ty = ty_from_typ_repr(t, self_typ);
+                    // `fn(Int, String...)` の最後の引数の型は `VarArgs[String]`。
+                    if fn_typ.variadic && i + 1 == fn_typ.args.len() {
+                        varargs_ty(ty)
+                    } else {
+                        ty
+                    }
+                })
                 .collect(),
+            variadic: fn_typ.variadic,
             rty: Box::new(match &fn_typ.rty {
                 Some(rty) => ty_from_typ_repr(rty, self_typ),
                 // 戻り値の無い関数型。位置は型表現の末尾に置く。

@@ -9,12 +9,13 @@ Page も、ボタンを押したら何が起こるかも知らない。設計の
 
 ```biwa
 fn main() {
-    let scene_page = ScenePage::new(canvas.canvas_id(), message_area.message_area_id(), Vec::of(body)).
+    let scene_page = ScenePage::new(canvas.canvas_id(), message_area.message_area_id(), body).
         on_load(start_game);
-    Window::new(scene_page, Vec::new()).
-        push(Page::new("title", Vec::of(title_menu))).
-        push(Page::new("menu", Vec::of(menu)).on_load(refresh_slots)).
-        show();   // イベントを待ち続ける。閉じる要求で返る
+    Window::new(
+        scene_page,
+        Page::new("title", title_menu),
+        Page::new("menu", menu).on_load(refresh_slots)
+    ).show();   // イベントを待ち続ける。閉じる要求で返る
 }
 
 // ゲームの画面を見せたときに呼ばれる。

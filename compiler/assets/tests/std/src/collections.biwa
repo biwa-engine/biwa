@@ -4,6 +4,8 @@ import package::option::Option::None;
 import package::ops::Eq;
 import package::iter::Iterator;
 import package::iter::Iterable;
+import package::varargs::VarArgs;
+import package::varargs::copy_array;
 
 // 固定長の配列。
 //
@@ -93,14 +95,17 @@ impl[T] Vec[T] {
   // 空の Vec を作る。
   //
   // 要素の型が戻り値にしか現れないため、文脈から決められない場所では使えない (コンパイラの制限)。
-  // 引数から要素の型が決まる `of` ならどこでも書ける。
+  // `let v: Vec[Int] = Vec::new();` のように型を書くか、要素を渡す `vec` を使う。
   pub fn new() -> Self {
     Self { buf = Array::empty(), len = 0 }
   }
 
-  // 最初の 1 要素から作る。
-  pub fn of(value: T) -> Self {
-    Self { buf = Array::new(4, value), len = 1 }
+  // 要素を並べて作る。`import std::collections::Vec::vec;` して `vec(1, 2, 3)` と書く。
+  // 既にある列は展開して渡せる (`vec(xs...)`)。
+  //
+  // Makes a Vec from the given elements: `vec(1, 2, 3)`.
+  pub fn vec(values: T...) -> Self {
+    Self { buf = values.to_array(), len = values.len() }
   }
 
   // 値を後ろに足す。
@@ -141,6 +146,11 @@ impl[T] Vec[T] {
     } else {
       let _never: Uint = package::panic::abort();
     }
+  }
+
+  // 中身を写した、長さちょうどの `Array` (`va_from_iterable` が使う)。
+  pub(package) fn to_array(self) -> Array[T] {
+    copy_array(self.buf, self.len)
   }
 
   // 最後の値を取り除いて返す。空なら None。

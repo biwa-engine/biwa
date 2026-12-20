@@ -163,25 +163,31 @@ fn lower_ident_path_as_variable(
     Some(Exprs::Primary(Primary::Variable(Variable::Path(path))))
 }
 
+/// 実引数の並び。戻り値の 2 つ目は、最後の実引数が展開 `xs...` ならその `...` の位置。
 pub(crate) fn lower_call_arg_list(
     mod_id: ModId,
     interner: &mut IdentInterner,
     node: &SyntaxNode,
     errors: &mut Vec<LowerError>,
-) -> Vec<Exprs> {
+) -> (Vec<Exprs>, Option<Span>) {
     let mut children = Children::of(node);
     children.eat_token(SyntaxKind::LParen);
     let mut args = Vec::new();
+    let mut spread = None;
     while let Some(arg_node) = children.next_node() {
         if let Some(e) = lower_expr(mod_id, interner, &arg_node, errors) {
             args.push(e);
+        }
+        if let Some(tok) = children.eat_token(SyntaxKind::Ellipsis) {
+            spread = Some(token_span(mod_id, &tok));
+            break;
         }
         if children.eat_token(SyntaxKind::Comma).is_none() {
             break;
         }
     }
     children.eat_token(SyntaxKind::RParen);
-    args
+    (args, spread)
 }
 
 /// `PostfixExpr` の先頭の子 (呼び出し・`.` の対象になっている式) を lower する。
@@ -232,10 +238,11 @@ fn lower_postfix_expr(
         }));
 
         if let Some(args_node) = children.eat_node(SyntaxKind::CallArgList) {
-            let args = lower_call_arg_list(mod_id, interner, &args_node, errors);
+            let (args, spread) = lower_call_arg_list(mod_id, interner, &args_node, errors);
             return Some(Exprs::Primary(Primary::Call(CallExpr {
                 callee: Box::new(member_access),
                 args,
+                spread,
                 span,
             })));
         }
@@ -243,10 +250,11 @@ fn lower_postfix_expr(
     }
 
     if let Some(args_node) = children.eat_node(SyntaxKind::CallArgList) {
-        let args = lower_call_arg_list(mod_id, interner, &args_node, errors);
+        let (args, spread) = lower_call_arg_list(mod_id, interner, &args_node, errors);
         return Some(Exprs::Primary(Primary::Call(CallExpr {
             callee: Box::new(left),
             args,
+            spread,
             span,
         })));
     }
@@ -517,6 +525,7 @@ fn lower_fn_literal(
     children.eat_token(SyntaxKind::LParen);
 
     let mut args = Vec::new();
+    let mut variadic = None;
     while let Some(arg_node) = children.eat_node(SyntaxKind::FnLiteralArg) {
         let mut arg_children = Children::of(&arg_node);
         let id_tok = arg_children.eat_token(SyntaxKind::Ident)?;
@@ -532,6 +541,11 @@ fn lower_fn_literal(
             typ,
             var_id: std::cell::OnceCell::new(),
         });
+        // 最後の引数の後ろの `...` は可変長引数。
+        if let Some(tok) = arg_children.eat_token(SyntaxKind::Ellipsis) {
+            variadic = Some(token_span(mod_id, &tok));
+            break;
+        }
         children.eat_token(SyntaxKind::Comma);
     }
     children.eat_token(SyntaxKind::RParen);
@@ -548,6 +562,7 @@ fn lower_fn_literal(
 
     Some(FnLiteral {
         args,
+        variadic,
         rtype,
         stmts,
         expr: expr.map(Box::new),

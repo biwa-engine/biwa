@@ -198,6 +198,23 @@ pub enum TyError {
     MissingLangItem {
         item: biwac_lang_item::LangItem,
     },
+
+    /// 可変長の関数型と、そうでない関数型を同じとした (`fn(T...)` と `fn(VarArgs[T])`)。
+    FnVariadicMismatched(FnTy, FnTy),
+
+    /// 可変長でない関数の呼び出しに展開 `xs...` を書いた。
+    SpreadToNonVariadic {
+        span: Span,
+    },
+
+    /// 展開 `xs...` の前の実引数の数が、呼び先の固定の引数の数と合わない。
+    ///
+    /// 展開は可変長の部分の全部を表すので、普通の値と混ぜられない (`f(1, xs...)`)。
+    SpreadArgCount {
+        fixed: usize,
+        found: usize,
+        span: Span,
+    },
 }
 
 /// 型の名前引き表。
@@ -257,10 +274,20 @@ impl TyNames {
                 }
             }
             TyKind::Fn(fty) => {
+                let last = fty.args.len().wrapping_sub(1);
                 let args = fty
                     .args
                     .iter()
-                    .map(|a| self.render(&a.kind))
+                    .enumerate()
+                    .map(|(i, a)| match &a.kind {
+                        // 可変長引数 `VarArgs[T]` は `T...` と書く (書いたとおりに見せる)。
+                        TyKind::Defined(dt)
+                            if fty.variadic && i == last && dt.genargs.len() == 1 =>
+                        {
+                            format!("{}...", self.render(&dt.genargs[0].kind))
+                        }
+                        _ => self.render(&a.kind),
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!("fn({args}) -> {}", self.render(&fty.rty.kind))
@@ -730,6 +757,30 @@ impl BiwacError for TyErrorReport {
                     .print();
             }
 
+            TyError::FnVariadicMismatched(f1, f2) => {
+                let n1 = names.render(&TyKind::Fn(f1.clone()));
+                let n2 = names.render(&TyKind::Fn(f2.clone()));
+                ctx.diagnostic(format!("Function types `{n1}` and `{n2}` do not match."))
+                    .label(at(fn_ty_span(f2)), "only one of them takes variadic arguments")
+                    .note("`fn(T...)` is called with separate arguments, `fn(VarArgs[T])` with one list; they are different types")
+                    .print();
+            }
+
+            TyError::SpreadToNonVariadic { span } => {
+                ctx.diagnostic("This function does not take variadic arguments.")
+                    .label(at(span), "`...` spreads a list into variadic arguments")
+                    .print();
+            }
+
+            TyError::SpreadArgCount { fixed, found, span } => {
+                ctx.diagnostic(format!(
+                    "A spread must follow exactly {fixed} fixed argument(s), but {found} were given."
+                ))
+                .label(at(span), "this spread stands for all the variadic arguments")
+                .note("values and a spread cannot be mixed in the variadic part")
+                .print();
+            }
+
             TyError::MissingLangItem { item } => {
                 ctx.diagnostic(format!(
                     "The lang item `{}` is not provided by any package in the dependency graph.",
@@ -762,7 +813,9 @@ pub(crate) fn error_tys(error: &TyError) -> Vec<&Ty> {
         TyError::MatchOnNonEnum { ty, .. } | TyError::VariantOfAnotherEnum { ty, .. } => vec![ty],
         TyError::ReturnTypeRequired { rty } => vec![rty],
 
-        TyError::FnArgLenMismatched(f1, f2) | TyError::FnGenArgLenMismatched(f1, f2) => f1
+        TyError::FnArgLenMismatched(f1, f2)
+        | TyError::FnGenArgLenMismatched(f1, f2)
+        | TyError::FnVariadicMismatched(f1, f2) => f1
             .args
             .iter()
             .chain(std::iter::once(f1.rty.as_ref()))
@@ -784,6 +837,8 @@ pub(crate) fn error_tys(error: &TyError) -> Vec<&Ty> {
         | TyError::InvalidAssignOperation { .. }
         | TyError::InsufficientContext
         | TyError::TraitItemAsValue { .. }
+        | TyError::SpreadToNonVariadic { .. }
+        | TyError::SpreadArgCount { .. }
         | TyError::MissingLangItem { .. } => Vec::new(),
 
         TyError::TypeNotInferable { ty }

@@ -32,6 +32,11 @@ pub enum Rvalue {
     ///
     /// `match` はこれを `SwitchInt` の判別値に使う。
     Discriminant(Place),
+
+    /// 要素の型が `.0` の列 `Array[.0]` (lang item `array`) を、被演算子を並べて作る。
+    ///
+    /// 可変長引数の呼び出しが、可変長の部分をまとめるのに使う (wasm では `array.new_fixed`)。
+    Array(biwac_hir::Ty, Vec<Operand>),
 }
 
 /// 何を組み立てるか。

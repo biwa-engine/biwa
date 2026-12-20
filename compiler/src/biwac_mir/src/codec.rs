@@ -44,6 +44,7 @@
 //! ty 3 gen p0:7#0             # 型定義のジェネリック引数
 //! ty 4 locgen p0:11#1         # 関数のローカルジェネリック引数
 //! ty 5 fn 0 0 -> 1
+//! ty 7 fnv 0 1 -> 0           # 最後の引数が可変長引数の関数型 (`fn(Int, T...)`)
 //! ty 6 proj 4 p0:9 0          # <ty4 as p0:9>::(0 番目の関連型)。後ろに trait の型引数が続く
 //!
 //! ga 0                        # 空。呼び出しの大半はこれ
@@ -64,6 +65,7 @@
 //!   local 2 0
 //!   bb 0
 //!     _2 = add _1 _1
+//!     _3 = array 0 _1 _2 int:1                 # 要素の型が ty0 の列 (`array.new_fixed`)
 //!     call _0 = d p0:19 ga1 _1 _2 -> 1
 //!     call _0 = t p0:23 1 ga0 tg2,0 _1 -> 1   # trait 越し (self 型, 項目の型引数, trait の型引数)
 //!   bb 1
@@ -89,7 +91,7 @@ use biwac_hash::Hash64;
 
 use crate::Mir;
 
-pub const BIWAC_MIR_FORMAT_VERSION: u32 = 5;
+pub const BIWAC_MIR_FORMAT_VERSION: u32 = 6;
 
 pub const MIR_FILE_EXTENSION: &str = "biwamir";
 

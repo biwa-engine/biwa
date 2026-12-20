@@ -68,6 +68,8 @@ impl Variable {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FnLiteral {
     pub args: Vec<FnLiteralArg>,
+    /// 最後の引数が可変長引数 (`fn(xs: Int...) { .. }`) なら、その `...` の位置。
+    pub variadic: Option<Span>,
     /// `-> T` と書かれた戻り値の型。省略したら推論する (関数型 `fn(A)` の省略は Void だが、こちらは推論)。
     pub rtype: Option<crate::TypRepr>,
     pub stmts: Vec<Stmt>,
@@ -88,6 +90,8 @@ pub struct FnLiteralArg {
 pub struct CallExpr {
     pub callee: Box<Exprs>,
     pub args: Vec<Exprs>,
+    /// 最後の実引数が展開 (`f(xs...)`) なら、その `...` の位置。
+    pub spread: Option<Span>,
     pub span: Span,
 }
 

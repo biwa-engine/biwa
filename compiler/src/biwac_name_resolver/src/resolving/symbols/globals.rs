@@ -95,8 +95,23 @@ impl NameResolve<ImplResolveCtx<'_>> for biwac_ast::MethodDef {
     }
 }
 
+/// 可変長引数を書けない場所 (native 関数・scene・host export) に書いていればエラーにする。
+pub(crate) fn reject_variadic(
+    variadic: &Option<biwac_span::Span>,
+    place: &'static str,
+) -> Result<(), Vec<ResolveError>> {
+    match variadic {
+        Some(span) => Err(vec![ResolveError::VariadicNotAllowed {
+            place,
+            span: span.clone(),
+        }]),
+        None => Ok(()),
+    }
+}
+
 impl<C: ResolveCtx> NameResolve<C> for biwac_ast::NativeFnDef {
     fn resolve(&self, ctx: &C, def_collector: &mut DefCollector) -> Result<(), Vec<ResolveError>> {
+        reject_variadic(&self.args.variadic, "A native function")?;
         let ctx = FnResolveCtx::new(ctx, &self.genargs, false, &self.args.args, def_collector)?;
         fn_signature_resolve(&ctx, &self.args.args, &self.rtype)
     }
@@ -108,6 +123,7 @@ impl NameResolve<ImplResolveCtx<'_>> for biwac_ast::NativeMethodDef {
         ctx: &ImplResolveCtx<'_>,
         def_collector: &mut DefCollector,
     ) -> Result<(), Vec<ResolveError>> {
+        reject_variadic(&self.args.variadic, "A native method")?;
         let ctx = FnResolveCtx::new(ctx, &self.genargs, true, &self.args.args, def_collector)?;
         fn_signature_resolve(&ctx, &self.args.args, &self.rtype)
     }
@@ -393,6 +409,7 @@ impl NameResolve<ModuleResolveCtx<'_>> for biwac_ast::ImplBlock {
 
 impl<C: ResolveCtx> NameResolve<C> for biwac_ast::NovelScene {
     fn resolve(&self, ctx: &C, def_collector: &mut DefCollector) -> Result<(), Vec<ResolveError>> {
+        reject_variadic(&self.args.variadic, "A scene")?;
         let mut ctx = FnResolveCtx::new(ctx, &None, false, &self.args.args, def_collector)?;
 
         let mut errors = Vec::new();

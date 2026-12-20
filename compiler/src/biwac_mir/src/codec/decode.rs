@@ -250,7 +250,7 @@ impl Decoder<'_> {
             }
             "gen" => TyKind::Gen(self.parse_ty_genarg(toks.get(1).copied().unwrap_or(""))?),
             "locgen" => TyKind::LocGen(self.parse_fn_genarg(toks.get(1).copied().unwrap_or(""))?),
-            "fn" => {
+            "fn" | "fnv" => {
                 let Some(arrow) = toks.iter().position(|t| *t == "->") else {
                     return self.err("function type needs `->`");
                 };
@@ -266,6 +266,7 @@ impl Decoder<'_> {
                     // 呼び出しの実体化に使うのは Callee の genargs のほうで、
                     // 型としての FnTy にこれが要る場面が今は無い。
                     genargs: Vec::new(),
+                    variadic: toks[0] == "fnv",
                 })
             }
             other => return self.err(format!("unknown type kind `{other}`")),
@@ -571,6 +572,14 @@ impl Decoder<'_> {
         if head == "discr" {
             let place = self.parse_place(toks.get(1).copied().unwrap_or(""))?;
             return Ok(Rvalue::Discriminant(place));
+        }
+        if head == "array" {
+            let elem = self.ty_ref(toks.get(1).copied().unwrap_or(""))?;
+            let mut ops = Vec::new();
+            for t in toks.iter().skip(2) {
+                ops.push(self.parse_operand(t)?);
+            }
+            return Ok(Rvalue::Array(elem, ops));
         }
 
         // 演算子でも集約でもなければ、被演算子そのもの (Use)。

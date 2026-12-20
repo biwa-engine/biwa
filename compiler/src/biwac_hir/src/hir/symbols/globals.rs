@@ -91,6 +91,11 @@ pub struct FnSignature {
     /// (宣言の `Self` は実装の対象型そのものなので)。
     pub has_self: bool,
 
+    /// 最後の引数が可変長引数か (`fn f(xs: T...)`)。
+    ///
+    /// 真なら `args` の最後の型は `VarArgs[T]` (lang item `varargs`) である。
+    pub variadic: bool,
+
     /// この関数を持つ impl ブロックの対象型。
     ///
     /// `self` の型と違い、レシーバを取らない関連関数でも入る。

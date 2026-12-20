@@ -265,6 +265,8 @@ pub struct ArgDecl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArgDeclList {
     pub args: Vec<ArgDecl>,
+    /// 最後の引数が可変長引数 (`xs: T...`) なら、その `...` の位置。
+    pub variadic: Option<Span>,
     pub span: Span,
 }
 
@@ -272,6 +274,8 @@ pub struct ArgDeclList {
 pub struct MethodArgDeclList {
     pub self_span: Span,
     pub args: Vec<ArgDecl>,
+    /// 最後の引数が可変長引数 (`xs: T...`) なら、その `...` の位置。
+    pub variadic: Option<Span>,
     pub span: Span,
 }
 

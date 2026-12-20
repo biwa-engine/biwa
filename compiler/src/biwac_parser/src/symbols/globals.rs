@@ -714,6 +714,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                             def_id: OnceCell::new(),
                             args: biwac_ast::ArgDeclList {
                                 args: Vec::new(),
+                                variadic: None,
                                 span: empty.clone(),
                             },
                             rtype: RetTypRepr::Void(empty),
@@ -990,6 +991,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
             if let TkKind::MarkRPare = t.kind {
                 return Ok(ArgDeclList {
                     args,
+                    variadic: None,
                     span: Span::merge(&begin, &t.span),
                 });
             } else if let TkKind::Ident(arg) = &t.kind {
@@ -1005,6 +1007,19 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                     var_id: OnceCell::new(),
                 });
 
+                // 最後の引数の型の後ろの `...` は可変長引数。後ろに `,` は書けない。
+                if let Some(ellipsis) = self.opt_consume_ellipsis() {
+                    let end = self
+                        .must_consume_next(vec![TkKindName::MarkRPare])?
+                        .span
+                        .clone();
+                    return Ok(ArgDeclList {
+                        args,
+                        variadic: Some(ellipsis),
+                        span: Span::merge(&begin, &end),
+                    });
+                }
+
                 if let Some(t) = self.peek() {
                     if let TkKind::MarkComma = t.kind {
                         self.next();
@@ -1012,7 +1027,11 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                         continue;
                     } else {
                         return Err(ParseError::InvalidToken {
-                            expecteds: vec![TkKindName::MarkComma, TkKindName::MarkRPare],
+                            expecteds: vec![
+                                TkKindName::MarkComma,
+                                TkKindName::MarkRPare,
+                                TkKindName::MarkEllipsis,
+                            ],
                             found: t.to_owned().clone(),
                         });
                     }
@@ -1056,6 +1075,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
 
                 return Ok(FnOrMethod::Fn(ArgDeclList {
                     args,
+                    variadic: None,
                     span: Span::merge(&begin, &end),
                 }));
             }
@@ -1083,12 +1103,14 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                         return Ok(FnOrMethod::Method(MethodArgDeclList {
                             self_span,
                             args,
+                            variadic: None,
                             span: Span::merge(&begin, &t.span),
                         }));
                     }
                     None => {
                         return Ok(FnOrMethod::Fn(ArgDeclList {
                             args,
+                            variadic: None,
                             span: Span::merge(&begin, &t.span),
                         }));
                     }
@@ -1106,6 +1128,28 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                     var_id: OnceCell::new(),
                 });
 
+                // 最後の引数の型の後ろの `...` は可変長引数。後ろに `,` は書けない。
+                if let Some(ellipsis) = self.opt_consume_ellipsis() {
+                    let end = self
+                        .must_consume_next(vec![TkKindName::MarkRPare])?
+                        .span
+                        .clone();
+                    let span = Span::merge(&begin, &end);
+                    return Ok(match opt_self_span {
+                        Some(self_span) => FnOrMethod::Method(MethodArgDeclList {
+                            self_span,
+                            args,
+                            variadic: Some(ellipsis),
+                            span,
+                        }),
+                        None => FnOrMethod::Fn(ArgDeclList {
+                            args,
+                            variadic: Some(ellipsis),
+                            span,
+                        }),
+                    });
+                }
+
                 if let Some(t) = self.peek() {
                     if let TkKind::MarkComma = t.kind {
                         self.next();
@@ -1113,7 +1157,11 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                         continue;
                     } else {
                         return Err(ParseError::InvalidToken {
-                            expecteds: vec![TkKindName::MarkComma, TkKindName::MarkRPare],
+                            expecteds: vec![
+                                TkKindName::MarkComma,
+                                TkKindName::MarkRPare,
+                                TkKindName::MarkEllipsis,
+                            ],
                             found: t.to_owned().clone(),
                         });
                     }

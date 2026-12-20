@@ -270,11 +270,16 @@ impl Cx<'_> {
             id: VarIdKind::Fn(callee),
             span: span.clone(),
         }));
+        let varargs_id = ExprId::new(self.next);
+        self.next += 1;
         self.new_expr(Primary::Call(Call {
             callee: Box::new(callee),
             args,
             span,
+            spread: None,
+            varargs_id,
             target: OnceCell::new(),
+            varargs: OnceCell::new(),
         }))
     }
 
@@ -560,6 +565,8 @@ fn visit_expr(expr: &Expr, f: &mut impl FnMut(ExprId)) {
 fn visit_primary(primary: &Primary, f: &mut impl FnMut(ExprId)) {
     match primary {
         Primary::Call(c) => {
+            // 可変長引数に渡す列の型を記録するための番号も持っている。
+            f(c.varargs_id);
             visit_expr(&c.callee, f);
             c.args.iter().for_each(|a| visit_expr(a, f));
         }

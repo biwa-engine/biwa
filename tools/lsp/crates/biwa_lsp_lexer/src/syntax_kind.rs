@@ -72,6 +72,7 @@ pub enum SyntaxKind {
     ColonColon,   // ::
     Comma,        // ,
     Dot,          // .
+    Ellipsis,     // ...  (可変長引数・展開)
     Arrow,        // ->
     SceneArrow,   // -->  (scene の連結)
     FatArrow,     // =>

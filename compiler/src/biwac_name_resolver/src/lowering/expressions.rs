@@ -282,9 +282,16 @@ fn lower_fn_literal(
     errors: &mut Vec<ResolveError>,
 ) -> Option<Primary> {
     let mut args = Vec::with_capacity(f.args.len());
-    for arg in &f.args {
+    let last = f.args.len().wrapping_sub(1);
+    for (i, arg) in f.args.iter().enumerate() {
         let var_id = *arg.var_id.get()?;
         let ty = arg.typ.as_ref().map(|t| ctx.lower_ty(t));
+        // 可変長引数 `xs: T...` の型は `VarArgs[T]`。型を省略したもの (`xs...`) は型推論が `VarArgs[?]` にする。
+        let ty = if f.variadic.is_some() && i == last {
+            ty.map(super::varargs_ty)
+        } else {
+            ty
+        };
         ctx.declare_var(
             var_id,
             DecledVar {
@@ -325,6 +332,7 @@ fn lower_fn_literal(
 
     Some(Primary::Lambda(Lambda {
         args,
+        variadic: f.variadic.is_some(),
         rty,
         stmts,
         expr,
@@ -349,6 +357,9 @@ fn lower_call(
         call.callee.as_ref()
         && let Ok(DefIdKind::Variant(variant)) = def_id_kind_from_path(path)
     {
+        if let Some(span) = &call.spread {
+            errors.push(ResolveError::SpreadToVariant { span: span.clone() });
+        }
         let args = call
             .args
             .iter()
@@ -373,7 +384,10 @@ fn lower_call(
             callee: Box::new(callee?),
             args,
             span: call.span.clone(),
+            spread: call.spread.clone(),
+            varargs_id: ctx.alloc_expr_id(),
             target: OnceCell::new(),
+            varargs: OnceCell::new(),
         }))
     }
 }

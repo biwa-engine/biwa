@@ -77,6 +77,7 @@ pub enum NCodeTkKind {
     MarkShrAssign,         // >>=
     MarkComma,             // ,
     MarkDot,               // .
+    MarkEllipsis,          // ...
     MarkArrow,             // ->
     MarkSceneArrow,        // -->
     MarkColon,             // :
@@ -147,6 +148,7 @@ pub enum NCodeTkKindName {
     MarkShrAssign,       // >>=
     MarkComma,           // ,
     MarkDot,             // .
+    MarkEllipsis,        // ...
     MarkArrow,           // ->
     MarkSceneArrow,      // -->
     MarkColon,           // :
@@ -737,6 +739,7 @@ impl NCodeTkKind {
             Self::MarkShrAssign => NCodeTkKindName::MarkShrAssign,
             Self::MarkComma => NCodeTkKindName::MarkComma, // ,
             Self::MarkDot => NCodeTkKindName::MarkDot,     // .
+            Self::MarkEllipsis => NCodeTkKindName::MarkEllipsis, // ...
             Self::MarkArrow => NCodeTkKindName::MarkArrow, // ->
             Self::MarkSceneArrow => NCodeTkKindName::MarkSceneArrow, // -->
             Self::MarkColon => NCodeTkKindName::MarkColon, // :
@@ -951,6 +954,7 @@ impl NCodeTkKindName {
             Self::MarkShrAssign => ">>=",
             Self::MarkComma => ",",
             Self::MarkDot => ".",
+            Self::MarkEllipsis => "...",
             Self::MarkArrow => "->",
             Self::MarkSceneArrow => "-->",
             Self::MarkColon => ":",
@@ -972,6 +976,7 @@ impl Display for NCodeTkKindName {
 /// 地の文の待ち `>>` はここを通らない (地の文の行は式として字句解析しない)。
 const MARKS: &[(&str, NCodeTkKind)] = &[
     ("-->", NCodeTkKind::MarkSceneArrow),
+    ("...", NCodeTkKind::MarkEllipsis),
     ("<<=", NCodeTkKind::MarkShlAssign),
     (">>=", NCodeTkKind::MarkShrAssign),
     ("<=", NCodeTkKind::MarkLesEq),

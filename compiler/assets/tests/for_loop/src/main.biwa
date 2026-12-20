@@ -20,11 +20,7 @@ fn main() {
 }
 
 fn make() -> Vec[Int] {
-  let v = Vec::of(1);
-  v.push(2);
-  v.push(3);
-  v.push(4);
-  v
+  Vec::vec(1, 2, 3, 4)
 }
 
 // ---- for ----

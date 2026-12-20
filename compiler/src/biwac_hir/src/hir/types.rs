@@ -183,6 +183,12 @@ pub struct FnTy {
     pub rty: Box<Ty>,
 
     pub genargs: Vec<LocalGenDefId>,
+
+    /// 最後の引数が可変長引数か (`fn(Int, String...) -> R`)。
+    ///
+    /// 真なら `args` の最後は `VarArgs[T]` (lang item `varargs`) で、呼ぶ側は可変長の部分を
+    /// 列にまとめて渡す。`fn(T...)` と `fn(VarArgs[T])` は別の型である (`docs/varargs.md`)。
+    pub variadic: bool,
     // グローバルなシンボル(関数、関連関数、メソッド)として定義済みの関数が、
     // 引数や戻り値にジェネリック型が登場する(genargs内にそのLocalGenDefIdがあれば関数自体が多相である)ことを表すためにある
     // なお、ジェネリック引数宣言 genargs: Vec<LocalGenDefId> に登場するLocalGenDefIdが
@@ -328,6 +334,7 @@ impl TyKind {
                     .collect(),
                 rty: Box::new(fty.rty.embody_by_gen_ty_id(assigns)),
                 genargs: fty.genargs,
+                variadic: fty.variadic,
             }),
             Self::Defined(defined_ty) => Self::Defined(DefinedTy {
                 def_id: defined_ty.def_id,
@@ -376,6 +383,7 @@ impl TyKind {
                     .collect(),
                 rty: Box::new(fty.rty.embody_by_loc_gen_ty_id(assigns)),
                 genargs: fty.genargs,
+                variadic: fty.variadic,
             }),
             Self::Defined(defined_ty) => Self::Defined(DefinedTy {
                 def_id: defined_ty.def_id,
@@ -468,6 +476,7 @@ impl Ty {
                     .collect(),
                 rty: Box::new(f.rty.normalize_projections(lookup)),
                 genargs: f.genargs,
+                variadic: f.variadic,
             }),
             other => other,
         };
@@ -512,6 +521,7 @@ impl FnSignature {
                 args: self.args.iter().map(|arg| arg.ty.clone()).collect(),
                 rty: Box::new(self.rty.clone()),
                 genargs: self.genargs.iter().map(|g| g.def_id).collect(),
+                variadic: self.variadic,
             }),
             self.span.clone(),
         )
