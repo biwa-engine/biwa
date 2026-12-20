@@ -94,24 +94,6 @@ impl CharacterBiwa: CharacterBiwaBehavior {
     }
 }
 
-// ボタン (押すと `on_click` を呼ぶ Box)。
-fn button(text: String, color: Color, on_click: fn(WindowHandle, UiEvent[NoValue])) -> Box {
-    Box::new().
-        width(vw(30.0)).
-        height(vh(5.0)).
-        margin_top(vh(1.0)).
-        margin_bottom(vh(1.0)).
-        background_color(color).
-        corner_radius(vh(1.0)).
-        text(text).
-        text_size(vh(3.0)).
-        text_weight(700).
-        text_color(Color::white()).
-        text_align(TextAlign::Center).
-        justify(Justify::Center).
-        on_click(on_click)
-}
-
 // このサンプルゲームで統一的なデザインのボタン
 fn sample_button(text: String, on_click: fn(WindowHandle, UiEvent[NoValue])) -> Box {
     Box::new().
@@ -130,10 +112,6 @@ fn sample_button(text: String, on_click: fn(WindowHandle, UiEvent[NoValue])) -> 
         text_align(TextAlign::Center).
         justify(Justify::Center).
         on_click(on_click)
-}
-
-fn speeds() -> Vec[String] {
-    vec("遅い", "普通", "速い")
 }
 
 // 説明の文字。
@@ -230,79 +208,80 @@ fn load_slot(window: WindowHandle, slot: String) {
     }
 }
 
-// タイトル側の Page で流す BGM。ゲームが流していた BGM があれば止めて、初めから流す。
-fn play_title_bgm(window: WindowHandle) {
-    let bgm = window.sound().buses().bgm();
-    bgm.stop_all(ms(0));
-    let _playing = bgm.play(
-        Sound::new("sounds/bgm/Free_BGM_Tr13.mp3",
-            Volume::db(-4.0),
-            SoundPosition::center(),
-            SoundLoopRange::whole()),
-        SoundPlayback::forever());
-}
-
 // 唯一の entrypoint
 // アプリ起動時に一番最初に呼び出される
 // ウィンドウ生成を記述するべき
 fn main() {
-    let title_box = Horizontal::new(
-            Box::new().
-                width(vw(42.0)).
-                height(vw(10.0)).
-                text("Biwa Engine").
-                text_size(vw(6.0)).
-                line_height(1.4).
-                text_color(Color::white()).
+    let main_page = Page::new(
+        "main",
+        Vertical::new(
+            Horizontal::new(
+                Box::new().
+                    width(vw(42.0)).
+                    height(vw(10.0)).
+                    text("Biwa Engine").
+                    text_size(vw(6.0)).
+                    line_height(1.4).
+                    text_color(Color::white()).
+                    into(),
+                Box::new().
+                    width(vw(25.0)).
+                    height(vw(10.0)).
+                    text("- nightly version").
+                    text_size(vw(2.0)).
+                    line_height(5.0).
+                    text_color(Color::white()).
+                    into(),
+            ).
+                width(vw(80.0)).
                 into(),
             Box::new().
-                width(vw(25.0)).
-                height(vw(10.0)).
-                text("- nightly version").
-                text_size(vw(2.0)).
-                line_height(5.0).
+                width(vw(80.0)).
+                height(vw(6.0)).
+                text("サンプルゲーム").
+                text_size(vw(5.0)).
+                line_height(1.0).
                 text_color(Color::white()).
-                into()
+                margin_bottom(vh(10.0)).
+                into(),
+            Vertical::new(
+                sample_button(
+                    "NEW GAME",
+                    fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+                        window.load_scene_page(None);
+                    },
+                ).
+                    id("new game").
+                    border_width(vh(0.15)).
+                    border_color(Color::white()).
+                    into(),
+                sample_button(
+                    "LOAD",
+                    fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+                        window.load_page("load");
+                    },
+                ).
+                    id("load").
+                    into(),
+                sample_button(
+                    "CONFIG",
+                    fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+                        window.load_page("config");
+                    },
+                ).
+                    id("config").
+                    into(),
+            ).
+                width(vw(40.0)).
+                margin_left(vw(30.0)).
+                margin_top(vh(5.0)).
+                into(),
         ).
-        width(vw(80.0)).
-        into();
-    let title_box2 = Box::new().
-        width(vw(80.0)).
-        height(vw(6.0)).
-        text("サンプルゲーム").
-        text_size(vw(5.0)).
-        line_height(1.0).
-        text_color(Color::white()).
-        margin_bottom(vh(10.0)).
-        into();
-    let new_game = sample_button("NEW GAME", fn (window: WindowHandle, ev: UiEvent[NoValue]) {
-            window.load_scene_page(None);
-        }).
-        id("new game").
-        border_width(vh(0.15)).
-        border_color(Color::white()).
-        into();
-    let load_game = sample_button("LOAD", fn (window: WindowHandle, ev: UiEvent[NoValue]) {
-            window.load_page("load");
-        }).
-        id("load").
-        into();
-    let link_to_config = sample_button("CONFIG", fn (window: WindowHandle, ev: UiEvent[NoValue]) {
-            window.load_page("config");
-        }).
-        id("config").
-        into();
-    let main_menu_buttons = Vertical::new(new_game, load_game, link_to_config).
-        width(vw(40.0)).
-        margin_left(vw(30.0)).
-        margin_top(vh(5.0)).
-        into();
-    let main_menu = Vertical::new(title_box, title_box2, main_menu_buttons).
         width(vw(40.0)).
         margin_left(vw(5.0)).
         margin_top(vh(5.0)).
-        into();
-    let main_page = Page::new("main", main_menu).
+        into(),
+    ).
         on_load(fn (window: WindowHandle) {
             // タイトル側の Page (main・config・load) を行き来する間は、同じ BGM を途切れずに流し続ける。
             // 前が Page ならもう流れているので何もしない。起動した直後 (前が無い) か、
@@ -329,139 +308,172 @@ fn main() {
         background_image("images/background/uyuni.jpg");
   
     // config ページ
-    let link_to_main = sample_button("もどる", fn (window: WindowHandle, ev: UiEvent[NoValue]) {
-            window.load_page("main");
-        }).
-        margin_top(vh(5.0)).
-        id("config").
-        into();
-    // 入力 UI。BGM の音量は -30〜0 dB。他は値を横の文字に出すだけ。
-    let bgm_volume = Slider::new(-30.0, 0.0, 0.0).
-        id("bgm volume").
-        on_change(fn (window: WindowHandle, ev: UiEvent[Float]) {
-            let sound = window.sound();
-            sound.set_volumes(sound.volumes().with_bgm(Volume::db(ev.element().value())));
-        }).
-        height(vh(1.0)).
-        corner_radius(vh(0.5)).
-        into();
-    let check = Checkbox::new(FALSE).
-        id("check").
-        on_change(fn (window: WindowHandle, ev: UiEvent[Bool]) {
-            if ev.element().value() {
-                // 文字が決まっているなら、関数の値でも書ける。
-                window.get_element_by_id("check label").inspect(fn (e: UiHandle) { e.set_text("ON"); });
-            } else {
-                set_label(window, "check label", "OFF");
-            }
-        }).
-        size(vh(2.0)).
-        into();
-    let speed = RadioGroup::new(speeds(), 1).
-        id("speed").
-        on_change(fn (window: WindowHandle, ev: UiEvent[Uint]) {
-            if ev.element().value() == 0 {
-                set_label(window, "speed label", "遅いを選択中");
-                window.config().user().set_content_speed(ContentSpeed::text_per_sec(15.0));
-            } else {
-                if ev.element().value() == 1 {
-                    set_label(window, "speed label", "普通を選択中");
-                    window.config().user().set_content_speed(ContentSpeed::text_per_sec(30.0));
-                } else {
-                    set_label(window, "speed label", "速いを選択中");
-                    window.config().user().set_content_speed(ContentSpeed::text_per_sec(45.0));
-                }
-            }
-        }).
-        text_size(vw(1.2)).
-        into();
-    let count = NumberInput::new(3, 0, 10).
-        id("count").
-        text_size(vw(1.2)).
-        into();
-    let config_menu_inputs = Vertical::new(
-            label("BGM の音量"),
-            bgm_volume,
-            label("ON/OFF ボタン(副作用なし)"),
-            Horizontal::new(check, label_with_id("OFF", "check label")).align(Align::Center).margin_top(vh(2.0)).into(),
-            label("文字送りの速度"),
-            Horizontal::new(speed, label_with_id("普通を選択中", "speed label")).margin_top(vh(2.0)).into(),
-            label("数字入力(副作用なし)"),
-            count,
-            link_to_main
+    let config_page = Page::new(
+        "config",
+        Vertical::new(
+            heading("CONFIG"),
+            
+            // 入力 UI
+            Vertical::new(
+                // BGM の音量を -30〜0 dB で設定可能
+                label("BGM の音量"),
+                Slider::new(-30.0, 0.0, 0.0).
+                    id("bgm volume").
+                    on_change(fn (window: WindowHandle, ev: UiEvent[Float]) {
+                        let sound = window.sound();
+                        sound.set_volumes(sound.volumes().with_bgm(Volume::db(ev.element().value())));
+                    }).
+                    height(vh(1.0)).
+                    corner_radius(vh(0.5)).
+                    into(),
+
+                // ON/OFF のトグルボタン(特に副作用はない)
+                label("ON/OFF ボタン(副作用なし)"),
+                Horizontal::new(
+                    Checkbox::new(FALSE).
+                        id("check").
+                        on_change(fn (window: WindowHandle, ev: UiEvent[Bool]) {
+                            if ev.element().value() {
+                                // 文字が決まっているなら、関数の値でも書ける。
+                                window.get_element_by_id("check label").inspect(fn (e: UiHandle) { e.set_text("ON"); });
+                            } else {
+                                set_label(window, "check label", "OFF");
+                            }
+                        }).
+                        size(vh(2.0)).
+                        into(),
+                    label_with_id("OFF", "check label")).
+                        align(Align::Center).
+                        margin_top(vh(2.0),
+                ).
+                    into(),
+
+                // 文字送りの速度を選択可能
+                label("文字送りの速度"),
+                Horizontal::new(
+                    RadioGroup::new(vec("遅い", "普通", "速い"), 1).
+                        id("speed").
+                        on_change(fn (window: WindowHandle, ev: UiEvent[Uint]) {
+                            if ev.element().value() == 0 {
+                                set_label(window, "speed label", "遅いを選択中");
+                                window.config().user().set_content_speed(ContentSpeed::text_per_sec(15.0));
+                            } else {
+                                if ev.element().value() == 1 {
+                                    set_label(window, "speed label", "普通を選択中");
+                                    window.config().user().set_content_speed(ContentSpeed::text_per_sec(30.0));
+                                } else {
+                                    set_label(window, "speed label", "速いを選択中");
+                                    window.config().user().set_content_speed(ContentSpeed::text_per_sec(45.0));
+                                }
+                            }
+                        }).
+                        text_size(vw(1.2)).
+                        into(),
+                    label_with_id("普通を選択中", "speed label"),
+                ).
+                    margin_top(vh(2.0)).
+                    into(),
+
+                // 数字入力(特に副作用はない)
+                label("数字入力(副作用なし)"),
+                NumberInput::new(3, 0, 10).
+                    id("count").
+                    text_size(vw(1.2)).
+                    into(),
+
+                // タイトル画面に戻る
+                sample_button("もどる", fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+                    window.load_page("main");
+                }).
+                    margin_top(vh(5.0)).
+                    id("config").
+                    into(),
+            ).
+                width(vw(30.0)).
+                margin_left(vw(28.0)).
+                margin_top(vh(5.0)).
+                padding_left(vw(3.0)).
+                padding_right(vw(3.0)).
+                padding_top(vh(3.0)).
+                padding_bottom(vh(3.0)).
+                background_color(Color::new(0, 0, 0, 150)).
+                corner_radius(vh(1.0)).
+                into(),
         ).
-        width(vw(30.0)).
-        margin_left(vw(28.0)).
-        margin_top(vh(5.0)).
-        padding_left(vw(3.0)).
-        padding_right(vw(3.0)).
-        padding_top(vh(3.0)).
-        padding_bottom(vh(3.0)).
-        background_color(Color::new(0, 0, 0, 150)).
-        corner_radius(vh(1.0)).
-        into();
-    let config_menu = Vertical::new(heading("CONFIG"), config_menu_inputs).
-        width(vw(40.0)).
-        margin_left(vw(5.0)).
-        margin_top(vh(5.0)).
-        into();
-    let config_page = Page::new("config", config_menu).
+            width(vw(40.0)).
+            margin_left(vw(5.0)).
+            margin_top(vh(5.0)).
+            into(),
+    ).
         background_image("images/background/uyuni.jpg");
 
     // ロードの画面 (タイトルから)。スロットを押すと、そのセーブでゲームを始める。
     let load1: fn(WindowHandle, UiEvent[NoValue]) = fn (window: WindowHandle, ev: UiEvent[NoValue]) { load_slot(window, "slot1"); };
     let load2: fn(WindowHandle, UiEvent[NoValue]) = fn (window: WindowHandle, ev: UiEvent[NoValue]) { load_slot(window, "slot2"); };
     let load3: fn(WindowHandle, UiEvent[NoValue]) = fn (window: WindowHandle, ev: UiEvent[NoValue]) { load_slot(window, "slot3"); };
-    let load_page = Page::new("load", Vertical::new(
-                heading("LOAD"),
-                slot_button("load slot1", "load label 1", load1),
-                slot_button("load slot2", "load label 2", load2),
-                slot_button("load slot3", "load label 3", load3),
-                sample_button("もどる", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("main"); }).into()
-            ).
+    let load_page = Page::new(
+        "load",
+        Vertical::new(
+            heading("LOAD"),
+            slot_button("load slot1", "load label 1", load1),
+            slot_button("load slot2", "load label 2", load2),
+            slot_button("load slot3", "load label 3", load3),
+            sample_button("もどる", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("main"); }).into()
+        ).
             width(vw(70.0)).
             margin_left(vw(5.0)).
             margin_top(vh(5.0)).
-            into()).
+            into(),
+    ).
         background_image("images/background/uyuni.jpg").
         on_load(fn (window: WindowHandle) { refresh_slots(window, "load label "); });
 
     // ゲームの中のメニュー (ゲームの画面の手前に重なる)。セーブ・ロード・タイトルへ。
     // セーブのボタンの id (`slot1` など) を、そのままセーブの id に使う。
-    let on_save_slot: fn(WindowHandle, UiEvent[NoValue]) = fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+    let on_save_slot = fn (window: WindowHandle, ev: UiEvent[NoValue]) {
         window.save_slots().save_on_id(ev.element().id().unwrap());
         refresh_slots(window, "save label ");
     };
-    let menu_page = Page::new("menu", Vertical::new(
-                heading("MENU (押すとセーブ)"),
-                slot_button("slot1", "save label 1", on_save_slot),
-                slot_button("slot2", "save label 2", on_save_slot),
-                slot_button("slot3", "save label 3", on_save_slot),
-                sample_button("ゲームに戻る", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_scene_page(None); }).id("back to game").into(),
-                sample_button("ロード", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("game load"); }).id("game load").into(),
-                sample_button("タイトルへ", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.quit_game(); }).id("to title").into()
-            ).
+    let menu_page = Page::new(
+        "menu",
+        Vertical::new(
+            heading("MENU (押すとセーブ)"),
+            slot_button("slot1", "save label 1", on_save_slot),
+            slot_button("slot2", "save label 2", on_save_slot),
+            slot_button("slot3", "save label 3", on_save_slot),
+            sample_button("ゲームに戻る", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_scene_page(None); }).id("back to game").into(),
+            sample_button("ロード", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("game load"); }).id("game load").into(),
+            sample_button("タイトルへ", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.quit_game(); }).id("to title").into()
+        ).
             width(vw(70.0)).
             margin_left(vw(5.0)).
             margin_top(vh(3.0)).
-            into()).
+            into(),
+    ).
         background_color(Color::new(0, 0, 0, 200)).
-        on_load(fn (window: WindowHandle) { refresh_slots(window, "save label "); });
+        on_load(fn (window: WindowHandle) {
+            refresh_slots(window, "save label ");
+        });
 
     // ゲームの中のロード画面。
-    let game_load_page = Page::new("game load", Vertical::new(
-                heading("LOAD"),
-                slot_button("game load slot1", "game load label 1", load1),
-                slot_button("game load slot2", "game load label 2", load2),
-                slot_button("game load slot3", "game load label 3", load3),
-                sample_button("もどる", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("menu"); }).into()
-            ).
+    let game_load_page = Page::new(
+        "game load",
+        Vertical::new(
+            heading("LOAD"),
+            slot_button("game load slot1", "game load label 1", load1),
+            slot_button("game load slot2", "game load label 2", load2),
+            slot_button("game load slot3", "game load label 3", load3),
+            sample_button("もどる", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("menu"); }).into()
+        ).
             width(vw(70.0)).
             margin_left(vw(5.0)).
             margin_top(vh(3.0)).
-            into()).
+            into(),
+    ).
         background_color(Color::new(0, 0, 0, 200)).
-        on_load(fn (window: WindowHandle) { refresh_slots(window, "game load label "); });
+        on_load(fn (window: WindowHandle) {
+            refresh_slots(window, "game load label ");
+        });
 
     // scene ページ
     // 出力先の canvas, message_area の id を渡す必要がある
@@ -483,52 +495,66 @@ fn main() {
         background_color(Color::new(0, 0, 0, 191)).
         // 本文はゲームに同梱したフォント (Kiwi Maru) で出す。無い字は既定のゴシック体に落ちる。
         text_font(Font::new(FontFamily::from_file("fonts/KiwiMaru/KiwiMaru-Regular.ttf")));
-    // 右上のメニューのボタン。
-    let menu_button = Box::new().
-        width(vw(12.0)).
-        height(vh(5.0)).
-        margin_left(vw(86.0)).
-        margin_top(vh(2.0)).
-        background_color(Color::new(0, 0, 0, 150)).
-        id("menu").
-        text("MENU").
-        text_size(vh(3.0)).
-        text_color(Color::white()).
-        corner_radius(vh(1.0)).
-        text_align(TextAlign::Center).
-        justify(Justify::Center).
-        on_click(fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("menu"); }).
-        into();
-    let scene_page_body = Layers::new(scene_canvas.into(), scene_message_area.into(), menu_button).
-        into();
     let scene_page = ScenePage::new(
         scene_canvas.canvas_id(),
         scene_message_area.message_area_id(),
-        scene_page_body
-    ).on_load(fn (window: WindowHandle, save: Option[SaveData]) {
-        // タイトルの BGM を止める (ゲームの BGM は scene が流す)。
-        window.sound().buses().bgm().stop_all(ms(0));
+        Layers::new(
+            scene_canvas.into(),
+            scene_message_area.into(),
+            // 右上のメニューのボタン
+            Box::new().
+                width(vw(12.0)).
+                height(vh(5.0)).
+                margin_left(vw(86.0)).
+                margin_top(vh(2.0)).
+                background_color(Color::new(0, 0, 0, 150)).
+                id("menu").
+                text("MENU").
+                text_size(vh(3.0)).
+                text_color(Color::white()).
+                corner_radius(vh(1.0)).
+                text_align(TextAlign::Center).
+                justify(Justify::Center).
+                on_click(fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("menu"); }).
+                into(),
+        ).
+        into(),
+    ).
+        on_load(fn (window: WindowHandle, save: Option[SaveData]) {
+            // タイトルの BGM を止める (ゲームの BGM は scene が流す)。
+            window.sound().buses().bgm().stop_all(ms(0));
 
-        // ゲームの画面を見せたときに呼ばれる。
-        // ここでゲームを始め、終わったらタイトルに戻る。
-        match save {
-            Some(s) => {
-                match Game::load(window, s) {
-                    Some(g) => { g.exec(scenario); },
-                    None => {},
-                }
-            },
-            None => {
-                let g: MyGame = Game::new(window, "example", MyGameState {});
-                g.exec(scenario);
-            },
-        }
-        window.load_page("main");
-    });
+            // ゲームの画面を見せたときに呼ばれる。
+            // ここでゲームを始め、終わったらタイトルに戻る。
+            match save {
+                Some(s) => {
+                    match Game::load(window, s) {
+                        Some(g) => { g.exec(scenario); },
+                        None => {},
+                    }
+                },
+                None => {
+                    let g: MyGame = Game::new(window, "example", MyGameState {});
+                    g.exec(scenario);
+                },
+            }
+            window.load_page("main");
+        });
   
     // 設定 (文字の速さ・大きさ・色など) は Window に与える。省くと `Config::default()`。
     // Window の寿命のものなので、`Game` は `WindowHandle` 経由でこれを共有する。
-    Window::new(scene_page, main_page, config_page, load_page, menu_page, game_load_page).
+    Window::new(
+            // シーンのページ
+            scene_page,
+
+            // それ以外のページ
+            // 一番最初に指定している main_page が起動時に表示される
+            main_page,
+            config_page,
+            load_page,
+            menu_page,
+            game_load_page,
+        ).
         config(Config::new(DeveloperConfig::default())).
         text_font(Font::new(FontFamily::from_file("fonts/HackGen_v2.10.0/HackGen35-Regular.ttf"))).
         show();
