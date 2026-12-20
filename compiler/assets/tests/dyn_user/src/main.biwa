@@ -1,0 +1,25 @@
+// 依存パッケージ (`dyn_lib`) の trait object の API に、自分の型を渡す。
+
+import std::game::window::Window;
+import dyn_lib::Named;
+import dyn_lib::total;
+import dyn_lib::tag;
+import dyn_lib::erase_tag;
+import dyn_lib::shelf;
+
+fn main() {
+  Window::new().show();
+}
+
+struct Word { n: Int }
+
+impl Word: Named {
+  fn name_len(self) -> Int { self.n * 10 }
+}
+
+// 3 + 20 + 4 + 50 = 77
+[[host_export="dyn_cross"]]
+fn dyn_cross() -> Int {
+  let a: dyn Named = erase_tag(tag(4));
+  total(tag(3), Word { n = 2 }, a) + shelf(Word { n = 5 }).len()
+}

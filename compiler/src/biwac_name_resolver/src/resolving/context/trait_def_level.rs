@@ -76,6 +76,10 @@ impl<C: ResolveCtx> ResolveCtx for TraitDefResolveCtx<'_, C> {
     ) -> Result<(biwac_span::TraitDefId, u32, Vec<biwac_span::TraitDefId>), ResolveError> {
         self.ctx.lookup_assoc_ty(traits, name)
     }
+
+    fn trait_shape(&self, trait_def_id: biwac_span::TraitDefId) -> Option<(usize, usize)> {
+        self.ctx.trait_shape(trait_def_id)
+    }
 }
 
 impl<'ctx, C: ResolveCtx> TraitDefResolveCtx<'ctx, C> {

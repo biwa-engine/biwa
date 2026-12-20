@@ -85,6 +85,20 @@ impl<'src> NovelSourceStream<'src> {
                     })
                 } else if let NCodeTkKind::KwFn = t.kind {
                     self.consume_fn_type_representation()
+                } else if let NCodeTkKind::KwDyn = t.kind {
+                    // `dyn Trait` / `dyn Trait[A]` (trait object)。
+                    let begin = t.span.clone();
+                    self.next_token()?;
+                    let path = self.consume_qualified_identifier()?;
+                    let genargs = self.opt_consume_generic_args()?;
+                    let end = match &genargs {
+                        Some(g) if !g.is_empty() => g.last().unwrap().span.clone(),
+                        _ => path.span(),
+                    };
+                    Ok(TypRepr {
+                        val: TypReprVal::Dyn(biwac_ast::DynTyp { path, genargs }),
+                        span: biwac_span::Span::merge(&begin, &end),
+                    })
                 } else {
                     Err(NovelParseError::InvalidToken {
                         expecteds: vec![
@@ -93,6 +107,7 @@ impl<'src> NovelSourceStream<'src> {
                             NCodeTkKindName::KwBool,
                             NCodeTkKindName::Ident,
                             NCodeTkKindName::KwFn,
+                            NCodeTkKindName::KwDyn,
                         ],
 
                         found: Box::new(t.to_owned().clone()),

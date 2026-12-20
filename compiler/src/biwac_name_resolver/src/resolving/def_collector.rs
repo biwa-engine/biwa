@@ -617,6 +617,12 @@ impl DefCollector {
                 };
 
                 let self_ty = ictx.opt_self_ty().unwrap();
+                // trait object には impl を書けない (項目は下で番号だけ振って捨てる)。
+                if let TyKind::Dyn(_) = &self_ty {
+                    errors.push(ResolveError::ImplForDyn {
+                        span: impl_block.self_typ.span.clone(),
+                    });
+                }
                 // 関連アイテムの重複判定に使うジェネリック引数。
                 // 対象がエイリアスなら展開した型のものを使う (`alias_defs` を参照)。
                 let impl_genargs = match expand_alias_ty(&self_ty, &self.alias_defs) {
@@ -830,6 +836,12 @@ impl DefCollector {
             let impl_id = self.impl_collector.register_self_ty(self_ty.clone());
             impl_block.impl_id.set(impl_id).unwrap();
 
+            if let TyKind::Dyn(_) = &self_ty {
+                errors.push(ResolveError::ImplForDyn {
+                    span: impl_block.self_typ.span.clone(),
+                });
+                continue;
+            }
             let Some(canonical_id) = canonical_impl_target(&self_ty, &self.alias_canonical) else {
                 // 関数型など、impl の対象にならない型。
                 errors.push(ResolveError::ForeignTraitImpl {
@@ -1171,6 +1183,14 @@ pub(crate) fn expand_alias_ty(
             )),
             genargs: f.genargs.clone(),
             variadic: f.variadic,
+        }),
+        TyKind::Dyn(d) => TyKind::Dyn(biwac_hir::DynTy {
+            trait_def_id: d.trait_def_id,
+            genargs: d
+                .genargs
+                .iter()
+                .map(|a| Ty::new(expand_alias_ty(&a.kind, alias_defs), a.span.clone()))
+                .collect(),
         }),
         other => other.clone(),
     }

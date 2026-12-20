@@ -134,6 +134,27 @@ pub enum TyError {
         method: Box<Ident>,
     },
 
+    /// trait object の上で呼べない項目を呼んだ (`self` を取らない、`self` 以外に `Self` が現れる、
+    /// 項目自身のジェネリック引数を持つ)。その項目は vtable に載らない。
+    NotDispatchable {
+        ty: Box<Ty>,
+        method: Box<Ident>,
+    },
+
+    /// trait object にできない値を `dyn Trait` にしようとした (その trait を実装していない)。
+    NotCoercibleToDyn {
+        from: Box<Ty>,
+        to: Box<Ty>,
+        span: Span,
+    },
+
+    /// `dyn Trait` を `T: Trait` に渡そうとしたが、trait に dyn の上で呼べない項目があるので
+    /// `dyn Trait` は `Trait` を満たさない。
+    DynTraitNotSatisfied {
+        ty: Box<Ty>,
+        span: Span,
+    },
+
     /// ジェネリック引数に付いた制限が満たされていない。
     TraitBoundNotSatisfied {
         ty: Box<Ty>,
@@ -230,6 +251,8 @@ pub struct TyNames {
     pub gens: HashMap<u64, String>,
     /// 関連型の名前。(trait, 宣言順の位置) で引く。
     pub assoc_tys: HashMap<(biwac_span::TraitDefId, u32), String>,
+    /// trait の名前 (`dyn Trait` の表示と、trait object のエラーに使う)。
+    pub traits: HashMap<biwac_span::TraitDefId, String>,
 }
 
 impl TyNames {
@@ -273,6 +296,20 @@ impl TyNames {
                     format!("{name}[{genargs}]")
                 }
             }
+            TyKind::Dyn(d) => {
+                let name = self.trait_name(d.trait_def_id);
+                if d.genargs.is_empty() {
+                    format!("dyn {name}")
+                } else {
+                    let genargs = d
+                        .genargs
+                        .iter()
+                        .map(|g| self.render(&g.kind))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("dyn {name}[{genargs}]")
+                }
+            }
             TyKind::Fn(fty) => {
                 let last = fty.args.len().wrapping_sub(1);
                 let args = fty
@@ -293,6 +330,14 @@ impl TyNames {
                 format!("fn({args}) -> {}", self.render(&fty.rty.kind))
             }
         }
+    }
+
+    /// trait の名前。表に無ければ `<trait>`。
+    pub fn trait_name(&self, def_id: biwac_span::TraitDefId) -> String {
+        self.traits
+            .get(&def_id)
+            .cloned()
+            .unwrap_or_else(|| "<trait>".to_string())
     }
 
     fn gen_name(&self, value: u64) -> String {
@@ -616,6 +661,44 @@ impl BiwacError for TyErrorReport {
                     .print();
             }
 
+            TyError::NotDispatchable { ty, method } => {
+                let name = ident_str(&method.id);
+                let ty = names.render(&ty.kind);
+
+                ctx.diagnostic(format!("`{name}` cannot be called on `{ty}`."))
+                    .label(
+                        at(&method.span),
+                        "this item is not in the trait object's table",
+                    )
+                    .note(
+                        "only methods that take `self`, do not use `Self` elsewhere \
+                         and have no generic arguments of their own can be called on `dyn`",
+                    )
+                    .print();
+            }
+
+            TyError::NotCoercibleToDyn { from, to, span } => {
+                let from = names.render(&from.kind);
+                let to = names.render(&to.kind);
+
+                ctx.diagnostic(format!("`{from}` cannot be turned into `{to}`."))
+                    .label(at(span), format!("`{from}` does not implement the trait"))
+                    .print();
+            }
+
+            TyError::DynTraitNotSatisfied { ty, span } => {
+                let ty = names.render(&ty.kind);
+
+                ctx.diagnostic(format!("`{ty}` does not satisfy its own trait."))
+                    .label(at(span), format!("`{ty}` is used here"))
+                    .note(
+                        "a trait object satisfies its trait only when every item of the trait \
+                         can be called on it (methods taking `self`, without `Self` elsewhere \
+                         and without generic arguments of their own)",
+                    )
+                    .print();
+            }
+
             TyError::TraitItemAsValue { span } => {
                 ctx.diagnostic(
                     "A trait item reached through a generic type cannot be used as a value yet.",
@@ -806,7 +889,10 @@ pub(crate) fn error_tys(error: &TyError) -> Vec<&Ty> {
         | TyError::TraitBoundNotSatisfied { ty, .. }
         | TyError::BoundMethodAsValue { ty, .. }
         | TyError::NotAMethod { ty, .. }
+        | TyError::NotDispatchable { ty, .. }
+        | TyError::DynTraitNotSatisfied { ty, .. }
         | TyError::OccursCheckFailed { ty, .. } => vec![ty],
+        TyError::NotCoercibleToDyn { from, to, .. } => vec![from, to],
 
         TyError::TypeConfliced { t1, t2 } => vec![t1, t2],
         TyError::InvalidCast { from, to, .. } => vec![from, to],
@@ -848,6 +934,14 @@ pub(crate) fn error_tys(error: &TyError) -> Vec<&Ty> {
 }
 
 /// エラーが型そのものではなく [`TyDefId`] で抱えている型。
+/// エラーが名前を見せる trait。
+pub(crate) fn error_trait_def_ids(error: &TyError) -> Vec<biwac_span::TraitDefId> {
+    match error {
+        TyError::TraitBoundNotSatisfied { trait_def_id, .. } => vec![*trait_def_id],
+        _ => Vec::new(),
+    }
+}
+
 pub(crate) fn error_ty_def_ids(error: &TyError) -> Vec<TyDefId> {
     match error {
         TyError::StructLiteralAssignToInexsistentMember { def_id, .. } => vec![**def_id],

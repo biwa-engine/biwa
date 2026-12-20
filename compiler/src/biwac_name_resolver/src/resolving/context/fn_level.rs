@@ -154,6 +154,10 @@ impl<'ctx, C: ResolveCtx> ResolveCtx for FnResolveCtx<'ctx, C> {
     ) -> Result<(TraitDefId, u32, Vec<TraitDefId>), ResolveError> {
         self.ctx.lookup_assoc_ty(traits, name)
     }
+
+    fn trait_shape(&self, trait_def_id: TraitDefId) -> Option<(usize, usize)> {
+        self.ctx.trait_shape(trait_def_id)
+    }
 }
 
 impl<'ctx, C: ResolveCtx> FnResolveCtx<'ctx, C> {

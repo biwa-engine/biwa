@@ -267,6 +267,13 @@ pub enum Callee {
 
     /// 関数を保持する値を通した呼び出し。
     Indirect(Operand),
+
+    /// trait object のメソッドの呼び出し。第 1 引数が `dyn` の受け手で、
+    /// その vtable の `slot` 番目の関数を、受け手の元の値を `self` にして呼ぶ。
+    ///
+    /// 単相化だけが作る (受け手の型が `dyn` に決まった [`Callee::TraitAssoc`] から)。
+    /// `slot` は [`biwac_hir::TraitDef::vtable_items`] の並びでの位置。
+    Virtual { dyn_ty: Ty, slot: u32 },
 }
 
 impl Terminator {

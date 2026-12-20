@@ -136,6 +136,20 @@ pub enum TyKind {
     /// 基が具体の型なら、その型の trait impl の `type Name = ..` に正規化される
     /// ([`Ty::normalize_projections`])。基がジェネリック引数 (やその射影) なら単相化まで射影のまま残る。
     Proj(Box<ProjTy>),
+
+    /// trait object `dyn Trait[Args]` (`docs/trait-object.md`)。
+    ///
+    /// 値は「元の値」と「その型の trait の実装の表 (vtable)」の組で、
+    /// メソッドは実行時に表から引いて呼ぶ。関連型を持つ trait はまだ dyn にできない (名前解決が拒む)。
+    Dyn(DynTy),
+}
+
+/// [`TyKind::Dyn`] の中身。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DynTy {
+    pub trait_def_id: biwac_span::TraitDefId,
+    /// trait のジェネリック引数 (`dyn Into[String]` の `[String]`)。
+    pub genargs: Vec<Ty>,
 }
 
 /// [`TyKind::Proj`] の中身。
@@ -300,6 +314,14 @@ impl TyKind {
                     false
                 }
             }
+            (Self::Dyn(d1), Self::Dyn(d2)) => {
+                d1.trait_def_id == d2.trait_def_id
+                    && d1.genargs.len() == d2.genargs.len()
+                    && d1.genargs.iter().zip(&d2.genargs).all(|(t1, t2)| {
+                        t1.kind
+                            .is_duplicated_for_impl_genarg_with(&t2.kind, wildcard)
+                    })
+            }
             (Self::Gen(_), _) => true, // ジェネリック型がどちらかに含まれている時点で重複
             (_, Self::Gen(_)) => true,
             (Self::LocGen(_), _) => true,
@@ -354,6 +376,14 @@ impl TyKind {
                     .collect(),
                 assoc_index: p.assoc_index,
             })),
+            Self::Dyn(d) => Self::Dyn(DynTy {
+                trait_def_id: d.trait_def_id,
+                genargs: d
+                    .genargs
+                    .into_iter()
+                    .map(|t| t.embody_by_gen_ty_id(assigns))
+                    .collect(),
+            }),
             Self::Int
             | Self::Uint
             | Self::Float
@@ -403,6 +433,14 @@ impl TyKind {
                     .collect(),
                 assoc_index: p.assoc_index,
             })),
+            Self::Dyn(d) => Self::Dyn(DynTy {
+                trait_def_id: d.trait_def_id,
+                genargs: d
+                    .genargs
+                    .into_iter()
+                    .map(|t| t.embody_by_loc_gen_ty_id(assigns))
+                    .collect(),
+            }),
             Self::Int
             | Self::Uint
             | Self::Float
@@ -421,7 +459,12 @@ impl TyKind {
             Self::Float => Some(TyDefId::FLOAT_TY_DEF_ID),
             Self::Bool => Some(TyDefId::BOOL_TY_DEF_ID),
             Self::Void => Some(TyDefId::VOID_TY_DEF_ID),
-            Self::Gen(_) | Self::LocGen(_) | Self::Fn(_) | Self::Infer(_) | Self::Proj(_) => None,
+            Self::Gen(_)
+            | Self::LocGen(_)
+            | Self::Fn(_)
+            | Self::Infer(_)
+            | Self::Proj(_)
+            | Self::Dyn(_) => None,
         }
     }
 }
@@ -478,6 +521,14 @@ impl Ty {
                 genargs: f.genargs,
                 variadic: f.variadic,
             }),
+            TyKind::Dyn(d) => TyKind::Dyn(DynTy {
+                trait_def_id: d.trait_def_id,
+                genargs: d
+                    .genargs
+                    .into_iter()
+                    .map(|t| t.normalize_projections(lookup))
+                    .collect(),
+            }),
             other => other,
         };
         Ty { kind, span }
@@ -489,6 +540,7 @@ impl Ty {
             TyKind::Proj(_) => true,
             TyKind::Defined(dt) => dt.genargs.iter().any(Ty::contains_proj),
             TyKind::Fn(f) => f.args.iter().any(Ty::contains_proj) || f.rty.contains_proj(),
+            TyKind::Dyn(d) => d.genargs.iter().any(Ty::contains_proj),
             _ => false,
         }
     }

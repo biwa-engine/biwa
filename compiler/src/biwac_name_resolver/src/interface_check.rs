@@ -594,8 +594,21 @@ impl Checker<'_> {
                     self.check_ty(owner, r);
                 }
             }
-            TypReprVal::Defined(d) => {
-                if let Some(segment) = d.path.segments.last()
+            TypReprVal::Dyn(d) => self.check_path_and_args(owner, &d.path, &d.genargs),
+            TypReprVal::Defined(d) => self.check_path_and_args(owner, &d.path, &d.genargs),
+        }
+    }
+
+    /// パスの指すもの (型・trait) が持ち主以上に見えるか。型引数の中も辿る。
+    fn check_path_and_args(
+        &mut self,
+        owner: &Owner,
+        path: &biwac_ast::Path,
+        genargs: &Option<Vec<TypRepr>>,
+    ) {
+        {
+            {
+                if let Some(segment) = path.segments.last()
                     && let Some(PathSegmentResolution::Ok(kind)) = segment.resolved_id.get()
                     && let Some(used_eff) = self.eff.of(kind)
                     && !self.scopes.covers_all(&used_eff, &owner.eff)
@@ -605,10 +618,10 @@ impl Checker<'_> {
                         item_scope: owner.eff.widest(),
                         used: segment.ident.clone(),
                         used_scope: used_eff.widest(),
-                        span: d.path.span(),
+                        span: path.span(),
                     });
                 }
-                for g in d.genargs.iter().flatten() {
+                for g in genargs.iter().flatten() {
                     self.check_ty(owner, g);
                 }
             }

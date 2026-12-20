@@ -28,9 +28,9 @@ use biwac_base::{IdentInterner, InternedIdent, PackageId};
 use biwac_dependency_metadata::DepMetadata;
 use biwac_hir::{DefinedTy, FnTy, Hir, Ty, TyDefKind, TyKind};
 use biwac_mir::{
-    Body, Callee, Const, GenArgs, InstanceKey, Mir, MirItem, MonoInstance, MonoMir, MonoTyDef,
-    MonoTyDefKind, MonoVariant, NativeItem, Operand, Place, PlaceElem, Rvalue, StatementKind,
-    StringPool, TerminatorKind, TyInstanceKey,
+    Body, Callee, Const, GenArgs, InstanceKey, Mir, MirItem, MonoDynTy, MonoInstance, MonoMir,
+    MonoTyDef, MonoTyDefKind, MonoVTable, MonoVariant, NativeItem, Operand, Place, PlaceElem,
+    Rvalue, StatementKind, StringPool, TerminatorKind, TyInstanceKey,
 };
 use biwac_span::{LocalGenDefId, TyDefId, ValDefId};
 
@@ -147,6 +147,12 @@ struct Collector<'a> {
     seen_types: HashSet<TyInstanceKey>,
     ty_worklist: Vec<TyInstanceKey>,
 
+    /// trait object の型と vtable (`docs/trait-object.md`)。
+    dyn_tys: Vec<MonoDynTy>,
+    vtables: Vec<MonoVTable>,
+    /// trait の定義のキャッシュ (依存のものは `.biwameta` から作るので高い)。
+    trait_defs: HashMap<biwac_span::TraitDefId, Option<biwac_hir::TraitDef>>,
+
     errors: Vec<MonoError>,
 }
 
@@ -169,6 +175,9 @@ impl<'a> Collector<'a> {
             types: Vec::new(),
             seen_types: HashSet::new(),
             ty_worklist: Vec::new(),
+            dyn_tys: Vec::new(),
+            vtables: Vec::new(),
+            trait_defs: HashMap::new(),
             errors: Vec::new(),
         }
     }
@@ -238,6 +247,8 @@ impl<'a> Collector<'a> {
             strings: self.strings,
             entry,
             module_natives,
+            dyn_tys: self.dyn_tys,
+            vtables: self.vtables,
         })
     }
 
@@ -430,6 +441,33 @@ impl<'a> Collector<'a> {
                             .map(|t| self.subst_ty(t, subst))
                             .collect();
 
+                        // 受け手が trait object なら、実装は実行時に vtable から引く。
+                        if let TyKind::Dyn(_) = &concrete.kind {
+                            return TerminatorKind::Call {
+                                callee: match self.vtable_slot(*assoc) {
+                                    Some(slot) => Callee::Virtual {
+                                        dyn_ty: concrete,
+                                        slot,
+                                    },
+                                    None => {
+                                        self.errors.push(MonoError::UnresolvedTraitCall { caller });
+                                        Callee::TraitAssoc {
+                                            assoc: *assoc,
+                                            self_ty: concrete,
+                                            genargs: item_genargs,
+                                            trait_genargs,
+                                        }
+                                    }
+                                },
+                                args: args
+                                    .iter()
+                                    .map(|a| self.subst_operand(a, subst, owner))
+                                    .collect(),
+                                dest: self.subst_place(dest, subst),
+                                target: *target,
+                            };
+                        }
+
                         match self.resolve_trait_assoc(
                             *assoc,
                             &concrete,
@@ -456,6 +494,10 @@ impl<'a> Collector<'a> {
                     // 呼び先の実体は、関数への参照 (`Const::FnDef`) を作った所で
                     // 作られている (`subst_operand`)。
                     Callee::Indirect(op) => Callee::Indirect(self.subst_operand(op, subst, owner)),
+                    Callee::Virtual { dyn_ty, slot } => Callee::Virtual {
+                        dyn_ty: self.subst_ty(dyn_ty, subst),
+                        slot: *slot,
+                    },
                 };
                 TerminatorKind::Call {
                     callee,
@@ -697,6 +739,17 @@ impl<'a> Collector<'a> {
             ),
             // 射影の中の型は `subst_place` が置き換える。
             Rvalue::Discriminant(place) => Rvalue::Discriminant(self.subst_place(place, subst)),
+            Rvalue::DynCoerce(o, src, dyn_ty) => {
+                let o = self.subst_operand(o, subst, owner);
+                let src = self.subst_ty(src, subst);
+                let dyn_ty = self.subst_ty(dyn_ty, subst);
+                // `T := dyn Trait` で、元の値が既に trait object になった。
+                if let TyKind::Dyn(_) = &src.kind {
+                    return Rvalue::Use(o);
+                }
+                self.register_vtable(&src, &dyn_ty);
+                Rvalue::DynCoerce(o, src, dyn_ty)
+            }
             // 列の型 `Array[要素]` は代入先の局所変数の型として実体化される。
             Rvalue::Array(elem, ops) => Rvalue::Array(
                 self.subst_ty(elem, subst),
@@ -775,9 +828,139 @@ impl<'a> Collector<'a> {
                     None => TyKind::Proj(Box::new(p)),
                 }
             }
+            TyKind::Dyn(d) => {
+                let d = biwac_hir::DynTy {
+                    trait_def_id: d.trait_def_id,
+                    genargs: d.genargs.iter().map(|g| self.subst_ty(g, subst)).collect(),
+                };
+                let ty = Ty::new(TyKind::Dyn(d), ty.span.clone());
+                self.register_dyn_ty(&ty);
+                return ty;
+            }
             other => other.clone(),
         };
         Ty::new(kind, ty.span.clone())
+    }
+
+    // ---- trait object ----
+
+    fn trait_def(&mut self, id: biwac_span::TraitDefId) -> Option<biwac_hir::TraitDef> {
+        if let Some(def) = self.trait_defs.get(&id) {
+            return def.clone();
+        }
+        let def = if id.pkg().is_self() {
+            self.hir.traits.get(&id).cloned()
+        } else {
+            self.dep_of(id.pkg()).and_then(|(meta, _)| {
+                meta.get_ext_trait_def(id.local_idx(), id.pkg(), self.interner)
+            })
+        };
+        self.trait_defs.insert(id, def.clone());
+        def
+    }
+
+    /// trait の項目の、vtable での位置 (slot)。vtable に載らない項目なら `None`。
+    fn vtable_slot(&mut self, assoc: biwac_span::TraitAssocDefId) -> Option<u32> {
+        let (trait_def_id, index) = if assoc.pkg().is_self() {
+            let owner = self.hir.trait_assoc_owners.get(&assoc)?;
+            (owner.trait_def_id, owner.index)
+        } else {
+            let (meta, _) = self.dep_of(assoc.pkg())?;
+            let (trait_sym, index) = meta.trait_assoc_owner(assoc.local_idx())?;
+            (
+                biwac_span::TraitDefId::new(biwac_span::DefId::new(
+                    assoc.pkg(),
+                    biwac_span::PackageLocalDefId::new(trait_sym),
+                )),
+                index,
+            )
+        };
+        let def = self.trait_def(trait_def_id)?;
+        def.vtable_items()
+            .iter()
+            .position(|i| *i == index as usize)
+            .map(|p| p as u32)
+    }
+
+    /// 具体の `dyn` の型を登録し、vtable の各項目のシグニチャを作る。
+    fn register_dyn_ty(&mut self, ty: &Ty) {
+        let TyKind::Dyn(d) = &ty.kind else {
+            return;
+        };
+        if !is_concrete(ty) || self.dyn_tys.iter().any(|t| t.ty == *ty) {
+            return;
+        }
+        // 先に場所を取っておく (シグニチャの中に同じ `dyn` が現れても止まるように)。
+        let index = self.dyn_tys.len();
+        self.dyn_tys.push(MonoDynTy {
+            ty: ty.clone(),
+            methods: Vec::new(),
+        });
+        let Some(def) = self.trait_def(d.trait_def_id) else {
+            return;
+        };
+        let assigns: HashMap<biwac_span::GenDefId, TyKind> = def
+            .genargs
+            .iter()
+            .zip(&d.genargs)
+            .map(|(g, t)| (*g, t.kind.clone()))
+            .collect();
+        let empty = HashMap::new();
+        let mut methods = Vec::new();
+        for i in def.vtable_items() {
+            let sig = &def.items[i].signature;
+            let args = sig
+                .explicit_args()
+                .iter()
+                .map(|a| {
+                    let t = a.ty.clone().embody_by_gen_ty_id(&assigns);
+                    self.subst_ty(&t, &empty)
+                })
+                .collect();
+            let rty = sig.rty.clone().embody_by_gen_ty_id(&assigns);
+            let rty = self.subst_ty(&rty, &empty);
+            methods.push((args, rty));
+        }
+        self.dyn_tys[index].methods = methods;
+    }
+
+    /// 値の型 `src` を `dyn_ty` にするための vtable を登録し、実装の実体を作らせる。
+    fn register_vtable(&mut self, src: &Ty, dyn_ty: &Ty) {
+        if self
+            .vtables
+            .iter()
+            .any(|v| v.src == *src && v.dyn_ty == *dyn_ty)
+        {
+            return;
+        }
+        let TyKind::Dyn(d) = &dyn_ty.kind else {
+            return;
+        };
+        let Some(def) = self.trait_def(d.trait_def_id) else {
+            return;
+        };
+        let mut methods = Vec::new();
+        for i in def.vtable_items() {
+            let assoc = def.items[i].def_id;
+            match self.resolve_trait_assoc(assoc, src, &d.genargs, &Vec::new()) {
+                Some((def_id, genargs)) => {
+                    let key = InstanceKey::new(def_id, genargs);
+                    self.fn_worklist.push(key.clone());
+                    methods.push(key);
+                }
+                None => {
+                    self.errors.push(MonoError::UnresolvedTraitCall {
+                        caller: ValDefId::new(assoc.def_id()),
+                    });
+                    return;
+                }
+            }
+        }
+        self.vtables.push(MonoVTable {
+            src: src.clone(),
+            dyn_ty: dyn_ty.clone(),
+            methods,
+        });
     }
 
     /// 関連型の射影を、具体の基の型の trait impl の `type X = ..` から引く。
@@ -926,6 +1109,19 @@ impl<'a> Collector<'a> {
                 genargs: f.genargs.clone(),
                 variadic: f.variadic,
             }),
+            TyKind::Dyn(d) => {
+                let d = biwac_hir::DynTy {
+                    trait_def_id: d.trait_def_id,
+                    genargs: d
+                        .genargs
+                        .iter()
+                        .map(|g| self.subst_ty_gen(g, subst))
+                        .collect(),
+                };
+                let ty = Ty::new(TyKind::Dyn(d), ty.span.clone());
+                self.register_dyn_ty(&ty);
+                return ty;
+            }
             other => other.clone(),
         };
         Ty::new(kind, ty.span.clone())
@@ -939,6 +1135,7 @@ fn is_concrete(ty: &Ty) -> bool {
         TyKind::Gen(_) | TyKind::LocGen(_) | TyKind::Infer(_) | TyKind::Proj(_) => false,
         TyKind::Defined(dt) => dt.genargs.iter().all(is_concrete),
         TyKind::Fn(f) => f.args.iter().all(is_concrete) && is_concrete(&f.rty),
+        TyKind::Dyn(d) => d.genargs.iter().all(is_concrete),
     }
 }
 
@@ -958,6 +1155,14 @@ fn match_ty(pattern: &Ty, concrete: &Ty, out: &mut HashMap<LocalGenDefId, Ty>) -
         }
         (TyKind::Defined(p), TyKind::Defined(c)) => {
             p.def_id == c.def_id
+                && p.genargs.len() == c.genargs.len()
+                && p.genargs
+                    .iter()
+                    .zip(&c.genargs)
+                    .all(|(a, b)| match_ty(a, b, out))
+        }
+        (TyKind::Dyn(p), TyKind::Dyn(c)) => {
+            p.trait_def_id == c.trait_def_id
                 && p.genargs.len() == c.genargs.len()
                 && p.genargs
                     .iter()

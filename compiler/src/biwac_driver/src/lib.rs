@@ -1106,7 +1106,10 @@ mod tests {
             | "trait_impl_by_args"
             | "for_loop"
             | "varargs"
+            | "trait_object"
+            | "dyn_lib"
             | "trait_args_lib" => &["std"],
+            "dyn_user" => &["std", "dyn_lib"],
             "trait_args_user" => &["std", "trait_args_lib"],
             "fn_user" | "fn_user_scene" => &["std", "fn_lib"],
             "vis_dep_user" | "vis_dep_field_user" | "vis_dep_method_user" => &["vis_dep"],
@@ -1590,6 +1593,7 @@ mod tests {
             TyKind::Gen(_) | TyKind::LocGen(_) | TyKind::Infer(_) | TyKind::Proj(_) => false,
             TyKind::Defined(dt) => dt.genargs.iter().all(is_concrete),
             TyKind::Fn(f) => f.args.iter().all(is_concrete) && is_concrete(&f.rty),
+            TyKind::Dyn(d) => d.genargs.iter().all(is_concrete),
         }
     }
 
@@ -2448,6 +2452,76 @@ impl Q: Into[A] { fn into(self) -> A { A { v = 0 } } }",
         }
     }
 
+    /// trait object (`dyn Trait`) を使ったパッケージが wasm まで通り、
+    /// vtable 越しの呼び出しと変換が出力に現れること。
+    ///
+    /// 値の確かめ (各 export を呼んだ結果) は `~/memo/biwa-trait-object-and-dynamic-generics.md`。
+    #[test]
+    fn trait_objects() {
+        ensure_fixture_deps("trait_object");
+        let root = Path::new("../../assets/tests/trait_object");
+        with_build_lock(|_| {
+            compile(
+                root.to_path_buf(),
+                BuildOptions {
+                    force_rebuild: true,
+                    emit_mir: false,
+                    target: biwac_base::Target::Wasm,
+                },
+            )
+            .expect("wasm build of trait_object failed");
+        });
+
+        let dir = root
+            .join(biwac_base::BIWA_BUILD_DIRECTORY_NAME)
+            .join(biwac_base::Target::Wasm.build_subdir());
+        let wat =
+            std::fs::read_to_string(dir.join("trait_object.wat")).expect(".wat was not written");
+        for needle in [
+            "call_ref $__dyn.d",
+            "(global $__vt.v",
+            "struct.new $__box.i32",
+            "struct.new $__box.f32",
+            "ref.cast (ref $__box.i32)",
+        ] {
+            assert!(
+                wat.contains(needle),
+                "`{needle}` is not in the output:\n{wat}"
+            );
+        }
+    }
+
+    /// 依存パッケージの trait と `dyn` を取る API に、自分の型を trait object にして渡せること
+    /// (`.biwameta` と `.biwamir` に `dyn` の型と変換が載ること)。
+    #[test]
+    fn trait_objects_across_packages() {
+        ensure_fixture_deps("dyn_lib");
+        ensure_fixture_deps("dyn_user");
+        let root = Path::new("../../assets/tests/dyn_user");
+        with_build_lock(|_| {
+            compile(
+                root.to_path_buf(),
+                BuildOptions {
+                    force_rebuild: true,
+                    emit_mir: false,
+                    target: biwac_base::Target::Wasm,
+                },
+            )
+            .expect("wasm build of dyn_user failed");
+        });
+
+        let dir = root
+            .join(biwac_base::BIWA_BUILD_DIRECTORY_NAME)
+            .join(biwac_base::Target::Wasm.build_subdir());
+        let wat = std::fs::read_to_string(dir.join("dyn_user.wat")).expect(".wat was not written");
+        assert!(wat.contains("call_ref $__dyn.d"), "no vtable call:\n{wat}");
+        // 自パッケージの型とライブラリの型の 2 つの vtable。
+        assert!(
+            wat.contains("(global $__vt.v1"),
+            "fewer than 2 vtables:\n{wat}"
+        );
+    }
+
     /// ループと関連型の誤りが報告されること。
     #[test]
     fn loop_and_associated_type_errors() {
@@ -2597,6 +2671,110 @@ struct S {}
         for (name, body, ok) in cases {
             let result = compile_snippet(
                 &format!("varargs_{name}"),
+                &snippet_with(&format!("{prelude}{body}")),
+            );
+            assert_eq!(result.is_ok(), ok, "{name}: `{body}`");
+        }
+    }
+
+    /// trait object の誤りが報告されること。
+    #[test]
+    fn trait_object_errors() {
+        let prelude = "import std::option::Option;
+trait Shape { fn area(self) -> Int; }
+trait Other { fn other(self) -> Int; }
+trait Make { fn make() -> Self; fn get(self) -> Int; fn same(self, o: Self) -> Bool; }
+trait Conv[T] { fn conv(self) -> T; }
+trait It { type Item; fn next(self) -> Option[Self::Item]; }
+struct Sq { s: Int }
+impl Sq: Shape { fn area(self) -> Int { self.s } }
+impl Sq: Make { fn make() -> Self { Sq { s = 1 } } fn get(self) -> Int { 1 } fn same(self, o: Self) -> Bool { TRUE } }
+fn twice[T: Shape](x: T) -> Int { x.area() }
+fn made[T: Make](x: T) -> Int { x.get() }
+";
+        // (名前, 本体, 通るか)
+        let cases = [
+            (
+                "ok",
+                "fn f() -> Int { let d: dyn Shape = Sq { s = 2 }; twice(d) + d.area() }",
+                true,
+            ),
+            (
+                "ok_partial",
+                "fn f() -> Int { let d: dyn Make = Sq { s = 2 }; d.get() }",
+                true,
+            ),
+            // その trait を実装していない値。
+            ("not_implemented", "fn f() { let d: dyn Shape = 1; }", false),
+            // 別の trait の dyn どうしは変換できない。
+            (
+                "other_dyn",
+                "fn f(o: dyn Other) { let d: dyn Shape = o; }",
+                false,
+            ),
+            // `Self` を使う項目は dyn の上で呼べない。
+            (
+                "not_dispatchable",
+                "fn f(d: dyn Make, e: dyn Make) -> Bool { d.same(e) }",
+                false,
+            ),
+            // 呼べない項目がある trait の dyn は、その trait を満たさない。
+            (
+                "dyn_not_satisfied",
+                "fn f(d: dyn Make) -> Int { made(d) }",
+                false,
+            ),
+            // 関連型を持つ trait はまだ dyn にできない。
+            ("assoc_ty", "fn f(x: dyn It) {}", false),
+            // trait のジェネリック引数の数。
+            ("genarg_count", "fn f(x: dyn Conv) {}", false),
+            ("not_a_trait", "fn f(x: dyn Sq) {}", false),
+            // trait object の元の値のフィールドは見えない。
+            ("field", "fn f(d: dyn Shape) -> Int { d.s }", false),
+            // dyn に impl はできない。
+            (
+                "impl_for_dyn",
+                "impl dyn Shape: Other { fn other(self) -> Int { 1 } }",
+                false,
+            ),
+            (
+                "inherent_impl_for_dyn",
+                "impl dyn Shape { fn x(self) -> Int { 1 } }",
+                false,
+            ),
+            // フィールドが `dyn` のバリアントには変換して入れられる。
+            (
+                "ok_variant",
+                "enum E { A(dyn Shape) }\nfn f() -> E { E::A(Sq { s = 1 }) }",
+                true,
+            ),
+            // ジェネリックなバリアントの値は変換しない (`as dyn` を書く)。
+            (
+                "generic_variant",
+                "fn f() { let o: Option[dyn Shape] = Option::Some(Sq { s = 1 }); }",
+                false,
+            ),
+            (
+                "ok_generic_variant_cast",
+                "fn f() { let o: Option[dyn Shape] = Option::Some(Sq { s = 1 } as dyn Shape); }",
+                true,
+            ),
+            // 型の中の `dyn` (型引数・関数型・フィールド) は書ける。
+            (
+                "ok_nested",
+                "struct H { s: dyn Shape, f: fn(dyn Shape) -> Int, o: Option[dyn Shape] }",
+                true,
+            ),
+            // ホストは trait object を渡せない。
+            (
+                "host_export",
+                "[[host_export=\"dyn_host\"]]\nfn host(d: dyn Shape) -> Int { 0 }",
+                false,
+            ),
+        ];
+        for (name, body, ok) in cases {
+            let result = compile_snippet(
+                &format!("dyn_{name}"),
                 &snippet_with(&format!("{prelude}{body}")),
             );
             assert_eq!(result.is_ok(), ok, "{name}: `{body}`");

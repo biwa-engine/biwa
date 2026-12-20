@@ -30,6 +30,7 @@ pub use crate::hir::{
         visibility::{DeclaredVisibility, Visibility, VisibilityScope},
     },
     types::{
-        DefinedTy, FnTy, InferTy, ProjTy, Ty, TyKind, TyVar, genargs_overlap, genargs_overlap_with,
+        DefinedTy, DynTy, FnTy, InferTy, ProjTy, Ty, TyKind, TyVar, genargs_overlap,
+        genargs_overlap_with,
     },
 };

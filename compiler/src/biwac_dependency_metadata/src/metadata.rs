@@ -2496,6 +2496,14 @@ impl DepMetadata {
     ///
     /// 名前解決が射影 (`T::Item`) を解くのに使う。制限は trait の id だけを返す
     /// (入れ子の射影 `T::Iter::Item` の外側の名前を、内側の関連型の制限から引くのに使う)。
+    /// trait の (関連型の数, ジェネリック引数の数)。
+    pub fn trait_shape(&self, trait_sym_idx: u32) -> Option<(usize, usize)> {
+        let SymbolBody::Trait(data) = self.get_symbol_body(trait_sym_idx as usize).ok()? else {
+            return None;
+        };
+        Some((data.assoc_tys.0.len(), data.genargs.0.len()))
+    }
+
     pub fn trait_assoc_ty(
         &self,
         trait_sym_idx: u32,
@@ -3151,6 +3159,24 @@ impl DepMetadata {
                     assoc_index: disk_ty.hdr.sym_id.0,
                 }))
             }
+            DiskTyKind::Dyn => {
+                let [trait_ref] = disk_ty.genargs.as_slice() else {
+                    return biwac_hir::Ty::new(TyKind::Void, Span::dummy());
+                };
+                let trait_ref = self.impl_disk_ty_to_ty(
+                    trait_ref,
+                    pkg_id,
+                    struct_gen_sym_idx,
+                    fn_loc_gen_sym_idx,
+                );
+                let TyKind::Defined(trait_ref) = trait_ref.kind else {
+                    return biwac_hir::Ty::new(TyKind::Void, Span::dummy());
+                };
+                TyKind::Dyn(biwac_hir::DynTy {
+                    trait_def_id: biwac_span::TraitDefId::new(trait_ref.def_id.def_id()),
+                    genargs: trait_ref.genargs,
+                })
+            }
             DiskTyKind::Defined => {
                 let sym_idx = disk_ty.hdr.sym_id.0;
                 let genargs = disk_ty
@@ -3471,6 +3497,32 @@ fn impl_encode_ty(
                     span,
                 },
                 genargs: vec![base, trait_ref],
+            }
+        }
+        // trait への参照は射影と同じく `Defined` の形で運ぶ (trait の引数ごと)。
+        TyKind::Dyn(d) => {
+            let trait_ref = biwac_hir::Ty::new(
+                TyKind::Defined(biwac_hir::DefinedTy {
+                    def_id: biwac_span::TyDefId::new(d.trait_def_id.def_id()),
+                    genargs: d.genargs.clone(),
+                }),
+                ty.span.clone(),
+            );
+            let trait_ref = impl_encode_ty(
+                &trait_ref,
+                ty_to_sym,
+                gen_ord,
+                loc_gen_ord,
+                mod_to_file_idx,
+                ext,
+            );
+            DiskTy {
+                hdr: DiskTyHeader {
+                    kind: DiskTyKind::Dyn as u32,
+                    sym_id: DiskSymbolIndex(0),
+                    span,
+                },
+                genargs: vec![trait_ref],
             }
         }
         TyKind::Defined(dt) => {

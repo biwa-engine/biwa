@@ -69,6 +69,18 @@ pub(crate) fn collect_host_exports(
                 });
             }
 
+            // ホストは trait object を作れず、受け取っても使えない。
+            let types = f.args.args.iter().map(|a| &a.typ).chain(match &f.rtype {
+                biwac_ast::RetTypRepr::Typ(t) => Some(t),
+                biwac_ast::RetTypRepr::Void(_) => None,
+            });
+            if let Some(span) = types.filter_map(dyn_span).next() {
+                errors.push(ResolveError::DynNotAllowed {
+                    place: "A `[[host_export]]` function",
+                    span,
+                });
+            }
+
             // DefId が未設定なのは def collection が失敗した場合のみで、
             // その場合は既に別のエラーが報告されている。
             let Some(def_id) = f.def_id.get().copied() else {
@@ -85,5 +97,16 @@ pub(crate) fn collect_host_exports(
         Ok(table)
     } else {
         Err(errors)
+    }
+}
+
+/// 型の中の最初の `dyn` の位置。
+fn dyn_span(typ: &biwac_ast::TypRepr) -> Option<Span> {
+    use biwac_ast::TypReprVal;
+    match &typ.val {
+        TypReprVal::Dyn(_) => Some(typ.span.clone()),
+        TypReprVal::Defined(d) => d.genargs.iter().flatten().find_map(dyn_span),
+        TypReprVal::Fn(f) => f.args.iter().chain(f.rty.as_deref()).find_map(dyn_span),
+        TypReprVal::Primitive(_) | TypReprVal::SelfTyp | TypReprVal::SelfProj(_) => None,
     }
 }
