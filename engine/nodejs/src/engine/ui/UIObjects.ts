@@ -480,6 +480,16 @@ export class UIObjects {
     });
   }
 
+  /** Element を子孫ごとツリーから外して捨てる (`sys_ui_delete`、ABI 9)。 */
+  delete(id: number): void {
+    const node = this.nodes.get(id);
+    if (node === undefined) {
+      console.error(`[biwa] no such ui element: ${id}`);
+      return;
+    }
+    this.destroy(node);
+  }
+
   /** ツリーから消す。子も道連れにする。 */
   private destroy(node: UiNode): void {
     this.detachFromParent(node);

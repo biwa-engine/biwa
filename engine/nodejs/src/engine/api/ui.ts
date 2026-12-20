@@ -243,3 +243,8 @@ export function setUiPropertyString(
 export function pushUiChild(parent: number, child: number): void {
   engine().ui.pushChild(parent, child);
 }
+
+/** Element を子孫ごとツリーから外して捨てる (ABI 9)。 */
+export function deleteUi(id: number): void {
+  engine().ui.delete(id);
+}

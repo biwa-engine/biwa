@@ -89,6 +89,7 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   sys_ui_set_property_with_string: "cast",
   /** 子 Element を親に積む。 */
   sys_ui_push_child: "cast",
+  sys_ui_delete: "cast",
 
   // 音 (`docs/sound.md`)。id は SoundObject・Bus・Effect の空間ごとに Worker で採番する (`ALLOC_SPACE`)。
   /** バスを作る。 */

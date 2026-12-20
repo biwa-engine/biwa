@@ -59,11 +59,9 @@ impl ElementKind {
 
     fn capacity(self) -> Capacity {
         match self {
-            Self::Window
-            | Self::Page
-            | Self::Layers
-            | Self::Box
-            | Self::HorizontalGrid => Capacity::Many,
+            Self::Window | Self::Page | Self::Layers | Self::Box | Self::HorizontalGrid => {
+                Capacity::Many
+            }
             Self::Image | Self::Canvas | Self::MessageArea => Capacity::None,
         }
     }
@@ -231,7 +229,11 @@ struct Paragraph {
 
 impl Default for Paragraph {
     fn default() -> Self {
-        Self { align: TextAlign::Left, line_height: DEFAULT_LINE_HEIGHT, clip: true }
+        Self {
+            align: TextAlign::Left,
+            line_height: DEFAULT_LINE_HEIGHT,
+            clip: true,
+        }
     }
 }
 
@@ -312,7 +314,8 @@ impl UiTree {
         if self.nodes.contains_key(&id) {
             return Err(UiError(format!("ui element {id} already exists")));
         }
-        let kind = ElementKind::from_raw(kind).ok_or_else(|| UiError(format!("unknown ui element kind {kind}")))?;
+        let kind = ElementKind::from_raw(kind)
+            .ok_or_else(|| UiError(format!("unknown ui element kind {kind}")))?;
         let mut style = BoxStyle::new(kind.flow());
         style.fill_parent = matches!(kind, ElementKind::Window | ElementKind::Page);
         style.border_box = kind == ElementKind::MessageArea;
@@ -340,10 +343,18 @@ impl UiTree {
         Ok(())
     }
 
-    pub fn set_property(&mut self, id: UiId, kind: i32, u: [i32; 4], _i: [i32; 2], f: f32) -> Result<(), UiError> {
+    pub fn set_property(
+        &mut self,
+        id: UiId,
+        kind: i32,
+        u: [i32; 4],
+        _i: [i32; 2],
+        f: f32,
+    ) -> Result<(), UiError> {
         let node = self.node_mut(id)?;
         let size = || {
-            UiSize::from_raw(u[0], f).ok_or_else(|| UiError(format!("unknown size unit {} on ui element {id}", u[0])))
+            UiSize::from_raw(u[0], f)
+                .ok_or_else(|| UiError(format!("unknown size unit {} on ui element {id}", u[0])))
         };
         match kind {
             property::WIDTH => node.style.width = Some(size()?),
@@ -355,7 +366,9 @@ impl UiTree {
                 node.style.padding[(kind - property::PADDING_LEFT) as usize] = Some(size()?);
             }
             property::BACKGROUND_COLOR => {
-                node.background = Some(Background::Color(Color::from_channels(u[0], u[1], u[2], u[3])));
+                node.background = Some(Background::Color(Color::from_channels(
+                    u[0], u[1], u[2], u[3],
+                )));
             }
             property::COLUMN => {
                 if node.kind != ElementKind::HorizontalGrid {
@@ -363,22 +376,32 @@ impl UiTree {
                         "\"column\" property is only meaningful on HorizontalGrid (ui element {id})"
                     )));
                 }
-                node.style.flow = Flow::Grid { columns: u[0].max(1) as u16 };
+                node.style.flow = Flow::Grid {
+                    columns: u[0].max(1) as u16,
+                };
             }
             property::TEXT_SIZE => node.text_props.size = Some(size()?),
             property::TEXT_WEIGHT => node.text_props.weight = Some(u[0].clamp(1, 1000) as u16),
-            property::TEXT_COLOR => node.text_props.color = Some(Color::from_channels(u[0], u[1], u[2], u[3])),
+            property::TEXT_COLOR => {
+                node.text_props.color = Some(Color::from_channels(u[0], u[1], u[2], u[3]))
+            }
             property::VISIBILITY => {
                 node.visibility = match u[0] {
                     0 => Visibility::Visible,
                     1 => Visibility::Hidden,
                     2 => Visibility::Collapsed,
-                    v => return Err(UiError(format!("unknown visibility {v} on ui element {id}"))),
+                    v => {
+                        return Err(UiError(format!(
+                            "unknown visibility {v} on ui element {id}"
+                        )));
+                    }
                 }
             }
             property::DIRECTION => {
                 if node.kind != ElementKind::Box {
-                    return Err(UiError(format!("\"direction\" property is only meaningful on Box (ui element {id})")));
+                    return Err(UiError(format!(
+                        "\"direction\" property is only meaningful on Box (ui element {id})"
+                    )));
                 }
                 node.style.flow = if u[0] == 1 { Flow::Row } else { Flow::Column };
             }
@@ -391,15 +414,19 @@ impl UiTree {
             }
             property::ALIGN => {
                 node.style.align =
-                    Some(Align::from_raw(u[0]).ok_or_else(|| UiError(format!("unknown align {} on ui element {id}", u[0])))?)
+                    Some(Align::from_raw(u[0]).ok_or_else(|| {
+                        UiError(format!("unknown align {} on ui element {id}", u[0]))
+                    })?)
             }
             property::JUSTIFY => {
-                node.style.justify = Some(
-                    Justify::from_raw(u[0]).ok_or_else(|| UiError(format!("unknown justify {} on ui element {id}", u[0])))?,
-                )
+                node.style.justify = Some(Justify::from_raw(u[0]).ok_or_else(|| {
+                    UiError(format!("unknown justify {} on ui element {id}", u[0]))
+                })?)
             }
             property::BORDER_WIDTH => node.style.border = Some(non_percent(size()?)),
-            property::BORDER_COLOR => node.border_color = Some(Color::from_channels(u[0], u[1], u[2], u[3])),
+            property::BORDER_COLOR => {
+                node.border_color = Some(Color::from_channels(u[0], u[1], u[2], u[3]))
+            }
             property::CORNER_RADIUS => {
                 let r = non_percent(size()?);
                 let corners = if u[1] == 0 { 0b1111 } else { u[1] };
@@ -411,9 +438,17 @@ impl UiTree {
             }
             property::TEXT_OVERFLOW => node.text_props.clip = Some(u[0] != 1),
             property::LINE_HEIGHT => {
-                node.text_props.line_height = Some(if f > 0.0 { LineHeight::Relative(f) } else { LineHeight::Normal })
+                node.text_props.line_height = Some(if f > 0.0 {
+                    LineHeight::Relative(f)
+                } else {
+                    LineHeight::Normal
+                })
             }
-            _ => return Err(UiError(format!("unknown or non-numeric ui property: {kind}"))),
+            _ => {
+                return Err(UiError(format!(
+                    "unknown or non-numeric ui property: {kind}"
+                )));
+            }
         }
         self.generation += 1;
         Ok(())
@@ -434,21 +469,33 @@ impl UiTree {
         match kind {
             property::TEXT => {
                 if node.kind != ElementKind::Box {
-                    return Err(UiError(format!("\"text\" property is not meaningful on ui element {id}")));
+                    return Err(UiError(format!(
+                        "\"text\" property is not meaningful on ui element {id}"
+                    )));
                 }
                 node.text = Some(value);
             }
             property::TEXT_FONT => {
-                node.text_props.family = FontStack::parse(&value).map_err(UiError)?.map(SharedFontStack::new);
+                node.text_props.family = FontStack::parse(&value)
+                    .map_err(UiError)?
+                    .map(SharedFontStack::new);
             }
-            property::BACKGROUND_IMAGE => node.background = Some(Background::Image(image(&value).map_err(UiError)?)),
+            property::BACKGROUND_IMAGE => {
+                node.background = Some(Background::Image(image(&value).map_err(UiError)?))
+            }
             property::IMAGE => {
                 if node.kind != ElementKind::Image {
-                    return Err(UiError(format!("\"image\" property is only meaningful on Image (ui element {id})")));
+                    return Err(UiError(format!(
+                        "\"image\" property is only meaningful on Image (ui element {id})"
+                    )));
                 }
                 node.image = Some(image(&value).map_err(UiError)?);
             }
-            _ => return Err(UiError(format!("unknown or non-string ui property: {kind}"))),
+            _ => {
+                return Err(UiError(format!(
+                    "unknown or non-string ui property: {kind}"
+                )));
+            }
         }
         self.generation += 1;
         Ok(())
@@ -460,7 +507,10 @@ impl UiTree {
         let child_node = self.node(child)?;
         // Canvas / MessageArea は std が `new()` の時点で作るので、同じ値を 2 か所に置くと同じ Element が 2 回積まれる。
         if let Some(placed) = child_node.parent
-            && matches!(child_node.kind, ElementKind::Canvas | ElementKind::MessageArea)
+            && matches!(
+                child_node.kind,
+                ElementKind::Canvas | ElementKind::MessageArea
+            )
         {
             return Err(UiError(format!(
                 "ui element {child} is already placed in ui element {placed}; the same element cannot be placed twice"
@@ -470,6 +520,14 @@ impl UiTree {
             Capacity::None => self.destroy(child),
             Capacity::Many => self.attach(parent, child),
         }
+        self.generation += 1;
+        Ok(())
+    }
+
+    /// Element を子孫ごと木から外して捨てる (`sys_ui_delete`)。
+    pub fn delete(&mut self, id: UiId) -> Result<(), UiError> {
+        self.node(id)?;
+        self.destroy(id);
         self.generation += 1;
         Ok(())
     }
@@ -499,13 +557,28 @@ impl UiTree {
     pub fn layout_tree(&self, viewport: Viewport) -> (LayoutTree, Vec<LayoutSlot>) {
         let mut tree = LayoutTree::default();
         let mut slots = Vec::new();
-        let root_style = TextStyle { size: DEFAULT_TEXT_SIZE, weight: 400, color: Color::BLACK, family: None };
-        tree.nodes.push(LayoutNode { style: BoxStyle::new(Flow::Block), text: None, children: Vec::new() });
+        let root_style = TextStyle {
+            size: DEFAULT_TEXT_SIZE,
+            weight: 400,
+            color: Color::BLACK,
+            family: None,
+        };
+        tree.nodes.push(LayoutNode {
+            style: BoxStyle::new(Flow::Block),
+            text: None,
+            children: Vec::new(),
+        });
         slots.push(LayoutSlot::Root);
         for window in &self.windows {
-            if let Some(index) =
-                self.push_layout(*window, false, &root_style, Paragraph::default(), viewport, &mut tree, &mut slots)
-            {
+            if let Some(index) = self.push_layout(
+                *window,
+                false,
+                &root_style,
+                Paragraph::default(),
+                viewport,
+                &mut tree,
+                &mut slots,
+            ) {
                 tree.nodes[0].children.push(index);
             }
         }
@@ -530,7 +603,11 @@ impl UiTree {
         style.hidden = node.visibility == Visibility::Collapsed;
         style.invisible = node.visibility == Visibility::Hidden;
         let index = tree.nodes.len();
-        tree.nodes.push(LayoutNode { style, text: None, children: Vec::new() });
+        tree.nodes.push(LayoutNode {
+            style,
+            text: None,
+            children: Vec::new(),
+        });
         slots.push(LayoutSlot::Element(id));
 
         // 文字は、子より前に置いた文字だけの葉にする (Box では子と分けて持つ)。
@@ -538,9 +615,15 @@ impl UiTree {
             let leaf = tree.nodes.len();
             // はみ出した文字は既定で切る (`text_overflow: hidden`。切るのは文字だけで、子は切らない)。
             tree.nodes.push(LayoutNode {
-                style: BoxStyle { clip: paragraph.clip, ..BoxStyle::new(Flow::Block) },
+                style: BoxStyle {
+                    clip: paragraph.clip,
+                    ..BoxStyle::new(Flow::Block)
+                },
                 text: Some(LayoutText {
-                    spans: vec![TextSpan { text: text.clone(), style: text_style.clone() }],
+                    spans: vec![TextSpan {
+                        text: text.clone(),
+                        style: text_style.clone(),
+                    }],
                     line_height: paragraph.line_height,
                     align: paragraph.align,
                 }),
@@ -551,7 +634,15 @@ impl UiTree {
         }
         let stack_children = node.kind == ElementKind::Layers;
         for child in &node.children {
-            if let Some(c) = self.push_layout(*child, stack_children, &text_style, paragraph, viewport, tree, slots) {
+            if let Some(c) = self.push_layout(
+                *child,
+                stack_children,
+                &text_style,
+                paragraph,
+                viewport,
+                tree,
+                slots,
+            ) {
                 tree.nodes[index].children.push(c);
             }
         }
@@ -612,7 +703,9 @@ impl UiTree {
         let p = &node.text_props;
         TextStyle {
             // percent は親の文字の大きさに対する割合 (CSS の font-size と同じ)。
-            size: p.size.map_or(inherited.size, |s| s.resolve(viewport, inherited.size)),
+            size: p
+                .size
+                .map_or(inherited.size, |s| s.resolve(viewport, inherited.size)),
             weight: p.weight.unwrap_or(inherited.weight),
             color: p.color.unwrap_or(inherited.color),
             family: p.family.clone().or_else(|| inherited.family.clone()),
@@ -630,7 +723,9 @@ impl UiTree {
     }
 
     fn detach(&mut self, id: UiId) {
-        let Some(parent) = self.nodes.get(&id).and_then(|n| n.parent) else { return };
+        let Some(parent) = self.nodes.get(&id).and_then(|n| n.parent) else {
+            return;
+        };
         if let Some(p) = self.nodes.get_mut(&parent) {
             p.children.retain(|c| *c != id);
         }
@@ -642,7 +737,9 @@ impl UiTree {
     /// 木から消す。子も道連れにする。
     fn destroy(&mut self, id: UiId) {
         self.detach(id);
-        let Some(node) = self.nodes.remove(&id) else { return };
+        let Some(node) = self.nodes.remove(&id) else {
+            return;
+        };
         for child in node.children {
             if let Some(c) = self.nodes.get_mut(&child) {
                 c.parent = None;
@@ -672,11 +769,15 @@ impl UiTree {
     }
 
     fn node(&self, id: UiId) -> Result<&Node, UiError> {
-        self.nodes.get(&id).ok_or_else(|| UiError(format!("unknown ui element {id}")))
+        self.nodes
+            .get(&id)
+            .ok_or_else(|| UiError(format!("unknown ui element {id}")))
     }
 
     fn node_mut(&mut self, id: UiId) -> Result<&mut Node, UiError> {
-        self.nodes.get_mut(&id).ok_or_else(|| UiError(format!("unknown ui element {id}")))
+        self.nodes
+            .get_mut(&id)
+            .ok_or_else(|| UiError(format!("unknown ui element {id}")))
     }
 }
 
@@ -689,17 +790,28 @@ mod tests {
     }
 
     fn set_str(t: &mut UiTree, id: UiId, kind: i32, value: &str) {
-        t.set_string_property(id, kind, value.into(), &mut no_images).unwrap();
+        t.set_string_property(id, kind, value.into(), &mut no_images)
+            .unwrap();
     }
 
     fn hide(t: &mut UiTree, id: UiId) {
-        t.set_property(id, property::VISIBILITY, [1, 0, 0, 0], [0, 0], 0.0).unwrap();
+        t.set_property(id, property::VISIBILITY, [1, 0, 0, 0], [0, 0], 0.0)
+            .unwrap();
     }
 
     /// std が組む形の木: Window → Layers → {Page (scene) → Layers → {Canvas, MessageArea}, Page "title" → Box}。
     fn sample() -> UiTree {
         let mut t = UiTree::default();
-        for (id, kind) in [(1, 0), (2, 10), (3, 1), (4, 10), (5, 8), (6, 9), (7, 1), (8, 2)] {
+        for (id, kind) in [
+            (1, 0),
+            (2, 10),
+            (3, 1),
+            (4, 10),
+            (5, 8),
+            (6, 9),
+            (7, 1),
+            (8, 2),
+        ] {
             t.create(id, kind).unwrap();
         }
         t.push_child(4, 5).unwrap();
@@ -731,9 +843,13 @@ mod tests {
         assert_eq!(t.nodes[&30].children, vec![31, 32]);
         assert!(t.take_destroyed().is_empty());
         assert_eq!(t.nodes[&30].style.flow, Flow::Column);
-        t.set_property(30, property::DIRECTION, [1, 0, 0, 0], [0, 0], 0.0).unwrap();
+        t.set_property(30, property::DIRECTION, [1, 0, 0, 0], [0, 0], 0.0)
+            .unwrap();
         assert_eq!(t.nodes[&30].style.flow, Flow::Row);
-        assert!(t.set_property(5, property::DIRECTION, [1, 0, 0, 0], [0, 0], 0.0).is_err());
+        assert!(
+            t.set_property(5, property::DIRECTION, [1, 0, 0, 0], [0, 0], 0.0)
+                .is_err()
+        );
     }
 
     #[test]
@@ -757,14 +873,23 @@ mod tests {
     fn text_style_is_inherited_and_resolved() {
         let mut t = sample();
         // "title" の Page に文字の色と大きさ (vh) を付け、その中の Box に文字を置く。
-        t.set_property(7, property::TEXT_COLOR, [255, 255, 255, 255], [0, 0], 0.0).unwrap();
-        t.set_property(7, property::TEXT_SIZE, [1, 0, 0, 0], [0, 0], 5.0).unwrap();
-        t.set_property(8, property::TEXT_WEIGHT, [700, 0, 0, 0], [0, 0], 0.0).unwrap();
+        t.set_property(7, property::TEXT_COLOR, [255, 255, 255, 255], [0, 0], 0.0)
+            .unwrap();
+        t.set_property(7, property::TEXT_SIZE, [1, 0, 0, 0], [0, 0], 5.0)
+            .unwrap();
+        t.set_property(8, property::TEXT_WEIGHT, [700, 0, 0, 0], [0, 0], 0.0)
+            .unwrap();
         set_str(&mut t, 8, property::TEXT, "start");
         let (tree, slots) = t.layout_tree(Viewport::new(1000.0, 400.0, 1.0));
-        let leaf = slots.iter().position(|s| *s == LayoutSlot::Text(8)).unwrap();
+        let leaf = slots
+            .iter()
+            .position(|s| *s == LayoutSlot::Text(8))
+            .unwrap();
         let style = &tree.nodes[leaf].text.as_ref().unwrap().spans[0].style;
-        assert_eq!((style.size, style.weight, style.color), (20.0, 700, Color::WHITE));
+        assert_eq!(
+            (style.size, style.weight, style.color),
+            (20.0, 700, Color::WHITE)
+        );
     }
 
     /// `text_font` は子に受け継ぐ (MessageArea の断片も `font` で引く)。CSS の文字列は受け付けない。
@@ -776,28 +901,58 @@ mod tests {
         assert_eq!(t.font(6).as_deref(), Some(&serif));
         set_str(&mut t, 8, property::TEXT, "start");
         let (tree, slots) = t.layout_tree(Viewport::new(1000.0, 400.0, 1.0));
-        let leaf = slots.iter().position(|s| *s == LayoutSlot::Text(8)).unwrap();
-        assert_eq!(tree.nodes[leaf].text.as_ref().unwrap().spans[0].style.family.as_deref(), Some(&serif));
-        assert!(t.set_string_property(8, property::TEXT_FONT, "\"Noto Sans JP\", serif".into(), &mut no_images).is_err());
+        let leaf = slots
+            .iter()
+            .position(|s| *s == LayoutSlot::Text(8))
+            .unwrap();
+        assert_eq!(
+            tree.nodes[leaf].text.as_ref().unwrap().spans[0]
+                .style
+                .family
+                .as_deref(),
+            Some(&serif)
+        );
+        assert!(
+            t.set_string_property(
+                8,
+                property::TEXT_FONT,
+                "\"Noto Sans JP\", serif".into(),
+                &mut no_images
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn paragraph_and_box_properties() {
         let mut t = sample();
         // 揃えと行の高さは子に受け継ぐ。
-        t.set_property(7, property::TEXT_ALIGN, [1, 0, 0, 0], [0, 0], 0.0).unwrap();
-        t.set_property(7, property::LINE_HEIGHT, [0; 4], [0, 0], 1.2).unwrap();
+        t.set_property(7, property::TEXT_ALIGN, [1, 0, 0, 0], [0, 0], 0.0)
+            .unwrap();
+        t.set_property(7, property::LINE_HEIGHT, [0; 4], [0, 0], 1.2)
+            .unwrap();
         set_str(&mut t, 8, property::TEXT, "start");
-        t.set_property(8, property::BORDER_WIDTH, [0, 0, 0, 0], [0, 0], 1.0).unwrap();
-        t.set_property(8, property::CORNER_RADIUS, [2, 0, 0, 0], [0, 0], 50.0).unwrap();
+        t.set_property(8, property::BORDER_WIDTH, [0, 0, 0, 0], [0, 0], 1.0)
+            .unwrap();
+        t.set_property(8, property::CORNER_RADIUS, [2, 0, 0, 0], [0, 0], 50.0)
+            .unwrap();
         // 右上と左下だけ vh(3)。
-        t.set_property(8, property::CORNER_RADIUS, [1, 2 | 8, 0, 0], [0, 0], 3.0).unwrap();
-        t.set_property(7, property::TEXT_OVERFLOW, [1, 0, 0, 0], [0, 0], 0.0).unwrap();
-        t.set_property(7, property::TEXT_COLOR, [255, 0, 0, 255], [0, 0], 0.0).unwrap();
+        t.set_property(8, property::CORNER_RADIUS, [1, 2 | 8, 0, 0], [0, 0], 3.0)
+            .unwrap();
+        t.set_property(7, property::TEXT_OVERFLOW, [1, 0, 0, 0], [0, 0], 0.0)
+            .unwrap();
+        t.set_property(7, property::TEXT_COLOR, [255, 0, 0, 255], [0, 0], 0.0)
+            .unwrap();
         let (tree, slots) = t.layout_tree(Viewport::new(1000.0, 400.0, 1.0));
-        let leaf = slots.iter().position(|s| *s == LayoutSlot::Text(8)).unwrap();
+        let leaf = slots
+            .iter()
+            .position(|s| *s == LayoutSlot::Text(8))
+            .unwrap();
         let text = tree.nodes[leaf].text.as_ref().unwrap();
-        assert_eq!((text.align, text.line_height), (TextAlign::Center, LineHeight::Relative(1.2)));
+        assert_eq!(
+            (text.align, text.line_height),
+            (TextAlign::Center, LineHeight::Relative(1.2))
+        );
         let view = t.node_view(8).unwrap();
         assert_eq!(view.border, Some(UiSize::Vw(1.0)));
         // 枠線の色の既定は文字の色。角丸の percent は 0。
@@ -807,8 +962,12 @@ mod tests {
         assert_eq!(view.corner_radius, [zero, three, zero, three]);
         // text_overflow は受け継ぐ。
         assert!(!tree.nodes[leaf].style.clip);
-        assert!(t.set_property(5, property::ALIGN, [9, 0, 0, 0], [0, 0], 0.0).is_err());
-        t.set_property(5, property::JUSTIFY, [3, 0, 0, 0], [0, 0], 0.0).unwrap();
+        assert!(
+            t.set_property(5, property::ALIGN, [9, 0, 0, 0], [0, 0], 0.0)
+                .is_err()
+        );
+        t.set_property(5, property::JUSTIFY, [3, 0, 0, 0], [0, 0], 0.0)
+            .unwrap();
     }
 
     #[test]
@@ -816,21 +975,38 @@ mod tests {
         let mut t = sample();
         hide(&mut t, 3);
         let (tree, slots) = t.layout_tree(Viewport::new(100.0, 100.0, 1.0));
-        let at = |id| slots.iter().position(|s| *s == LayoutSlot::Element(id)).unwrap();
+        let at = |id| {
+            slots
+                .iter()
+                .position(|s| *s == LayoutSlot::Element(id))
+                .unwrap()
+        };
         // hidden は場所を占める (描かないだけ)。
         assert!(tree.nodes[at(3)].style.invisible && !tree.nodes[at(3)].style.hidden);
         assert!(!tree.nodes[at(7)].style.invisible);
         // collapsed は場所も取らない。
-        t.set_property(3, property::VISIBILITY, [2, 0, 0, 0], [0, 0], 0.0).unwrap();
+        t.set_property(3, property::VISIBILITY, [2, 0, 0, 0], [0, 0], 0.0)
+            .unwrap();
         let (tree, slots) = t.layout_tree(Viewport::new(100.0, 100.0, 1.0));
-        let at = |id| slots.iter().position(|s| *s == LayoutSlot::Element(id)).unwrap();
+        let at = |id| {
+            slots
+                .iter()
+                .position(|s| *s == LayoutSlot::Element(id))
+                .unwrap()
+        };
         assert!(tree.nodes[at(3)].style.hidden);
         assert!(tree.nodes[at(3)].style.stacked && tree.nodes[at(7)].style.stacked);
         assert!(tree.nodes[at(5)].style.stacked && tree.nodes[at(6)].style.stacked);
         // 見え方を戻す。
-        t.set_property(3, property::VISIBILITY, [0, 0, 0, 0], [0, 0], 0.0).unwrap();
+        t.set_property(3, property::VISIBILITY, [0, 0, 0, 0], [0, 0], 0.0)
+            .unwrap();
         let (tree, slots) = t.layout_tree(Viewport::new(100.0, 100.0, 1.0));
-        let at = |id| slots.iter().position(|s| *s == LayoutSlot::Element(id)).unwrap();
+        let at = |id| {
+            slots
+                .iter()
+                .position(|s| *s == LayoutSlot::Element(id))
+                .unwrap()
+        };
         assert!(!tree.nodes[at(3)].style.hidden);
     }
 }

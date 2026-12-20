@@ -46,7 +46,11 @@ pub(crate) struct HostState {
 }
 
 impl HostState {
-    pub(crate) fn new(events: Sender<VmEvent>, notify: Arc<dyn Fn() + Send + Sync>, files: GameFiles) -> Self {
+    pub(crate) fn new(
+        events: Sender<VmEvent>,
+        notify: Arc<dyn Fn() + Send + Sync>,
+        files: GameFiles,
+    ) -> Self {
         Self {
             events,
             notify,
@@ -88,14 +92,18 @@ impl HostState {
     fn call_int(&mut self, syscall: Syscall) -> Result<i32> {
         match self.call(syscall)? {
             CallValue::Int(v) => Ok(v),
-            other => Err(wasmtime::format_err!("the engine returned {other:?} where an integer was expected")),
+            other => Err(wasmtime::format_err!(
+                "the engine returned {other:?} where an integer was expected"
+            )),
         }
     }
 
     fn call_event(&mut self, syscall: Syscall) -> Result<Event> {
         match self.call(syscall)? {
             CallValue::Event(e) => Ok(e),
-            other => Err(wasmtime::format_err!("the engine returned {other:?} where an input event was expected")),
+            other => Err(wasmtime::format_err!(
+                "the engine returned {other:?} where an input event was expected"
+            )),
         }
     }
 
@@ -108,7 +116,9 @@ impl HostState {
         match rx.recv() {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(message)) => Err(wasmtime::format_err!("syscall `{name}` failed: {message}")),
-            Err(_) => Err(wasmtime::format_err!("the engine went away while `{name}` was waiting")),
+            Err(_) => Err(wasmtime::format_err!(
+                "the engine went away while `{name}` was waiting"
+            )),
         }
     }
 
@@ -153,7 +163,10 @@ impl HostState {
 }
 
 /// ホスト関数の入口と出口で統計を取る。
-fn traced<R>(caller: &mut Caller<'_, HostState>, f: impl FnOnce(&mut Caller<'_, HostState>) -> R) -> R {
+fn traced<R>(
+    caller: &mut Caller<'_, HostState>,
+    f: impl FnOnce(&mut Caller<'_, HostState>) -> R,
+) -> R {
     caller.data_mut().enter();
     let r = f(caller);
     caller.data_mut().leave();
@@ -174,7 +187,12 @@ fn define_fs(linker: &mut Linker<HostState>) -> Result<()> {
     linker.func_wrap(
         ENGINE,
         "sys_fs_read",
-        |mut caller: Caller<'_, HostState>, path_ptr: i32, path_len: i32, out_ptr: i32, out_cap: i32| -> Result<i32> {
+        |mut caller: Caller<'_, HostState>,
+         path_ptr: i32,
+         path_len: i32,
+         out_ptr: i32,
+         out_cap: i32|
+         -> Result<i32> {
             traced(&mut caller, |caller| {
                 let path = read_str(caller, path_ptr, path_len)?;
                 let result = caller.data().files.read(&path);
@@ -185,7 +203,12 @@ fn define_fs(linker: &mut Linker<HostState>) -> Result<()> {
     linker.func_wrap(
         ENGINE,
         "sys_fs_list",
-        |mut caller: Caller<'_, HostState>, dir_ptr: i32, dir_len: i32, out_ptr: i32, out_cap: i32| -> Result<i32> {
+        |mut caller: Caller<'_, HostState>,
+         dir_ptr: i32,
+         dir_len: i32,
+         out_ptr: i32,
+         out_cap: i32|
+         -> Result<i32> {
             traced(&mut caller, |caller| {
                 let dir = read_str(caller, dir_ptr, dir_len)?;
                 let result = caller.data().files.list(&dir);
@@ -196,7 +219,12 @@ fn define_fs(linker: &mut Linker<HostState>) -> Result<()> {
     linker.func_wrap(
         ENGINE,
         "sys_fs_write",
-        |mut caller: Caller<'_, HostState>, path_ptr: i32, path_len: i32, data_ptr: i32, data_len: i32| -> Result<i32> {
+        |mut caller: Caller<'_, HostState>,
+         path_ptr: i32,
+         path_len: i32,
+         data_ptr: i32,
+         data_len: i32|
+         -> Result<i32> {
             traced(&mut caller, |caller| {
                 let path = read_str(caller, path_ptr, path_len)?;
                 let data = memory_slice(caller, data_ptr, data_len)?;
@@ -234,14 +262,19 @@ fn answer_bytes(
         Ok(bytes) => bytes,
         Err(code) => return Ok(code),
     };
-    let len = i32::try_from(bytes.len()).map_err(|_| wasmtime::format_err!("the file is too large"))?;
+    let len =
+        i32::try_from(bytes.len()).map_err(|_| wasmtime::format_err!("the file is too large"))?;
     if len <= out_cap {
         let memory = guest_memory(caller)?;
         let start = out_ptr as u32 as usize;
         memory
             .data_mut(&mut *caller)
             .get_mut(start..start + bytes.len())
-            .ok_or_else(|| wasmtime::format_err!("the output buffer is out of the linear memory ({start}+{len})"))?
+            .ok_or_else(|| {
+                wasmtime::format_err!(
+                    "the output buffer is out of the linear memory ({start}+{len})"
+                )
+            })?
             .copy_from_slice(&bytes);
     }
     Ok(len)
@@ -254,7 +287,9 @@ fn memory_slice(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> Resul
     Ok(memory
         .data(&*caller)
         .get(start..start + len)
-        .ok_or_else(|| wasmtime::format_err!("a byte argument is out of the linear memory ({start}+{len})"))?
+        .ok_or_else(|| {
+            wasmtime::format_err!("a byte argument is out of the linear memory ({start}+{len})")
+        })?
         .to_vec())
 }
 
@@ -267,14 +302,18 @@ fn guest_memory(caller: &mut Caller<'_, HostState>) -> Result<wasmtime::Memory> 
 
 /// 音 (`docs/sound.md`)。止まる syscall は無い。id は空間ごとにこちらで採番して返す (`alloc`)。
 fn define_sound(linker: &mut Linker<HostState>) -> Result<()> {
-    linker.func_wrap(ENGINE, "sys_sound_bus_create", |mut caller: Caller<'_, HostState>| -> i32 {
-        traced(&mut caller, |c| {
-            let state = c.data_mut();
-            let bus = HostState::alloc_in(&mut state.next_bus);
-            state.cast(Syscall::SoundBusCreate { bus });
-            bus as i32
-        })
-    })?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_sound_bus_create",
+        |mut caller: Caller<'_, HostState>| -> i32 {
+            traced(&mut caller, |c| {
+                let state = c.data_mut();
+                let bus = HostState::alloc_in(&mut state.next_bus);
+                state.cast(Syscall::SoundBusCreate { bus });
+                bus as i32
+            })
+        },
+    )?;
     linker.func_wrap(
         ENGINE,
         "sys_sound_effect_create",
@@ -282,32 +321,93 @@ fn define_sound(linker: &mut Linker<HostState>) -> Result<()> {
             traced(&mut caller, |c| {
                 let state = c.data_mut();
                 let effect = HostState::alloc_in(&mut state.next_effect);
-                state.cast(Syscall::SoundEffectCreate { effect, kind, cfg1, cfg2 });
+                state.cast(Syscall::SoundEffectCreate {
+                    effect,
+                    kind,
+                    cfg1,
+                    cfg2,
+                });
                 effect as i32
             })
         },
     )?;
-    linker.func_wrap(ENGINE, "sys_sound_bus_add_effect", |mut caller: Caller<'_, HostState>, bus: i32, effect: i32| {
-        traced(&mut caller, |c| c.data_mut().cast(Syscall::SoundBusAddEffect { bus: bus as u32, effect: effect as u32 }));
-    })?;
-    linker.func_wrap(ENGINE, "sys_sound_bus_attach", |mut caller: Caller<'_, HostState>, bus: i32, parent: i32| {
-        traced(&mut caller, |c| c.data_mut().cast(Syscall::SoundBusAttach { bus: bus as u32, parent: parent as u32 }));
-    })?;
-    linker.func_wrap(ENGINE, "sys_sound_output_attach", |mut caller: Caller<'_, HostState>, bus: i32| {
-        traced(&mut caller, |c| c.data_mut().cast(Syscall::SoundOutputAttach { bus: bus as u32 }));
-    })?;
-    linker.func_wrap(ENGINE, "sys_sound_bus_add_stop_all", |mut caller: Caller<'_, HostState>, bus: i32, after: i32| {
-        traced(&mut caller, |c| c.data_mut().cast(Syscall::SoundBusAddStopAll { bus: bus as u32, after }));
-    })?;
-    linker.func_wrap(ENGINE, "sys_sound_bus_delete", |mut caller: Caller<'_, HostState>, bus: i32, after: i32| {
-        traced(&mut caller, |c| c.data_mut().cast(Syscall::SoundBusDelete { bus: bus as u32, after }));
-    })?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_sound_bus_add_effect",
+        |mut caller: Caller<'_, HostState>, bus: i32, effect: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::SoundBusAddEffect {
+                    bus: bus as u32,
+                    effect: effect as u32,
+                })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_sound_bus_attach",
+        |mut caller: Caller<'_, HostState>, bus: i32, parent: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::SoundBusAttach {
+                    bus: bus as u32,
+                    parent: parent as u32,
+                })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_sound_output_attach",
+        |mut caller: Caller<'_, HostState>, bus: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut()
+                    .cast(Syscall::SoundOutputAttach { bus: bus as u32 })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_sound_bus_add_stop_all",
+        |mut caller: Caller<'_, HostState>, bus: i32, after: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::SoundBusAddStopAll {
+                    bus: bus as u32,
+                    after,
+                })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_sound_bus_delete",
+        |mut caller: Caller<'_, HostState>, bus: i32, after: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::SoundBusDelete {
+                    bus: bus as u32,
+                    after,
+                })
+            });
+        },
+    )?;
     linker.func_wrap(
         ENGINE,
         "sys_sound_bus_add_transition",
-        |mut caller: Caller<'_, HostState>, bus: i32, param: i32, kind: i32, value: f32, after: i32, duration: i32| {
+        |mut caller: Caller<'_, HostState>,
+         bus: i32,
+         param: i32,
+         kind: i32,
+         value: f32,
+         after: i32,
+         duration: i32| {
             traced(&mut caller, |c| {
-                c.data_mut().cast(Syscall::SoundBusAddTransition { bus: bus as u32, param, kind, value, after, duration })
+                c.data_mut().cast(Syscall::SoundBusAddTransition {
+                    bus: bus as u32,
+                    param,
+                    kind,
+                    value,
+                    after,
+                    duration,
+                })
             });
         },
     )?;
@@ -315,15 +415,36 @@ fn define_sound(linker: &mut Linker<HostState>) -> Result<()> {
         ENGINE,
         "sys_sound_bus_set_param",
         |mut caller: Caller<'_, HostState>, bus: i32, param: i32, value: f32| {
-            traced(&mut caller, |c| c.data_mut().cast(Syscall::SoundBusSetParam { bus: bus as u32, param, value }));
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::SoundBusSetParam {
+                    bus: bus as u32,
+                    param,
+                    value,
+                })
+            });
         },
     )?;
     linker.func_wrap(
         ENGINE,
         "sys_sound_effect_add_param",
-        |mut caller: Caller<'_, HostState>, effect: i32, param: i32, i1: i32, i2: i32, f1: f32, f2: f32, f3: f32| {
+        |mut caller: Caller<'_, HostState>,
+         effect: i32,
+         param: i32,
+         i1: i32,
+         i2: i32,
+         f1: f32,
+         f2: f32,
+         f3: f32| {
             traced(&mut caller, |c| {
-                c.data_mut().cast(Syscall::SoundEffectAddParam { effect: effect as u32, param, i1, i2, f1, f2, f3 })
+                c.data_mut().cast(Syscall::SoundEffectAddParam {
+                    effect: effect as u32,
+                    param,
+                    i1,
+                    i2,
+                    f1,
+                    f2,
+                    f3,
+                })
             });
         },
     )?;
@@ -356,7 +477,12 @@ fn define_sound(linker: &mut Linker<HostState>) -> Result<()> {
         "sys_sound_effect_set_param",
         |mut caller: Caller<'_, HostState>, effect: i32, param: i32, index: i32, value: f32| {
             traced(&mut caller, |c| {
-                c.data_mut().cast(Syscall::SoundEffectSetParam { effect: effect as u32, param, index, value })
+                c.data_mut().cast(Syscall::SoundEffectSetParam {
+                    effect: effect as u32,
+                    param,
+                    index,
+                    value,
+                })
             });
         },
     )?;
@@ -398,19 +524,46 @@ fn define_sound(linker: &mut Linker<HostState>) -> Result<()> {
         "sys_sound_object_add_start",
         |mut caller: Caller<'_, HostState>, id: i32, after: i32, offset_ms: i32, repeat: i32| {
             traced(&mut caller, |c| {
-                c.data_mut().cast(Syscall::SoundAddStart { id: id as u32, after, offset_ms, repeat })
+                c.data_mut().cast(Syscall::SoundAddStart {
+                    id: id as u32,
+                    after,
+                    offset_ms,
+                    repeat,
+                })
             });
         },
     )?;
-    linker.func_wrap(ENGINE, "sys_sound_object_add_stop", |mut caller: Caller<'_, HostState>, id: i32, after: i32| {
-        traced(&mut caller, |c| c.data_mut().cast(Syscall::SoundAddStop { id: id as u32, after }));
-    })?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_sound_object_add_stop",
+        |mut caller: Caller<'_, HostState>, id: i32, after: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::SoundAddStop {
+                    id: id as u32,
+                    after,
+                })
+            });
+        },
+    )?;
     linker.func_wrap(
         ENGINE,
         "sys_sound_object_add_transition",
-        |mut caller: Caller<'_, HostState>, id: i32, param: i32, kind: i32, value: f32, after: i32, duration: i32| {
+        |mut caller: Caller<'_, HostState>,
+         id: i32,
+         param: i32,
+         kind: i32,
+         value: f32,
+         after: i32,
+         duration: i32| {
             traced(&mut caller, |c| {
-                c.data_mut().cast(Syscall::SoundAddTransition { id: id as u32, param, kind, value, after, duration })
+                c.data_mut().cast(Syscall::SoundAddTransition {
+                    id: id as u32,
+                    param,
+                    kind,
+                    value,
+                    after,
+                    duration,
+                })
             });
         },
     )?;
@@ -467,32 +620,68 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
             })
         },
     )?;
-    linker.func_wrap(ENGINE, "sys_content_flush", |mut caller: Caller<'_, HostState>, ui: i32| {
-        traced(&mut caller, |c| c.data_mut().cast(Syscall::ContentFlush { ui: ui as u32 }));
-    })?;
-    linker.func_wrap(ENGINE, "sys_content_clear", |mut caller: Caller<'_, HostState>, ui: i32| {
-        traced(&mut caller, |c| c.data_mut().cast(Syscall::ContentClear { ui: ui as u32 }));
-    })?;
-    linker.func_wrap(ENGINE, "sys_content_reveal_all", |mut caller: Caller<'_, HostState>, ui: i32| -> Result<i32> {
-        traced(&mut caller, |c| c.data_mut().call_int(Syscall::RevealAll { ui: ui as u32 }))
-    })?;
-    linker.func_wrap(ENGINE, "sys_content_is_revealing", |mut caller: Caller<'_, HostState>, ui: i32| -> Result<i32> {
-        traced(&mut caller, |c| c.data_mut().call_int(Syscall::IsRevealing { ui: ui as u32 }))
-    })?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_content_flush",
+        |mut caller: Caller<'_, HostState>, ui: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::ContentFlush { ui: ui as u32 })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_content_clear",
+        |mut caller: Caller<'_, HostState>, ui: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::ContentClear { ui: ui as u32 })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_content_reveal_all",
+        |mut caller: Caller<'_, HostState>, ui: i32| -> Result<i32> {
+            traced(&mut caller, |c| {
+                c.data_mut().call_int(Syscall::RevealAll { ui: ui as u32 })
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_content_is_revealing",
+        |mut caller: Caller<'_, HostState>, ui: i32| -> Result<i32> {
+            traced(&mut caller, |c| {
+                c.data_mut()
+                    .call_int(Syscall::IsRevealing { ui: ui as u32 })
+            })
+        },
+    )?;
     // イベントを (kind, a, b, x, y) の 5 つで返す (`biwa_player_core::event`)。
     linker.func_wrap(
         ENGINE,
         "sys_timeline_wait_event",
-        |mut caller: Caller<'_, HostState>, timeout: i32, mask: i32| -> Result<(i32, i32, i32, f32, f32)> {
+        |mut caller: Caller<'_, HostState>,
+         timeout: i32,
+         mask: i32|
+         -> Result<(i32, i32, i32, f32, f32)> {
             traced(&mut caller, |c| {
-                let e = c.data_mut().call_event(Syscall::WaitEvent { timeout, mask })?;
+                let e = c
+                    .data_mut()
+                    .call_event(Syscall::WaitEvent { timeout, mask })?;
                 Ok((e.kind, e.a, e.b, e.x, e.y))
             })
         },
     )?;
-    linker.func_wrap(ENGINE, "sys_timeline_set_skip", |mut caller: Caller<'_, HostState>, on: i32| {
-        traced(&mut caller, |c| c.data_mut().cast(Syscall::SetSkip { on: on != 0 }));
-    })?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_timeline_set_skip",
+        |mut caller: Caller<'_, HostState>, on: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::SetSkip { on: on != 0 })
+            });
+        },
+    )?;
     Ok(())
 }
 
@@ -532,12 +721,29 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
             })
         },
     )?;
-    linker.func_wrap(ENGINE, "sys_canvas_clear", |mut caller: Caller<'_, HostState>, canvas: i32| {
-        traced(&mut caller, |c| c.data_mut().cast(Syscall::ClearCanvas { canvas: canvas as u32 }));
-    })?;
-    linker.func_wrap(ENGINE, "sys_canvas_object_delete", |mut caller: Caller<'_, HostState>, id: i32, after: i32| {
-        traced(&mut caller, |c| c.data_mut().cast(Syscall::DeleteObject { id: id as u32, after }));
-    })?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_clear",
+        |mut caller: Caller<'_, HostState>, canvas: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::ClearCanvas {
+                    canvas: canvas as u32,
+                })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_object_delete",
+        |mut caller: Caller<'_, HostState>, id: i32, after: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::DeleteObject {
+                    id: id as u32,
+                    after,
+                })
+            });
+        },
+    )?;
     linker.func_wrap(
         ENGINE,
         "sys_canvas_object_add_transition",
@@ -562,28 +768,48 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
             });
         },
     )?;
-    linker.func_wrap(ENGINE, "sys_timeline_fire", |mut caller: Caller<'_, HostState>, sync: i32| {
-        traced(&mut caller, |c| c.data_mut().cast(Syscall::StartTransitions { sync }));
-    })?;
-    linker.func_wrap(ENGINE, "sys_timeline_complete_synced", |mut caller: Caller<'_, HostState>| -> Result<i32> {
-        traced(&mut caller, |c| c.data_mut().call_int(Syscall::CompleteSynced))
-    })?;
-    linker.func_wrap(ENGINE, "sys_timeline_has_synced", |mut caller: Caller<'_, HostState>| -> Result<i32> {
-        traced(&mut caller, |c| c.data_mut().call_int(Syscall::HasSynced))
-    })?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_timeline_fire",
+        |mut caller: Caller<'_, HostState>, sync: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::StartTransitions { sync })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_timeline_complete_synced",
+        |mut caller: Caller<'_, HostState>| -> Result<i32> {
+            traced(&mut caller, |c| {
+                c.data_mut().call_int(Syscall::CompleteSynced)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_timeline_has_synced",
+        |mut caller: Caller<'_, HostState>| -> Result<i32> {
+            traced(&mut caller, |c| c.data_mut().call_int(Syscall::HasSynced))
+        },
+    )?;
     Ok(())
 }
 
 /// wasm の値に対する操作。エンジンには行かない。
 fn define_ui(linker: &mut Linker<HostState>) -> Result<()> {
-    linker.func_wrap(ENGINE, "sys_ui_create", |mut caller: Caller<'_, HostState>, kind: i32| -> i32 {
-        traced(&mut caller, |c| {
-            let state = c.data_mut();
-            let id = state.alloc_id();
-            state.cast(Syscall::UiCreate { id, kind });
-            id as i32
-        })
-    })?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_ui_create",
+        |mut caller: Caller<'_, HostState>, kind: i32| -> i32 {
+            traced(&mut caller, |c| {
+                let state = c.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::UiCreate { id, kind });
+                id as i32
+            })
+        },
+    )?;
     linker.func_wrap(
         ENGINE,
         "sys_ui_set_property",
@@ -598,7 +824,17 @@ fn define_ui(linker: &mut Linker<HostState>) -> Result<()> {
          i2: i32,
          f: f32| {
             traced(&mut caller, |c| {
-                c.data_mut().cast(Syscall::UiSetProperty { id: id as u32, kind, u1, u2, u3, u4, i1, i2, f });
+                c.data_mut().cast(Syscall::UiSetProperty {
+                    id: id as u32,
+                    kind,
+                    u1,
+                    u2,
+                    u3,
+                    u4,
+                    i1,
+                    i2,
+                    f,
+                });
             });
         },
     )?;
@@ -616,18 +852,39 @@ fn define_ui(linker: &mut Linker<HostState>) -> Result<()> {
          -> Result<()> {
             traced(&mut caller, |caller| {
                 let s = read_str(caller, s_ptr, s_len)?;
-                caller
-                    .data_mut()
-                    .cast(Syscall::UiSetPropertyWithString { id: id as u32, kind, u, i, f, s });
+                caller.data_mut().cast(Syscall::UiSetPropertyWithString {
+                    id: id as u32,
+                    kind,
+                    u,
+                    i,
+                    f,
+                    s,
+                });
                 Ok(())
             })
         },
     )?;
-    linker.func_wrap(ENGINE, "sys_ui_push_child", |mut caller: Caller<'_, HostState>, parent: i32, child: i32| {
-        traced(&mut caller, |c| {
-            c.data_mut().cast(Syscall::UiPushChild { parent: parent as u32, child: child as u32 });
-        });
-    })?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_ui_push_child",
+        |mut caller: Caller<'_, HostState>, parent: i32, child: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::UiPushChild {
+                    parent: parent as u32,
+                    child: child as u32,
+                });
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_ui_delete",
+        |mut caller: Caller<'_, HostState>, ui: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::UiDelete { ui: ui as u32 });
+            });
+        },
+    )?;
     Ok(())
 }
 
@@ -644,7 +901,9 @@ fn read_str(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> Result<St
     let bytes = memory
         .data(&*caller)
         .get(start..start + len)
-        .ok_or_else(|| wasmtime::format_err!("a string argument is out of the linear memory ({start}+{len})"))?;
+        .ok_or_else(|| {
+            wasmtime::format_err!("a string argument is out of the linear memory ({start}+{len})")
+        })?;
     let text = String::from_utf8(bytes.to_vec())
         .map_err(|e| wasmtime::format_err!("a string argument is not valid UTF-8: {e}"))?;
     caller.data_mut().stats.strings_read += 1;
@@ -699,7 +958,10 @@ mod fs_tests {
             let mut linker = Linker::new(&engine);
             define(&mut linker).unwrap();
             let (events, _rx) = mpsc::channel();
-            let mut store = Store::new(&engine, HostState::new(events, Arc::new(|| {}), GameFiles::new(root)));
+            let mut store = Store::new(
+                &engine,
+                HostState::new(events, Arc::new(|| {}), GameFiles::new(root)),
+            );
             let instance: Instance = linker.instantiate(&mut store, &module).unwrap();
             let memory = instance.get_memory(&mut store, "memory").unwrap();
             Self {
@@ -731,7 +993,9 @@ mod fs_tests {
         /// 出力先を `out` (容量 `cap`) にして読む。
         fn read_file(&mut self, path: &str, out: usize, cap: i32) -> i32 {
             let (p, pl) = self.put(0, path.as_bytes());
-            self.read.call(&mut self.store, (p, pl, out as i32, cap)).unwrap()
+            self.read
+                .call(&mut self.store, (p, pl, out as i32, cap))
+                .unwrap()
         }
     }
 
@@ -791,6 +1055,10 @@ mod fs_tests {
         assert_eq!(g.write_file("a.dat", &[1, 2, 3]), 0);
         let (p, pl) = g.put(0, b"a.dat");
         // memory は 8 ページ (512 KiB)。その外を出力先にすると、syscall は trap になる。
-        assert!(g.read.call(&mut g.store, (p, pl, 8 * 65_536 - 1, 100)).is_err());
+        assert!(
+            g.read
+                .call(&mut g.store, (p, pl, 8 * 65_536 - 1, 100))
+                .is_err()
+        );
     }
 }

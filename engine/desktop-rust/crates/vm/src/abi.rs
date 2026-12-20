@@ -9,7 +9,7 @@
 
 /// この runtime が走らせられる版。コンパイラの `ABI_VERSION` を上げたら合わせる
 /// (`engine/nodejs/src/engine/vm/wasm/abi.ts` も)。
-pub const ABI_VERSION: u32 = 8;
+pub const ABI_VERSION: u32 = 9;
 
 const ABI_SECTION: &str = "biwa.abi";
 
@@ -91,7 +91,11 @@ mod tests {
     fn rejects_other_versions_and_missing_sections() {
         let wasm = module_with(&[(ABI_SECTION, &(ABI_VERSION + 1).to_le_bytes())]);
         assert!(check(&wasm).unwrap_err().contains("built for Biwa ABI"));
-        assert!(check(&module_with(&[])).unwrap_err().contains("no Biwa ABI version"));
+        assert!(
+            check(&module_with(&[]))
+                .unwrap_err()
+                .contains("no Biwa ABI version")
+        );
         assert_eq!(read(b"not wasm"), None);
     }
 }
