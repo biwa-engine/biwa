@@ -35,6 +35,10 @@ import std::game::ui::WindowHandle;
 import std::game::ui::UiEvent;
 import std::game::ui::NoValue;
 import std::game::ui::TextOverflow;
+import std::game::ui::UiStyle;
+import std::game::ui::UiState;
+import std::game::ui::UiTransition;
+import std::game::ui::UiEasing;
 import std::game::save::SaveData;
 import std::game::save::SavedCheckpointRecord;
 import std::fmt::format;
@@ -97,9 +101,10 @@ impl CharacterBiwa: CharacterBiwaBehavior {
     }
 }
 
-// このサンプルゲームで統一的なデザインのボタン
+// このサンプルゲームで統一的なデザインのボタン。
+// ポインタが乗ると明るくなり、押している間は少し縮む。キー (矢印・Tab) で選ぶと枠が黄色く太くなる。
 fn sample_button(text: String, on_click: fn(WindowHandle, UiEvent[NoValue])) -> Box {
-    Box::new().
+    with_button_states(Box::new()).
         width(vw(30.0)).
         height(vh(5.0)).
         margin_top(vh(1.0)).
@@ -115,6 +120,26 @@ fn sample_button(text: String, on_click: fn(WindowHandle, UiEvent[NoValue])) -> 
         text_align(TextAlign::Center).
         justify(Justify::Center).
         on_click(on_click)
+}
+
+// ボタンの状態ごとの見た目と、その変わり方。
+fn with_button_states(b: Box) -> Box {
+    b.
+        style(UiStyle::new().background_color(Color::new(0x3a, 0x9a, 0xff, 0xe0)), UiState::Hover).
+        style(UiStyle::new().scale(0.96), UiState::Active).
+        style(UiStyle::new().border_color(Color::new(0xff, 0xd2, 0x50, 0xff)).border_width(vh(0.4)), UiState::Focus).
+        // 乗ったときは速く、離れたときはゆっくり変わる。
+        transition(UiTransition::new(UiEasing::EaseOut, ms(250)).all()).
+        transition(UiTransition::new(UiEasing::EaseOut, ms(100)).all(), UiState::Hover)
+}
+
+// タイトルのボタンに乗ったら、その説明を下に出す。
+fn title_hint(window: WindowHandle, ev: UiEvent[Bool], text: String) {
+    if ev.element().value() {
+        set_label(window, "title hint", text);
+    } else {
+        set_label(window, "title hint", "");
+    }
 }
 
 // 説明の文字。
@@ -289,6 +314,7 @@ fn main() {
                     id("new game").
                     border_width(vh(0.15)).
                     border_color(Color::white()).
+                    on_hover(fn (window: WindowHandle, ev: UiEvent[Bool]) { title_hint(window, ev, "はじめから遊びます"); }).
                     into(),
                 sample_button(
                     "LOAD",
@@ -297,6 +323,7 @@ fn main() {
                     },
                 ).
                     id("load").
+                    on_hover(fn (window: WindowHandle, ev: UiEvent[Bool]) { title_hint(window, ev, "セーブしたところから遊びます"); }).
                     into(),
                 sample_button(
                     "CONFIG",
@@ -305,6 +332,17 @@ fn main() {
                     },
                 ).
                     id("config").
+                    on_hover(fn (window: WindowHandle, ev: UiEvent[Bool]) { title_hint(window, ev, "音量や文字の速さを変えます"); }).
+                    into(),
+                // ボタンに乗ったときの説明 (`title_hint`)。
+                Box::new().
+                    id("title hint").
+                    text("").
+                    text_size(vh(2.5)).
+                    text_color(Color::white()).
+                    text_align(TextAlign::Center).
+                    width(vw(30.0)).
+                    margin_top(vh(2.0)).
                     into(),
             ).
                 width(vw(40.0)).
@@ -536,7 +574,7 @@ fn main() {
         margin_left(vw(20.0)).
         margin_top(vh(18.0)).
         item_ui(fn (text: String) -> UiElement {
-            Box::new().
+            with_button_states(Box::new()).
                 text(text).
                 text_size(vh(3.2)).
                 text_color(Color::white()).

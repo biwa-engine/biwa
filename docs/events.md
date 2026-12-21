@@ -19,19 +19,24 @@ Window::new(..).config(Config::new(DeveloperConfig::default().with_key_bindings(
 | 意味 | 既定 |
 |---|---|
 | 進む (途中の文字送り・sync の演出は先に畳む) | 左クリック・Enter・Space・テンキーの Enter |
-| 前へ (バックログを開く・選択肢) | ホイール上・↑・PageUp |
-| 次へ | ホイール下・↓・PageDown |
+| 前へ (バックログを開く・バックログの前のページ) | ホイール上・PageUp |
+| 次へ (バックログの次のページ) | ホイール下・PageDown |
+| UI の focus を次の要素へ・前の要素へ | Tab・↓・→ / Shift+Tab・↑・← |
+| focus のある要素を押す (focus が無ければ「進む」などに使う) | Enter・Space・テンキーの Enter |
+| focus を外す | Escape |
 | 既読を飛ばす | K |
 | オート | A (進むで止まる。待ち時間は `DeveloperConfig::with_auto_wait`・`Game::set_auto_wait`) |
 | バックログのページから再開 | J |
 
-選択肢は数字のキー (1〜9) でも選べる。
+UI の focus (キーボードでの要素の選択。`#select` の選択肢も) は `ui-state.md`。
+修飾キーとの組み合わせは `Trigger::KeyWith(InputKey::Tab, Modifiers::none().shift())` のように書く。
+`Trigger::Key(k)` は修飾キーを押していないときだけ当たる。
 
 セーブ・ロード・メニューはキーに割り当てない。ゲームが UI の Page で作る (`ui-event-loop.md`)。
 ゲームの画面の手前に Page を重ねている間は、ここの割り当て (とオートの時間切れ) を使わない。
 UI の要素 (押したときの動きを持つもの) を押したクリックも「進む」には使わない。
 
-`std::game::event::Event` は `KeyDown { key, repeat }`・`KeyUp { key }`・`Wheel { dy, dx }`・`ClickDown / ClickUp / PointerMove { button, target, x, y }`・
+`std::game::event::Event` は `KeyDown { key, repeat }`・`KeyUp { key }`・`Wheel { dy, dx }`・`ClickDown / ClickUp / PointerMove { button, target, x, y }`・`Hover { target }`・
 `RevealFinished`・`SyncFinished`・`Close`・`Timeout`。`InputKey` は配列によらない物理的なキー (USB HID の Keyboard/Keypad Usage ID)。
 
 ## syscall (ABI 7)
@@ -57,12 +62,15 @@ std は `sleep` を Timeout だけを待つ `wait_event` で、`await_synced` �
 | 6 | Notify | 1 文字送りが終わった・2 sync の演出が終わった | MessageArea の ui_id | |
 | 7 | Close | | | |
 | 8 | PointerMove | ClickDown と同じ | つかんだ要素の id | つかんだ要素の中の座標 (外にも出る) |
+| 9 | Hover (ABI 10) | 次の 8 bit が当たったもの (0 無し・1 UI) | ポインタの下の一番手前の要素の id (無ければ 0) | |
 
 - イベントは Window を出した後ずっと、ランタイムが溜める (上限 64、溢れたら古いものを捨てる)。Close だけは Window の前でも溜める。
 - クリックの当たり判定は、ポインタの下の、一番手前に描かれた (描く順で最後の。親の後に子、先に積んだ子の後に後から積んだ子)、見えている (`visibility: visible`) UI Element。
   エンジンはクリックに何もしない。Canvas に当たれば、座標はそのまま Canvas の座標 (Cx, Cy) になる。
 - ボタンを押したときに当たった要素を**つかむ**。離すまで、PointerMove と ClickUp はその要素に対して (その要素の中の座標で) 出す。
   PointerMove はボタンを押している間だけ出す (スライダーのため)。
+- ポインタの下の一番手前の要素が変わったら Hover を出す (ポインタが動いたときと、木や配置が変わったとき)。
+  溜まっている Hover は新しいもので置き換える。タッチでは出さない。hover の見た目はランタイムが当てる (`ui-state.md`)。
 - Close はウィンドウの × (ネイティブ・デスクトップ版)。ランタイムは閉じず、std が `main` から返ると閉じる。
   × を押してから 5 秒、ゲームが答えなければ (ネイティブ: syscall が来ない。Tauri: Close を受け取らない)、次の × で強制的に閉じる。
   ブラウザのタブには無い (閉じるのを止められない)。
@@ -77,6 +85,7 @@ std は `sleep` を Timeout だけを待つ `wait_event` で、`await_synced` �
 
 ネイティブのヘッドレス (`--headless`) は、人の入力を待っているときに `--inputs` の操作を順に入れる。
 `key:Enter`・`key:KeyS`・`key:ArrowUp` (押して離す)、`click:left|middle|right` (当たるものは無い)、
-`click:#<id>` (`id` property がその名前の要素を、その中央で左ボタンで押して離す)、`wheel:<ノッチ数>`、`close` (閉じる要求)。尽きたら `key:Enter`。
+`click:#<id>` (`id` property がその名前の要素を、その中央で左ボタンで押して離す)、`hover:#<id>` (その要素に乗せる)、
+`wheel:<ノッチ数>`、`close` (閉じる要求)。`key:Shift+Tab` のように修飾キー (`Shift`・`Ctrl`・`Alt`・`Meta`) を前に付けられる。尽きたら `key:Enter`。
 待ちが 10000 回を超えたら止める (タイトル画面で入力を待ち続けるのを防ぐ)。
 時間切れのある待ちはエンジン時計をその分進め、文字送りと演出は時計を大きく進めて終わらせる。
