@@ -157,6 +157,10 @@ pub enum Gesture {
     Wheel(i32),
     /// `id` property がその名前の要素を、左ボタンで押して離す。
     ClickElement(String),
+    /// `id` property がその名前の要素にポインタを乗せる。
+    HoverElement(String),
+    /// 修飾キー (Shift など) を押したままキーを押して離す (`key:Shift+Tab`)。
+    KeyWith(Vec<i32>, i32),
     /// ウィンドウを閉じる要求 (×)。
     Close,
 }
@@ -180,6 +184,22 @@ impl Gesture {
                     Gesture::Key(0x28).apply(engine);
                 }
             }
+            Gesture::HoverElement(name) => {
+                if !engine.hover_element(&name) {
+                    eprintln!("[biwa] --inputs: no ui element has the id `{name}`; pressing Enter instead");
+                    Gesture::Key(0x28).apply(engine);
+                }
+            }
+            Gesture::KeyWith(modifiers, key) => {
+                for m in &modifiers {
+                    engine.key(*m, true, false);
+                }
+                engine.key(key, true, false);
+                engine.key(key, false, false);
+                for m in modifiers.iter().rev() {
+                    engine.key(*m, false, false);
+                }
+            }
             Gesture::Close => engine.close_requested(),
         }
     }
@@ -196,9 +216,30 @@ fn parse_inputs(list: &str) -> Result<Vec<Gesture>, String> {
             }
             let (kind, arg) = s.split_once(':').ok_or_else(|| format!("unknown input `{s}` in --inputs"))?;
             match kind {
-                "key" => biwa_player_core::event::hid_of_code(arg)
-                    .map(Gesture::Key)
-                    .ok_or_else(|| format!("unknown key `{arg}` in --inputs")),
+                "key" => {
+                    // `Shift+Tab` のように修飾キーを前に付けられる (左側のキーを押したことにする)。
+                    let mut parts: Vec<&str> = arg.split('+').collect();
+                    let last = parts.pop().unwrap_or_default();
+                    let key = |code: &str| {
+                        biwa_player_core::event::hid_of_code(code).ok_or_else(|| format!("unknown key `{code}` in --inputs"))
+                    };
+                    let modifiers = parts
+                        .iter()
+                        .map(|m| match *m {
+                            "Shift" => key("ShiftLeft"),
+                            "Ctrl" | "Control" => key("ControlLeft"),
+                            "Alt" => key("AltLeft"),
+                            "Meta" => key("MetaLeft"),
+                            other => key(other),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let key = key(last)?;
+                    Ok(if modifiers.is_empty() { Gesture::Key(key) } else { Gesture::KeyWith(modifiers, key) })
+                }
+                "hover" => match arg.strip_prefix('#') {
+                    Some(name) => Ok(Gesture::HoverElement(name.to_string())),
+                    None => Err(format!("hover needs `#<id>` in --inputs (got `{arg}`)")),
+                },
                 "click" => match arg {
                     _ if arg.starts_with('#') => Ok(Gesture::ClickElement(arg[1..].to_string())),
                     "left" => Ok(Gesture::Click(0)),

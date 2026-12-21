@@ -52,10 +52,8 @@ export function isKnownElementKind(kind: number): boolean {
 /**
  * UI property の種類。
  *
- * `sys_ui_set_property` (数値だけ) と `sys_ui_set_property_with_string`
- * (文字列を伴う) のどちらで運ばれるかは kind ごとに決まっている。
- * 番号の帯を分けてあるのは、取り違えを早く見つけるための整理でしかなく、
- * syscall 自体はそれを見て振り分けているわけではない。
+ * どれも `sys_ui_set_property` で運ぶ (ABI 10)。100 番台は値が文字列のもので、
+ * 文字列の `(ptr, len)` は `u1` / `u2` で渡され、Worker が kind を見て JS の文字列にする (`contract.ts` の `KINDED_STRING_ARGS`)。
  */
 export const PropertyKind = {
   // --- sys_ui_set_property (数値: val_u1..4 / val_i1..2 / val_f) ---
@@ -108,8 +106,17 @@ export const PropertyKind = {
   Direction: 26,
   /** はみ出した文字をどうするか。val_u1 が 0 = hidden (切る。既定)、1 = visible。子は受け継ぐ。 */
   TextOverflow: 27,
+  /**
+   * 遷移 (ABI 10)。val_u1 = 対象の property kind、val_u2 = 曲線 (`Curve` の一度限りのもの)、val_u3 = 時間 [ms]。
+   * 対象ごとに値を持つ。移った先の状態のものを使う (CSS の `transition` と同じ)。
+   */
+  Transition: 28,
+  /** 不透明度。val_f (0〜1)。子も含めて薄くする。 */
+  Opacity: 29,
+  /** 拡大。val_f (倍率)。中央を中心に、子も含めて描く大きさを変える (レイアウトは変えない。CSS の `scale`)。 */
+  Scale: 30,
 
-  // --- sys_ui_set_property_with_string (文字列: val_s) ---
+  // --- 文字列 (u1 / u2 で渡され、Worker が文字列にする) ---
   // 100 (Page の id)・101 (Link の行き先) は ABI 7 で無くなった。
   /** Box に表示する文字列。 */
   Text: 102,
@@ -156,6 +163,9 @@ const NUMERIC_PROPERTY_KINDS = new Set<number>([
   PropertyKind.LineHeight,
   PropertyKind.Direction,
   PropertyKind.TextOverflow,
+  PropertyKind.Transition,
+  PropertyKind.Opacity,
+  PropertyKind.Scale,
 ]);
 
 const STRING_PROPERTY_KINDS = new Set<number>([
@@ -172,6 +182,54 @@ export function isKnownNumericProperty(kind: number): boolean {
 
 export function isKnownStringProperty(kind: number): boolean {
   return STRING_PROPERTY_KINDS.has(kind);
+}
+
+/** 要素の状態のビット (ABI 10)。`sys_ui_set_property` の `state` と `sys_ui_set_state` はこの和。 */
+export const UiState = {
+  Hover: 1,
+  Active: 2,
+  Focus: 4,
+  Disabled: 8,
+  Checked: 16,
+} as const;
+
+/** すべての状態のビット。 */
+export const ALL_UI_STATES = 31;
+/** std が `sys_ui_set_state` で付け外しする状態。hover と active はランタイムが付ける。 */
+export const STD_OWNED_UI_STATES = UiState.Focus | UiState.Disabled | UiState.Checked;
+
+/** 状態ごとの値を持てる property。それ以外は `state` が 0 でなければ弾く。 */
+const STATEFUL_PROPERTY_KINDS = new Set<number>([
+  PropertyKind.Width,
+  PropertyKind.Height,
+  PropertyKind.MarginLeft,
+  PropertyKind.MarginRight,
+  PropertyKind.MarginTop,
+  PropertyKind.MarginBottom,
+  PropertyKind.PaddingLeft,
+  PropertyKind.PaddingRight,
+  PropertyKind.PaddingTop,
+  PropertyKind.PaddingBottom,
+  PropertyKind.BackgroundColor,
+  PropertyKind.TextSize,
+  PropertyKind.TextWeight,
+  PropertyKind.TextColor,
+  PropertyKind.TextAlign,
+  PropertyKind.BorderWidth,
+  PropertyKind.BorderColor,
+  PropertyKind.CornerRadius,
+  PropertyKind.LineHeight,
+  PropertyKind.Transition,
+  PropertyKind.Opacity,
+  PropertyKind.Scale,
+  PropertyKind.Text,
+  PropertyKind.TextFont,
+  PropertyKind.BackgroundImage,
+  PropertyKind.Image,
+]);
+
+export function isStatefulProperty(kind: number): boolean {
+  return STATEFUL_PROPERTY_KINDS.has(kind);
 }
 
 /**
@@ -197,11 +255,15 @@ export function createUiElement(id: number, kind: number): void {
   engine().ui.create(id, kind);
 }
 
-/** 数値の property を設定する。 */
+/**
+ * property を設定する (ABI 10)。`state` はその値を使う状態 (0 はふつう)。
+ * 文字列の property では `valU1` が (Worker が decode した) 文字列になっている。
+ */
 export function setUiProperty(
   id: number,
+  state: number,
   kind: number,
-  valU1: number,
+  valU1: number | string,
   valU2: number,
   valU3: number,
   valU4: number,
@@ -209,29 +271,12 @@ export function setUiProperty(
   valI2: number,
   valF: number,
 ): void {
-  engine().ui.setProperty(
-    id,
-    kind,
-    valU1,
-    valU2,
-    valU3,
-    valU4,
-    valI1,
-    valI2,
-    valF,
-  );
+  engine().ui.setProperty(id, state, kind, valU1, valU2, valU3, valU4, valI1, valI2, valF);
 }
 
-/** 文字列を伴う property を設定する。 */
-export function setUiPropertyString(
-  id: number,
-  kind: number,
-  valU: number,
-  valI: number,
-  valF: number,
-  valS: string,
-): void {
-  engine().ui.setPropertyString(id, kind, valU, valI, valF, valS);
+/** std が持つ状態 (focus・disabled・checked) を付け外しする (ABI 10)。 */
+export function setUiState(id: number, state: number, on: number): void {
+  engine().ui.setState(id, state, on !== 0);
 }
 
 /**

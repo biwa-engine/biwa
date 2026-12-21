@@ -12,13 +12,111 @@ import { TextBox } from "../../components/TextBox";
 import { resolveAssetUrl } from "../api/assets";
 import { DEFAULT_FONT_CSS, fontRegistry, parseFontStack, type FontStack } from "./fonts";
 import {
+  ALL_UI_STATES,
   ElementKind,
   isKnownElementKind,
   isKnownNumericProperty,
   isKnownStringProperty,
+  isStatefulProperty,
   PropertyKind,
+  STD_OWNED_UI_STATES,
+  UiState,
   Unit,
 } from "../api/ui";
+import { Curve, curveAt } from "../api/transition";
+
+/** syscall で渡された property の値そのもの。 */
+interface Raw {
+  kind: number;
+  u: [number, number, number, number];
+  i: [number, number];
+  f: number;
+  /** 文字列の property の値。 */
+  s: string | null;
+}
+
+/** 状態ごとの値 1 つ。`slot` は値の置き場所 (同じ置き場所の値は状態ごとに 1 つ)。 */
+interface Entry {
+  slot: string;
+  mask: number;
+  raw: Raw;
+}
+
+/** 値の置き場所。背景の色と画像は同じ置き場所 (排他)、角丸は角ごと、遷移は対象ごと。 */
+function slotOf(kind: number, u: readonly number[]): string {
+  switch (kind) {
+    case PropertyKind.BackgroundColor:
+    case PropertyKind.BackgroundImage:
+      return "bg";
+    case PropertyKind.CornerRadius:
+      return `corner:${u[1] === 0 ? 15 : u[1] & 15}`;
+    case PropertyKind.Transition:
+      return `tr:${u[0]}`;
+    default:
+      return `k:${kind}`;
+  }
+}
+
+/** 状態の優先順位 (重なったときに勝つ順)。disabled > active > focus > hover > checked。 */
+const STATE_RANK: Record<number, number> = {
+  [UiState.Disabled]: 5,
+  [UiState.Active]: 4,
+  [UiState.Focus]: 3,
+  [UiState.Hover]: 2,
+  [UiState.Checked]: 1,
+};
+
+/** 指定の強さ。含むビットが多いほど強く、同じ数なら優先順位の高いビットを含むほうが強い。 */
+function specificity(mask: number): number {
+  let count = 0;
+  let ranks = 0;
+  for (let bit = 1; bit <= 16; bit <<= 1) {
+    if (mask & bit) {
+      count += 1;
+      ranks += 1 << STATE_RANK[bit];
+    }
+  }
+  return count * 1024 + ranks;
+}
+
+/** 遷移の対象の property kind → CSS の property 名 (補間できるものだけ)。 */
+const TRANSITION_CSS: Record<number, string> = {
+  [PropertyKind.Width]: "width",
+  [PropertyKind.Height]: "height",
+  [PropertyKind.MarginLeft]: "margin-left",
+  [PropertyKind.MarginRight]: "margin-right",
+  [PropertyKind.MarginTop]: "margin-top",
+  [PropertyKind.MarginBottom]: "margin-bottom",
+  [PropertyKind.PaddingLeft]: "padding-left",
+  [PropertyKind.PaddingRight]: "padding-right",
+  [PropertyKind.PaddingTop]: "padding-top",
+  [PropertyKind.PaddingBottom]: "padding-bottom",
+  [PropertyKind.BackgroundColor]: "background-color",
+  [PropertyKind.TextSize]: "font-size",
+  [PropertyKind.TextWeight]: "font-weight",
+  [PropertyKind.TextColor]: "color",
+  [PropertyKind.BorderWidth]: "border-width",
+  [PropertyKind.BorderColor]: "border-color",
+  [PropertyKind.CornerRadius]: "border-radius",
+  [PropertyKind.LineHeight]: "line-height",
+  [PropertyKind.Opacity]: "opacity",
+  [PropertyKind.Scale]: "scale",
+};
+
+/** 曲線を CSS の `linear()` にする (ネイティブと同じ式を標本にする)。 */
+const easingCache = new Map<number, string>();
+function cssEasing(curve: number): string {
+  if (curve === Curve.Linear) return "linear";
+  let css = easingCache.get(curve);
+  if (css === undefined) {
+    const points: string[] = [];
+    const n = 24;
+    for (let k = 0; k <= n; k++) points.push(curveAt(curve, k / n).toFixed(4));
+    css = `linear(${points.join(", ")})`;
+    easingCache.set(curve, css);
+  }
+  return css;
+}
 
 /** UI Element 1 つ。 */
 interface UiNode {
@@ -49,6 +147,14 @@ interface UiNode {
   textEl: HTMLElement | null;
   /** `text_font` (フォントの候補の列)。子に受け継ぐ (DOM では CSS の継承)。設定されていなければ `null`。 */
   font: FontStack | null;
+  /** 状態ごとの property の値 (設定した順。同じ置き場所・同じ状態の値は置き換えて末尾に回す)。 */
+  entries: Entry[];
+  /** 付いている状態 (ビットの和)。 */
+  states: number;
+  /** 置き場所ごとの、今当てている値。 */
+  targets: Map<string, Raw>;
+  /** 今当てている CSS の `transition`。 */
+  transition: string;
   /**
    * 重なりの高さ。親の値を引き継ぎ、`Layers` の子だけは
    * 「Layers の値 + push された順番 (0 始まり)」になる。Layers の子の DOM の `z-index` に使う。
@@ -112,6 +218,13 @@ export class UIObjects {
   private readonly messageAreas = new Set<UiNode>();
   /** フォントの読み込みを待つために文字を隠している要素。 */
   private readonly fontHidden = new Set<HTMLElement>();
+  /** focus の付いた要素 (ウィンドウ全体で 1 つ)。 */
+  private focused: UiNode | null = null;
+  /** hover・active の付いた要素 (ポインタの下・つかんだ要素とその祖先)。 */
+  private hovered: UiNode[] = [];
+  private actived: UiNode[] = [];
+  /** 木か property が変わった (ポインタの下の要素を決め直す)。 */
+  private dirty = false;
   constructor(root: HTMLElement) {
     this.root = root;
     fontRegistry.onChange(() => this.refreshFontGates());
@@ -272,6 +385,10 @@ export class UIObjects {
       textBox,
       textEl: null,
       font: null,
+      entries: [],
+      states: 0,
+      targets: new Map(),
+      transition: "",
       z: 0,
     };
     this.nodes.set(id, node);
@@ -284,11 +401,15 @@ export class UIObjects {
     }
   }
 
-  /** 数値の property を設定する。 */
+  /**
+   * property を設定する (`sys_ui_set_property`、ABI 10)。`state` はその値を使う状態 (0 はふつう)。
+   * 文字列の property では `valU1` が文字列 (Worker が decode したもの)。
+   */
   setProperty(
     id: number,
+    state: number,
     kind: number,
-    valU1: number,
+    valU1: number | string,
     valU2: number,
     valU3: number,
     valU4: number,
@@ -301,53 +422,230 @@ export class UIObjects {
       console.error(`[biwa] no such ui element: ${id}`);
       return;
     }
-    if (!isKnownNumericProperty(kind)) {
-      console.error(`[biwa] unknown or non-numeric ui property: ${kind}`);
+    const isString = isKnownStringProperty(kind);
+    if (!isString && !isKnownNumericProperty(kind)) {
+      console.error(`[biwa] unknown ui property: ${kind}`);
       return;
     }
-
-    if (kind === PropertyKind.Visibility) {
-      // 子は `visibility` を受け継ぐ (子に `visible` を明示しない限り)。collapsed は場所も取らない。
-      node.hidden = valU1 !== 0;
-      node.dom.style.visibility = valU1 === 1 ? "hidden" : "";
-      // collapsed をやめたら、作ったときの `display` (`createDom`) に戻す。
-      node.dom.style.display = valU1 === 2 ? "none" : node.baseDisplay;
+    if ((state & ~ALL_UI_STATES) !== 0) {
+      console.error(`[biwa] unknown ui state ${state} (ui element ${id})`);
       return;
     }
-
-    applyNumericProperty(
-      node,
-      kind,
-      valU1,
-      valU2,
-      valU3,
-      valU4,
-      valI1,
-      valI2,
-      valF,
-    );
+    if (state !== 0 && !isStatefulProperty(kind)) {
+      console.error(`[biwa] ui property ${kind} cannot have a value per state (ui element ${id})`);
+      return;
+    }
+    const text = isString ? String(valU1) : null;
+    if (kind === PropertyKind.Id) {
+      this.setId(node, text ?? "");
+      return;
+    }
+    const u: [number, number, number, number] = [isString ? 0 : Number(valU1), valU2, valU3, valU4];
+    const raw: Raw = { kind, u, i: [valI1, valI2], f: valF, s: text };
+    const slot = slotOf(kind, u);
+    node.entries = node.entries.filter((e) => !(e.slot === slot && e.mask === state));
+    node.entries.push({ slot, mask: state, raw });
+    this.restyle(node);
   }
 
-  /** 文字列を伴う property を設定する。 */
-  setPropertyString(
-    id: number,
-    kind: number,
-    valU: number,
-    valI: number,
-    valF: number,
-    valS: string,
-  ): void {
+  /**
+   * std が持つ状態 (focus・disabled・checked) を付け外しする (`sys_ui_set_state`、ABI 10)。
+   * focus はウィンドウ全体で 1 つで、別の要素に付けると前の要素からは外れる。
+   */
+  setState(id: number, state: number, on: boolean): void {
     const node = this.nodes.get(id);
     if (node === undefined) {
       console.error(`[biwa] no such ui element: ${id}`);
       return;
     }
-    if (!isKnownStringProperty(kind)) {
-      console.error(`[biwa] unknown or non-string ui property: ${kind}`);
+    if ((state & ~STD_OWNED_UI_STATES) !== 0) {
+      console.error(`[biwa] ui state ${state} cannot be set by the game (ui element ${id})`);
       return;
     }
+    if (state & UiState.Focus) {
+      if (on) {
+        const old = this.focused;
+        this.focused = node;
+        if (old !== null && old !== node) this.setBits(old, UiState.Focus, false);
+      } else if (this.focused === node) {
+        this.focused = null;
+      }
+    }
+    this.setBits(node, state, on);
+  }
 
-    this.applyStringProperty(node, kind, valU, valI, valF, valS);
+  /** ポインタの下の要素 (`hover`) とつかんだ要素 (`active`) を決める。それぞれ祖先にも付く。 */
+  setPointerTargets(hover: number | null, active: number | null): void {
+    const chain = (id: number | null): UiNode[] => {
+      const out: UiNode[] = [];
+      for (let n = id === null ? null : (this.nodes.get(id) ?? null); n !== null; n = n.parent) out.push(n);
+      return out;
+    };
+    const hovered = chain(hover);
+    const actived = chain(active);
+    const pairs: [UiNode[], UiNode[], number][] = [
+      [this.hovered, hovered, UiState.Hover],
+      [this.actived, actived, UiState.Active],
+    ];
+    this.hovered = hovered;
+    this.actived = actived;
+    for (const [old, now, bit] of pairs) {
+      for (const n of old) if (!now.includes(n)) this.setBits(n, bit, false);
+      for (const n of now) if (!old.includes(n)) this.setBits(n, bit, true);
+    }
+  }
+
+  /** 木か property が変わってから、ポインタの下の要素を決め直していないか (呼ぶと戻る)。 */
+  takeDirty(): boolean {
+    const d = this.dirty;
+    this.dirty = false;
+    return d;
+  }
+
+  private setBits(node: UiNode, bits: number, on: boolean): void {
+    const before = node.states;
+    node.states = on ? node.states | bits : node.states & ~bits;
+    if (node.states !== before) this.restyle(node);
+  }
+
+  /** 状態 `states` のときに置き場所 `slot` で使う値。 */
+  private resolve(node: UiNode, slot: string, states: number): Raw | null {
+    let best: Entry | null = null;
+    for (const e of node.entries) {
+      if (e.slot !== slot || (e.mask & ~states) !== 0) continue;
+      if (best === null || specificity(e.mask) > specificity(best.mask)) best = e;
+    }
+    return best?.raw ?? null;
+  }
+
+  /**
+   * 値か状態が変わった。使う値を決め直して当てる。
+   *
+   * 遷移は CSS の `transition` に任せる。値を変える前に、移った先の状態の遷移を当てておく (同じ処理の中で
+   * 書けば、ブラウザは新しい `transition` で補間する)。木に積む前の要素や最初の表示では補間されない (CSS と同じ)。
+   */
+  private restyle(node: UiNode): void {
+    this.dirty = true;
+    let states = node.states;
+    if (states & UiState.Disabled) states &= ~(UiState.Hover | UiState.Active | UiState.Focus);
+    const slots: string[] = [];
+    for (const e of node.entries) if (!slots.includes(e.slot)) slots.push(e.slot);
+
+    // 遷移 (移った先の状態のもの)。
+    const transitions: string[] = [];
+    for (const slot of slots) {
+      if (!slot.startsWith("tr:")) continue;
+      const t = this.resolve(node, slot, states);
+      const css = t === null ? undefined : TRANSITION_CSS[t.u[0]];
+      if (t === null || css === undefined || t.u[1] === Curve.None || t.u[2] <= 0) continue;
+      transitions.push(`${css} ${t.u[2]}ms ${cssEasing(t.u[1])}`);
+    }
+    const transition = transitions.join(", ");
+    if (transition !== node.transition) {
+      node.transition = transition;
+      node.dom.style.transition = transition;
+    }
+
+    let corners = false;
+    for (const slot of slots) {
+      if (slot.startsWith("tr:")) continue;
+      const next = this.resolve(node, slot, states);
+      const prev = node.targets.get(slot) ?? null;
+      if (next === prev) continue;
+      if (next === null) node.targets.delete(slot);
+      else node.targets.set(slot, next);
+      if (slot.startsWith("corner:")) {
+        corners = true;
+      } else if (next === null) {
+        this.resetSlot(node, slot);
+      } else {
+        this.applyRaw(node, next);
+      }
+    }
+    // 角丸は角が重なりうるので、設定した順に当て直す。
+    if (corners) {
+      const style = node.dom.style;
+      style.borderTopLeftRadius = style.borderTopRightRadius = "";
+      style.borderBottomRightRadius = style.borderBottomLeftRadius = "";
+      for (const slot of slots) {
+        const raw = slot.startsWith("corner:") ? node.targets.get(slot) : undefined;
+        if (raw !== undefined) this.applyRaw(node, raw);
+      }
+    }
+  }
+
+  /** 値を 1 つ当てる。 */
+  private applyRaw(node: UiNode, raw: Raw): void {
+    if (raw.s !== null) {
+      this.applyStringProperty(node, raw.kind, raw.s);
+      return;
+    }
+    const [u1, u2, u3, u4] = raw.u;
+    switch (raw.kind) {
+      case PropertyKind.Visibility:
+        // 子は `visibility` を受け継ぐ (子に `visible` を明示しない限り)。collapsed は場所も取らない。
+        node.hidden = u1 !== 0;
+        node.dom.style.visibility = u1 === 1 ? "hidden" : "";
+        // collapsed をやめたら、作ったときの `display` (`createDom`) に戻す。
+        node.dom.style.display = u1 === 2 ? "none" : node.baseDisplay;
+        return;
+      case PropertyKind.Transition:
+        return;
+      case PropertyKind.Opacity:
+        node.dom.style.opacity = String(Math.min(Math.max(raw.f, 0), 1));
+        return;
+      case PropertyKind.Scale:
+        node.dom.style.scale = String(Math.max(raw.f, 0));
+        return;
+      default:
+        applyNumericProperty(node, raw.kind, u1, u2, u3, u4, raw.i[0], raw.i[1], raw.f);
+    }
+  }
+
+  /** 置き場所の値を外す (どの状態の値も当たらなくなった)。設定しないときと同じ見た目に戻す。 */
+  private resetSlot(node: UiNode, slot: string): void {
+    const style = node.dom.style;
+    if (slot === "bg") {
+      style.backgroundColor = "";
+      if (node.kind !== ElementKind.Image) style.backgroundImage = "";
+      return;
+    }
+    const kind = Number(slot.slice(2));
+    switch (kind) {
+      case PropertyKind.Width: style.width = ""; return;
+      case PropertyKind.Height: style.height = ""; return;
+      case PropertyKind.MarginLeft: style.marginLeft = ""; return;
+      case PropertyKind.MarginRight: style.marginRight = ""; return;
+      case PropertyKind.MarginTop: style.marginTop = ""; return;
+      case PropertyKind.MarginBottom: style.marginBottom = ""; return;
+      case PropertyKind.PaddingLeft: style.paddingLeft = ""; return;
+      case PropertyKind.PaddingRight: style.paddingRight = ""; return;
+      case PropertyKind.PaddingTop: style.paddingTop = ""; return;
+      case PropertyKind.PaddingBottom: style.paddingBottom = ""; return;
+      case PropertyKind.TextSize: style.fontSize = ""; return;
+      case PropertyKind.TextWeight: style.fontWeight = ""; return;
+      case PropertyKind.TextColor: style.color = ""; return;
+      case PropertyKind.TextAlign: style.textAlign = ""; return;
+      case PropertyKind.BorderWidth: style.borderWidth = ""; style.borderStyle = ""; return;
+      case PropertyKind.BorderColor: style.borderColor = ""; return;
+      case PropertyKind.LineHeight: style.lineHeight = ""; return;
+      case PropertyKind.Opacity: style.opacity = ""; return;
+      case PropertyKind.Scale: style.scale = ""; return;
+      case PropertyKind.Text:
+        if (node.textEl !== null) node.textEl.textContent = "";
+        return;
+      case PropertyKind.TextFont:
+        node.font = null;
+        style.fontFamily = "";
+        this.refreshFontGates();
+        return;
+      case PropertyKind.Image:
+        style.backgroundImage = "";
+        return;
+      default:
+        // 状態ごとの値を持てない property はここに来ない (ふつうの値は常に当たる)。
+        return;
+    }
   }
 
   /**
@@ -436,6 +734,7 @@ export class UIObjects {
     parent.children.push(child);
     child.parent = parent;
     parent.dom.appendChild(child.dom);
+    this.dirty = true;
     // 受け継ぐフォントが変わる。
     this.refreshFontGates();
     // 子の部分木はすでに組み上がっている (create → property → push_child の順) ので、
@@ -501,17 +800,14 @@ export class UIObjects {
     }
     this.messageAreas.delete(node);
     if (node.textEl !== null) this.fontHidden.delete(node.textEl);
+    if (this.focused === node) this.focused = null;
+    this.hovered = this.hovered.filter((n) => n !== node);
+    this.actived = this.actived.filter((n) => n !== node);
     this.nodes.delete(node.id);
+    this.dirty = true;
   }
 
-  private applyStringProperty(
-    node: UiNode,
-    kind: number,
-    _valU: number,
-    _valI: number,
-    _valF: number,
-    valS: string,
-  ): void {
+  private applyStringProperty(node: UiNode, kind: number, valS: string): void {
     switch (kind) {
       case PropertyKind.Text:
         this.setText(node, valS);
@@ -535,9 +831,6 @@ export class UIObjects {
           return;
         }
         node.dom.style.backgroundImage = `url(${resolveAssetUrl(valS)})`;
-        return;
-      case PropertyKind.Id:
-        this.setId(node, valS);
         return;
       default:
         console.error(`[biwa] unhandled string ui property: ${kind}`);

@@ -468,6 +468,10 @@ impl App for Player {
                 self.engine.pointer_move(x, y);
                 self.after_input();
             }
+            Event::PointerLeft => {
+                self.engine.pointer_left();
+                self.after_input();
+            }
             Event::Key { code, down, repeat } => {
                 // HID に番号の無いキーはゲームに渡さない。
                 if let Some(key) = biwa_player_core::event::hid_of_code(&code) {

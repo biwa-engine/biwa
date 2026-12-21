@@ -12,6 +12,10 @@
 //! - Canvas / MessageArea を 2 か所に置くことはできない。契約違反としてエラーにする。
 //! - 文字の書式 (大きさ・太さ・色・フォント) は親から受け継ぐ (CSS と同じ)。既定は 16 px・400・黒・sans-serif。
 //!
+//! - property の値は状態 (hover・active・focus・disabled・checked。ビットの和) ごとに持てる (ABI 10。`docs/ui-state.md`)。
+//!   使う値は、要素の状態をすべて含む指定のうち含むビットが最も多いもの (同じ数なら優先順位の高いもの)。
+//!   値が変わったとき、`transition` property があれば補間する (移った先の状態の `transition` を使う。CSS と同じ)。
+//!
 //! 見た目は DOM の代わりに、レイアウト用の木 ([`UiTree::layout_tree`]) と描画の情報 ([`UiTree::node_view`]) にして渡す。
 //! kind の番号は `engine/nodejs/src/engine/api/ui.ts` が正で、std はそれを `.wat` に直書きしている。
 
@@ -23,6 +27,7 @@ use crate::image::ImageHandle;
 use crate::layout::{Align, BoxStyle, Flow, Justify, LayoutNode, LayoutText, LayoutTree};
 use crate::syscall::UiId;
 use crate::text::{LineHeight, TextAlign, TextSpan, TextStyle};
+use crate::transition::Curve;
 
 /// 文字の大きさの既定 (論理ピクセル。ブラウザの既定と同じ)。
 const DEFAULT_TEXT_SIZE: f32 = 16.0;
@@ -125,6 +130,13 @@ mod property {
     pub const DIRECTION: i32 = 26;
     /// はみ出した文字をどうするか (`u1`: 0 = hidden (切る。既定)、1 = visible)。子に受け継ぐ。
     pub const TEXT_OVERFLOW: i32 = 27;
+    /// 遷移 (ABI 10)。`u1` = 対象の property kind、`u2` = 曲線 (`Curve` の一度限りのもの)、`u3` = 時間 [ms]。
+    /// 対象ごとに値を持つ。
+    pub const TRANSITION: i32 = 28;
+    /// 不透明度 (`f`: 0〜1)。子も含めて薄くする (ABI 10)。
+    pub const OPACITY: i32 = 29;
+    /// 拡大 (`f`: 倍率)。要素の中央を中心に、子も含めて描く大きさを変える。レイアウトは変えない (ABI 10)。
+    pub const SCALE: i32 = 30;
 
     // 100 (Page の id)・101 (Link の行き先) は ABI 7 で無くなった。
     pub const TEXT: i32 = 102;
@@ -134,7 +146,226 @@ mod property {
     pub const ID: i32 = 106;
 }
 
-/// ハンドラの種類 (`api/ui.ts` の `HandlerKind`)。
+/// 要素の状態のビット (ABI 10。`api/ui.ts` の `UiState`)。
+pub mod state {
+    pub const HOVER: u32 = 1;
+    pub const ACTIVE: u32 = 2;
+    pub const FOCUS: u32 = 4;
+    pub const DISABLED: u32 = 8;
+    pub const CHECKED: u32 = 16;
+    /// すべての状態。
+    pub const ALL: u32 = 31;
+    /// std が `sys_ui_set_state` で付け外しするもの。hover と active はランタイムが付ける。
+    pub const STD_OWNED: u32 = FOCUS | DISABLED | CHECKED;
+    /// disabled の要素には付けないもの。
+    pub const INTERACTIVE: u32 = HOVER | ACTIVE | FOCUS;
+}
+
+/// 文字列を値に取る property か (vm が `u1` / `u2` を文字列として読む)。
+pub fn is_string_property(kind: i32) -> bool {
+    (property::TEXT..=property::ID).contains(&kind)
+}
+
+/// 状態ごとの値を持てる property か。それ以外は `state` が 0 でなければ弾く。
+fn stateful_property(kind: i32) -> bool {
+    use property::*;
+    matches!(
+        kind,
+        WIDTH
+            ..=BACKGROUND_COLOR
+                | TEXT_SIZE
+                | TEXT_WEIGHT
+                | TEXT_COLOR
+                | TEXT_ALIGN
+                | BORDER_WIDTH
+                | BORDER_COLOR
+                | CORNER_RADIUS
+                | LINE_HEIGHT
+                | TRANSITION
+                | OPACITY
+                | SCALE
+                | TEXT
+                | TEXT_FONT
+                | BACKGROUND_IMAGE
+                | IMAGE
+    )
+}
+
+/// 状態の優先順位 (重なったときに勝つ順)。disabled > active > focus > hover > checked。
+fn state_rank(bit: u32) -> u32 {
+    match bit {
+        state::DISABLED => 5,
+        state::ACTIVE => 4,
+        state::FOCUS => 3,
+        state::HOVER => 2,
+        state::CHECKED => 1,
+        _ => 0,
+    }
+}
+
+/// 指定の強さ。含むビットが多いほど強く、同じ数なら優先順位の高いビットを含むほうが強い。
+fn specificity(mask: u32) -> (u32, u32) {
+    let ranks = (0..5)
+        .map(|i| 1u32 << i)
+        .filter(|bit| mask & bit != 0)
+        .map(|bit| 1u32 << state_rank(bit))
+        .sum();
+    (mask.count_ones(), ranks)
+}
+
+/// syscall で渡された property の値そのもの (画像は番号にしてある)。
+#[derive(Debug, Clone, PartialEq)]
+struct Raw {
+    kind: i32,
+    u: [i32; 4],
+    i: [i32; 2],
+    f: f32,
+    s: Option<String>,
+    image: Option<ImageHandle>,
+}
+
+impl Raw {
+    fn numeric(kind: i32, u: [i32; 4], f: f32) -> Self {
+        Self {
+            kind,
+            u,
+            i: [0, 0],
+            f,
+            s: None,
+            image: None,
+        }
+    }
+}
+
+/// 値の置き場所。同じ置き場所の値は、状態ごとに 1 つ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Slot {
+    Kind(i32),
+    /// 背景の色と画像 (排他)。
+    Background,
+    /// 角丸 (どの角か。0 はすべてと同じ 15)。
+    Corner(i32),
+    /// 遷移 (対象の property kind)。
+    Transition(i32),
+}
+
+impl Slot {
+    fn of(kind: i32, u: [i32; 4]) -> Self {
+        match kind {
+            property::BACKGROUND_COLOR | property::BACKGROUND_IMAGE => Self::Background,
+            property::CORNER_RADIUS => Self::Corner(if u[1] == 0 { 0b1111 } else { u[1] & 0b1111 }),
+            property::TRANSITION => Self::Transition(u[0]),
+            k => Self::Kind(k),
+        }
+    }
+
+    /// 遷移の対象としての property kind。
+    fn target_kind(self) -> Option<i32> {
+        match self {
+            Self::Kind(k) => Some(k),
+            Self::Background => Some(property::BACKGROUND_COLOR),
+            Self::Corner(_) => Some(property::CORNER_RADIUS),
+            Self::Transition(_) => None,
+        }
+    }
+}
+
+/// 状態ごとの値 1 つ。
+#[derive(Debug, Clone)]
+struct Entry {
+    slot: Slot,
+    mask: u32,
+    raw: Raw,
+}
+
+/// 補間中の値。
+#[derive(Debug, Clone)]
+struct Anim {
+    from: Raw,
+    to: Raw,
+    start: f64,
+    duration: f64,
+    curve: Curve,
+    /// 逆向きに戻ったときに時間を縮める比 (CSS の reversing shortening factor)。
+    factor: f64,
+    /// 逆向きに戻ったかを見る値 (CSS の reversing-adjusted start value)。
+    adjusted_start: Raw,
+}
+
+impl Anim {
+    /// 時間の比 (0〜1)。
+    fn progress(&self, now: f64) -> f64 {
+        if self.duration <= 0.0 {
+            1.0
+        } else {
+            ((now - self.start) / self.duration).clamp(0.0, 1.0)
+        }
+    }
+
+    fn value(&self, now: f64) -> Raw {
+        let p = self.curve.at(self.progress(now));
+        interpolate(&self.from, &self.to, p).unwrap_or_else(|| self.to.clone())
+    }
+}
+
+/// 値の束の未設定の値のうち、補間の端に使えるもの (設定しないときと見た目が同じもの)。
+fn unset_value(slot: Slot) -> Option<Raw> {
+    use property::*;
+    match slot {
+        Slot::Kind(OPACITY) | Slot::Kind(SCALE) => {
+            Some(Raw::numeric(slot.target_kind()?, [0; 4], 1.0))
+        }
+        Slot::Kind(k @ (MARGIN_LEFT..=PADDING_BOTTOM | BORDER_WIDTH)) => {
+            Some(Raw::numeric(k, [0; 4], 0.0))
+        }
+        Slot::Background => Some(Raw::numeric(BACKGROUND_COLOR, [0; 4], 0.0)),
+        Slot::Corner(c) => Some(Raw::numeric(CORNER_RADIUS, [0, c, 0, 0], 0.0)),
+        _ => None,
+    }
+}
+
+fn lerp(a: f32, b: f32, t: f64) -> f32 {
+    a + (b - a) * t as f32
+}
+
+/// 2 つの値の間 (`t` は 0〜1)。補間できない組なら None (すぐに切り替える)。
+fn interpolate(from: &Raw, to: &Raw, t: f64) -> Option<Raw> {
+    use property::*;
+    if from.kind != to.kind {
+        return None;
+    }
+    let mut out = to.clone();
+    match to.kind {
+        BACKGROUND_COLOR | TEXT_COLOR | BORDER_COLOR => {
+            // 不透明度を掛けた色で補間する (CSS と同じ。透明からの補間で黒ずまない)。
+            let fa = from.u[3].clamp(0, 255) as f32 / 255.0;
+            let ta = to.u[3].clamp(0, 255) as f32 / 255.0;
+            let a = lerp(fa, ta, t);
+            for c in 0..3 {
+                let pm = lerp(from.u[c] as f32 * fa, to.u[c] as f32 * ta, t);
+                out.u[c] = if a > 0.0 { (pm / a).round() as i32 } else { 0 };
+            }
+            out.u[3] = (a * 255.0).round() as i32;
+        }
+        WIDTH..=PADDING_BOTTOM | TEXT_SIZE | BORDER_WIDTH | CORNER_RADIUS => {
+            // 単位が違えば補間しない。
+            if from.u[0] != to.u[0] && !(from.f == 0.0 || to.f == 0.0) {
+                return None;
+            }
+            if from.u[0] != to.u[0] {
+                // 片方が 0 なら、単位はもう片方に合わせる。
+                out.u[0] = if to.f == 0.0 { from.u[0] } else { to.u[0] };
+            }
+            out.f = lerp(from.f, to.f, t);
+        }
+        LINE_HEIGHT if from.f > 0.0 && to.f > 0.0 => out.f = lerp(from.f, to.f, t),
+        OPACITY | SCALE => out.f = lerp(from.f, to.f, t),
+        TEXT_WEIGHT => out.u[0] = lerp(from.u[0] as f32, to.u[0] as f32, t).round() as i32,
+        _ => return None,
+    }
+    Some(out)
+}
+
 /// UI の大きさ。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UiSize {
@@ -187,23 +418,90 @@ struct TextProps {
     clip: Option<bool>,
 }
 
-#[derive(Debug)]
-struct Node {
-    kind: ElementKind,
-    parent: Option<UiId>,
-    children: Vec<UiId>,
+/// property の値から決まる見た目 (状態と遷移を当てた後のもの)。
+#[derive(Debug, Clone)]
+struct View {
     style: BoxStyle,
     background: Option<Background>,
     /// `Image` Element の画像。
     image: Option<ImageHandle>,
     text: Option<String>,
     text_props: TextProps,
-    name: Option<String>,
     /// 見えるか (`visibility` property)。
     visibility: Visibility,
     border_color: Option<Color>,
     /// 角丸の半径 (左上・右上・右下・左下)。
     corner_radius: [Option<UiSize>; 4],
+    opacity: f32,
+    scale: f32,
+}
+
+impl View {
+    fn new(kind: ElementKind) -> Self {
+        let mut style = BoxStyle::new(kind.flow());
+        style.fill_parent = matches!(kind, ElementKind::Window | ElementKind::Page);
+        style.border_box = kind == ElementKind::MessageArea;
+        Self {
+            style,
+            background: None,
+            image: None,
+            text: None,
+            text_props: TextProps::default(),
+            visibility: Visibility::Visible,
+            border_color: None,
+            corner_radius: [None; 4],
+            opacity: 1.0,
+            scale: 1.0,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Node {
+    kind: ElementKind,
+    parent: Option<UiId>,
+    children: Vec<UiId>,
+    name: Option<String>,
+    /// 状態ごとの property の値 (設定した順。同じ置き場所・同じ状態の値は置き換えて末尾に回す)。
+    entries: Vec<Entry>,
+    /// 付いている状態 (ビットの和)。
+    states: u32,
+    /// 置き場所ごとの、今使っている値 (遷移の終点)。
+    targets: HashMap<Slot, Raw>,
+    /// 補間中の値。
+    anims: HashMap<Slot, Anim>,
+    view: View,
+}
+
+impl Node {
+    /// 見た目に効く状態 (disabled なら hover・active・focus は付かない)。
+    fn effective_states(&self) -> u32 {
+        if self.states & state::DISABLED != 0 {
+            self.states & !state::INTERACTIVE
+        } else {
+            self.states
+        }
+    }
+
+    /// 状態 `states` のときに置き場所 `slot` で使う値。
+    fn resolve(&self, slot: Slot, states: u32) -> Option<&Raw> {
+        self.entries
+            .iter()
+            .filter(|e| e.slot == slot && e.mask & !states == 0)
+            .max_by_key(|e| specificity(e.mask))
+            .map(|e| &e.raw)
+    }
+
+    /// 置き場所 (設定した順。最初に設定した位置)。
+    fn slots(&self) -> Vec<Slot> {
+        let mut out: Vec<Slot> = Vec::new();
+        for e in &self.entries {
+            if !out.contains(&e.slot) {
+                out.push(e.slot);
+            }
+        }
+        out
+    }
 }
 
 /// 見えるか (`visibility` property)。
@@ -267,6 +565,10 @@ pub struct NodeView {
     pub border_color: Color,
     /// 角丸の半径 (左上・右上・右下・左下)。
     pub corner_radius: [Option<UiSize>; 4],
+    /// 不透明度 (0〜1)。子も含めて薄くする。
+    pub opacity: f32,
+    /// 描く大きさの倍率。要素の中央を中心に、子も含めて拡大する (レイアウトは変えない)。
+    pub scale: f32,
 }
 
 /// レイアウト用の木の、ノード 1 つが何を表すか。
@@ -289,6 +591,13 @@ pub struct UiTree {
     /// 見た目に効く変更のたびに増える。レイアウトと文字の整形を使い回す鍵になる。
     generation: u64,
     destroyed: Vec<UiId>,
+    /// 遷移の時計 [ms]。実時間で進む (早送りでは進まない)。
+    clock: f64,
+    /// focus の付いた要素 (ウィンドウ全体で 1 つ)。
+    focused: Option<UiId>,
+    /// hover・active の付いた要素 (ポインタの下・つかんだ要素とその祖先)。
+    hovered: Vec<UiId>,
+    actived: Vec<UiId>,
 }
 
 impl UiTree {
@@ -316,24 +625,18 @@ impl UiTree {
         }
         let kind = ElementKind::from_raw(kind)
             .ok_or_else(|| UiError(format!("unknown ui element kind {kind}")))?;
-        let mut style = BoxStyle::new(kind.flow());
-        style.fill_parent = matches!(kind, ElementKind::Window | ElementKind::Page);
-        style.border_box = kind == ElementKind::MessageArea;
         self.nodes.insert(
             id,
             Node {
                 kind,
                 parent: None,
                 children: Vec::new(),
-                style,
-                background: None,
-                image: None,
-                text: None,
-                text_props: TextProps::default(),
                 name: None,
-                visibility: Visibility::Visible,
-                border_color: None,
-                corner_radius: [None; 4],
+                entries: Vec::new(),
+                states: 0,
+                targets: HashMap::new(),
+                anims: HashMap::new(),
+                view: View::new(kind),
             },
         );
         if kind == ElementKind::Window {
@@ -343,162 +646,260 @@ impl UiTree {
         Ok(())
     }
 
+    /// property を設定する (`sys_ui_set_property`)。`state` はその値を使う状態 (0 はふつう)。
+    /// 文字列の property の値は `s`。画像のパスは `image` で番号にする (読み込みの依頼はそちらの仕事)。
+    #[allow(clippy::too_many_arguments)]
     pub fn set_property(
         &mut self,
         id: UiId,
+        state: u32,
         kind: i32,
         u: [i32; 4],
-        _i: [i32; 2],
+        i: [i32; 2],
         f: f32,
+        s: Option<String>,
+        image: &mut dyn FnMut(&str) -> Result<ImageHandle, String>,
     ) -> Result<(), UiError> {
-        let node = self.node_mut(id)?;
-        let size = || {
-            UiSize::from_raw(u[0], f)
-                .ok_or_else(|| UiError(format!("unknown size unit {} on ui element {id}", u[0])))
-        };
-        match kind {
-            property::WIDTH => node.style.width = Some(size()?),
-            property::HEIGHT => node.style.height = Some(size()?),
-            property::MARGIN_LEFT..=property::MARGIN_BOTTOM => {
-                node.style.margin[(kind - property::MARGIN_LEFT) as usize] = Some(size()?);
-            }
-            property::PADDING_LEFT..=property::PADDING_BOTTOM => {
-                node.style.padding[(kind - property::PADDING_LEFT) as usize] = Some(size()?);
-            }
-            property::BACKGROUND_COLOR => {
-                node.background = Some(Background::Color(Color::from_channels(
-                    u[0], u[1], u[2], u[3],
-                )));
-            }
-            property::COLUMN => {
-                if node.kind != ElementKind::HorizontalGrid {
-                    return Err(UiError(format!(
-                        "\"column\" property is only meaningful on HorizontalGrid (ui element {id})"
-                    )));
-                }
-                node.style.flow = Flow::Grid {
-                    columns: u[0].max(1) as u16,
-                };
-            }
-            property::TEXT_SIZE => node.text_props.size = Some(size()?),
-            property::TEXT_WEIGHT => node.text_props.weight = Some(u[0].clamp(1, 1000) as u16),
-            property::TEXT_COLOR => {
-                node.text_props.color = Some(Color::from_channels(u[0], u[1], u[2], u[3]))
-            }
-            property::VISIBILITY => {
-                node.visibility = match u[0] {
-                    0 => Visibility::Visible,
-                    1 => Visibility::Hidden,
-                    2 => Visibility::Collapsed,
-                    v => {
-                        return Err(UiError(format!(
-                            "unknown visibility {v} on ui element {id}"
-                        )));
-                    }
-                }
-            }
-            property::DIRECTION => {
-                if node.kind != ElementKind::Box {
-                    return Err(UiError(format!(
-                        "\"direction\" property is only meaningful on Box (ui element {id})"
-                    )));
-                }
-                node.style.flow = if u[0] == 1 { Flow::Row } else { Flow::Column };
-            }
-            property::TEXT_ALIGN => {
-                node.text_props.align = Some(match u[0] {
-                    1 => TextAlign::Center,
-                    2 => TextAlign::Right,
-                    _ => TextAlign::Left,
-                })
-            }
-            property::ALIGN => {
-                node.style.align =
-                    Some(Align::from_raw(u[0]).ok_or_else(|| {
-                        UiError(format!("unknown align {} on ui element {id}", u[0]))
-                    })?)
-            }
-            property::JUSTIFY => {
-                node.style.justify = Some(Justify::from_raw(u[0]).ok_or_else(|| {
-                    UiError(format!("unknown justify {} on ui element {id}", u[0]))
-                })?)
-            }
-            property::BORDER_WIDTH => node.style.border = Some(non_percent(size()?)),
-            property::BORDER_COLOR => {
-                node.border_color = Some(Color::from_channels(u[0], u[1], u[2], u[3]))
-            }
-            property::CORNER_RADIUS => {
-                let r = non_percent(size()?);
-                let corners = if u[1] == 0 { 0b1111 } else { u[1] };
-                for (i, slot) in node.corner_radius.iter_mut().enumerate() {
-                    if corners & (1 << i) != 0 {
-                        *slot = Some(r);
-                    }
-                }
-            }
-            property::TEXT_OVERFLOW => node.text_props.clip = Some(u[0] != 1),
-            property::LINE_HEIGHT => {
-                node.text_props.line_height = Some(if f > 0.0 {
-                    LineHeight::Relative(f)
-                } else {
-                    LineHeight::Normal
-                })
-            }
-            _ => {
-                return Err(UiError(format!(
-                    "unknown or non-numeric ui property: {kind}"
-                )));
-            }
+        if state & !state::ALL != 0 {
+            return Err(UiError(format!(
+                "unknown ui state {state} (ui element {id})"
+            )));
         }
-        self.generation += 1;
+        if state != 0 && !stateful_property(kind) {
+            return Err(UiError(format!(
+                "ui property {kind} cannot have a value per state (ui element {id})"
+            )));
+        }
+        if kind == property::ID {
+            return self.set_name(id, s.unwrap_or_default());
+        }
+        let node_kind = self.node(id)?.kind;
+        let image = match kind {
+            property::BACKGROUND_IMAGE | property::IMAGE => {
+                Some(image(s.as_deref().unwrap_or_default()).map_err(UiError)?)
+            }
+            _ => None,
+        };
+        let raw = Raw {
+            kind,
+            u,
+            i,
+            f,
+            s,
+            image,
+        };
+        // 値として正しいかを先に確かめる (状態の値はすぐには当たらないので、ここで叱る)。
+        let mut probe = View::new(node_kind);
+        apply_raw(&mut probe, node_kind, id, &raw)?;
+        let slot = Slot::of(kind, u);
+        let node = self.node_mut(id)?;
+        node.entries
+            .retain(|e| !(e.slot == slot && e.mask == state));
+        node.entries.push(Entry {
+            slot,
+            mask: state,
+            raw,
+        });
+        self.restyle(id);
         Ok(())
     }
 
-    /// 文字列を伴う property を設定する。画像のパスは `image` で番号にする (読み込みの依頼はそちらの仕事)。
-    pub fn set_string_property(
-        &mut self,
-        id: UiId,
-        kind: i32,
-        value: String,
-        image: &mut dyn FnMut(&str) -> Result<ImageHandle, String>,
-    ) -> Result<(), UiError> {
-        if kind == property::ID {
-            return self.set_name(id, value);
+    /// std が持つ状態 (focus・disabled・checked) を付け外しする (`sys_ui_set_state`)。
+    /// focus はウィンドウ全体で 1 つで、別の要素に付けると前の要素からは外れる。
+    pub fn set_state(&mut self, id: UiId, state: u32, on: bool) -> Result<(), UiError> {
+        if state & !state::STD_OWNED != 0 {
+            return Err(UiError(format!(
+                "ui state {state} cannot be set by the game (ui element {id}); only focus, disabled and checked"
+            )));
         }
-        let node = self.node_mut(id)?;
-        match kind {
-            property::TEXT => {
-                if node.kind != ElementKind::Box {
-                    return Err(UiError(format!(
-                        "\"text\" property is not meaningful on ui element {id}"
-                    )));
+        self.node(id)?;
+        if state & state::FOCUS != 0 {
+            if on {
+                if let Some(old) = self.focused.replace(id)
+                    && old != id
+                {
+                    self.set_bits(old, state::FOCUS, false);
                 }
-                node.text = Some(value);
-            }
-            property::TEXT_FONT => {
-                node.text_props.family = FontStack::parse(&value)
-                    .map_err(UiError)?
-                    .map(SharedFontStack::new);
-            }
-            property::BACKGROUND_IMAGE => {
-                node.background = Some(Background::Image(image(&value).map_err(UiError)?))
-            }
-            property::IMAGE => {
-                if node.kind != ElementKind::Image {
-                    return Err(UiError(format!(
-                        "\"image\" property is only meaningful on Image (ui element {id})"
-                    )));
-                }
-                node.image = Some(image(&value).map_err(UiError)?);
-            }
-            _ => {
-                return Err(UiError(format!(
-                    "unknown or non-string ui property: {kind}"
-                )));
+            } else if self.focused == Some(id) {
+                self.focused = None;
             }
         }
-        self.generation += 1;
+        self.set_bits(id, state, on);
         Ok(())
+    }
+
+    /// ポインタの下の要素 (`hover`) とつかんだ要素 (`active`) を決める。それぞれ祖先にも付く。
+    pub fn set_pointer_targets(&mut self, hover: Option<UiId>, active: Option<UiId>) {
+        let hovered = self.chain(hover);
+        let actived = self.chain(active);
+        let old_hovered = std::mem::replace(&mut self.hovered, hovered.clone());
+        let old_actived = std::mem::replace(&mut self.actived, actived.clone());
+        for (old, new, bit) in [
+            (old_hovered, hovered, state::HOVER),
+            (old_actived, actived, state::ACTIVE),
+        ] {
+            for id in old.iter().filter(|id| !new.contains(id)) {
+                self.set_bits(*id, bit, false);
+            }
+            for id in new.iter().filter(|id| !old.contains(id)) {
+                self.set_bits(*id, bit, true);
+            }
+        }
+    }
+
+    /// 要素とその祖先 (要素から根へ)。
+    fn chain(&self, id: Option<UiId>) -> Vec<UiId> {
+        let mut out = Vec::new();
+        let mut cur = id;
+        while let Some(c) = cur {
+            let Some(n) = self.nodes.get(&c) else { break };
+            out.push(c);
+            cur = n.parent;
+        }
+        out
+    }
+
+    fn set_bits(&mut self, id: UiId, bits: u32, on: bool) {
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        let before = node.states;
+        if on {
+            node.states |= bits;
+        } else {
+            node.states &= !bits;
+        }
+        if node.states != before {
+            self.restyle(id);
+        }
+    }
+
+    /// 遷移の時計を進める (実時間 [ms])。
+    pub fn tick(&mut self, delta_ms: f64) {
+        self.clock += delta_ms;
+        let animating: Vec<UiId> = self
+            .nodes
+            .iter()
+            .filter(|(_, n)| !n.anims.is_empty())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in animating {
+            let now = self.clock;
+            if let Some(node) = self.nodes.get_mut(&id) {
+                node.anims.retain(|_, a| a.progress(now) < 1.0);
+            }
+            self.rebuild(id);
+        }
+    }
+
+    /// 補間中の値があるか。
+    pub fn is_animating(&self) -> bool {
+        self.nodes.values().any(|n| !n.anims.is_empty())
+    }
+
+    /// Window から辿れる (画面に出ている) か。出ていない要素の値の変化は補間しない。
+    fn is_displayed(&self, id: UiId) -> bool {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let Some(n) = self.nodes.get(&c) else {
+                return false;
+            };
+            if n.kind == ElementKind::Window {
+                return true;
+            }
+            cur = n.parent;
+        }
+        false
+    }
+
+    /// 値か状態が変わった。使う値を決め直し、遷移があれば補間を始めて、見た目を作り直す。
+    fn restyle(&mut self, id: UiId) {
+        let displayed = self.is_displayed(id);
+        let now = self.clock;
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        let states = node.effective_states();
+        for slot in node.slots() {
+            if matches!(slot, Slot::Transition(_)) {
+                continue;
+            }
+            let new = node.resolve(slot, states).cloned();
+            let old = node.targets.get(&slot).cloned();
+            if new == old {
+                continue;
+            }
+            match &new {
+                Some(raw) => node.targets.insert(slot, raw.clone()),
+                None => node.targets.remove(&slot),
+            };
+            // 遷移は移った先の状態のもの。
+            let spec = slot
+                .target_kind()
+                .and_then(|k| node.resolve(Slot::Transition(k), states))
+                .and_then(|t| {
+                    let curve = Curve::from_raw(t.u[1])
+                        .filter(|c| *c != Curve::None && !c.is_periodic())?;
+                    (t.u[2] > 0).then_some((curve, f64::from(t.u[2])))
+                });
+            let end = new.clone().or_else(|| unset_value(slot));
+            let current = match node.anims.get(&slot) {
+                Some(a) => Some(a.value(now)),
+                None => old.clone().or_else(|| unset_value(slot)),
+            };
+            match (displayed, spec, current, end) {
+                (true, Some((curve, duration)), Some(current), Some(end))
+                    if interpolate(&current, &end, 0.0).is_some() =>
+                {
+                    // 逆向きに戻った (前の遷移の始まりの値へ戻る) なら、進んだ分だけ時間を縮める (CSS の規則)。
+                    let (factor, adjusted_start) = match node.anims.get(&slot) {
+                        Some(prev) if prev.adjusted_start == end => {
+                            let progress = prev.curve.at(prev.progress(now));
+                            let f = (progress * prev.factor + (1.0 - prev.factor)).clamp(0.0, 1.0);
+                            (f, prev.to.clone())
+                        }
+                        _ => (1.0, current.clone()),
+                    };
+                    node.anims.insert(
+                        slot,
+                        Anim {
+                            from: current,
+                            to: end,
+                            start: now,
+                            duration: duration * factor,
+                            curve,
+                            factor,
+                            adjusted_start,
+                        },
+                    );
+                }
+                _ => {
+                    node.anims.remove(&slot);
+                }
+            }
+        }
+        self.rebuild(id);
+    }
+
+    /// 使う値 (補間中なら途中の値) から見た目を作り直す。
+    fn rebuild(&mut self, id: UiId) {
+        let now = self.clock;
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        let mut view = View::new(node.kind);
+        for slot in node.slots() {
+            let raw = match node.anims.get(&slot) {
+                Some(a) => Some(a.value(now)),
+                None => node.targets.get(&slot).cloned(),
+            };
+            if let Some(raw) = raw {
+                // 値は設定したときに確かめてある。
+                let _ = apply_raw(&mut view, node.kind, id, &raw);
+            }
+        }
+        node.view = view;
+        self.generation += 1;
     }
 
     /// 子を親に積む (`docs/ui-api.md` の push_child の規則)。
@@ -542,11 +943,13 @@ impl UiTree {
         let n = self.nodes.get(&id)?;
         Some(NodeView {
             kind: n.kind,
-            background: n.background,
-            image: n.image,
-            border: n.style.border,
-            border_color: n.border_color.unwrap_or_else(|| self.text_color(id)),
-            corner_radius: n.corner_radius,
+            background: n.view.background,
+            image: n.view.image,
+            border: n.view.style.border,
+            border_color: n.view.border_color.unwrap_or_else(|| self.text_color(id)),
+            corner_radius: n.view.corner_radius,
+            opacity: n.view.opacity,
+            scale: n.view.scale,
         })
     }
 
@@ -598,10 +1001,10 @@ impl UiTree {
         let node = self.nodes.get(&id)?;
         let text_style = self.text_style(node, inherited, viewport);
         let paragraph = self.paragraph(node, inherited_paragraph);
-        let mut style = node.style;
+        let mut style = node.view.style;
         style.stacked = stacked;
-        style.hidden = node.visibility == Visibility::Collapsed;
-        style.invisible = node.visibility == Visibility::Hidden;
+        style.hidden = node.view.visibility == Visibility::Collapsed;
+        style.invisible = node.view.visibility == Visibility::Hidden;
         let index = tree.nodes.len();
         tree.nodes.push(LayoutNode {
             style,
@@ -611,7 +1014,7 @@ impl UiTree {
         slots.push(LayoutSlot::Element(id));
 
         // 文字は、子より前に置いた文字だけの葉にする (Box では子と分けて持つ)。
-        if let Some(text) = &node.text {
+        if let Some(text) = &node.view.text {
             let leaf = tree.nodes.len();
             // はみ出した文字は既定で切る (`text_overflow: hidden`。切るのは文字だけで、子は切らない)。
             tree.nodes.push(LayoutNode {
@@ -654,7 +1057,7 @@ impl UiTree {
         let mut cur = Some(id);
         while let Some(c) = cur {
             let Some(n) = self.nodes.get(&c) else { break };
-            if let Some(h) = n.text_props.line_height {
+            if let Some(h) = n.view.text_props.line_height {
                 return h;
             }
             cur = n.parent;
@@ -668,7 +1071,7 @@ impl UiTree {
         let mut cur = Some(id);
         while let Some(c) = cur {
             let Some(n) = self.nodes.get(&c) else { break };
-            if let Some(f) = &n.text_props.family {
+            if let Some(f) = &n.view.text_props.family {
                 return Some(f.clone());
             }
             cur = n.parent;
@@ -681,7 +1084,7 @@ impl UiTree {
         let mut cur = Some(id);
         while let Some(c) = cur {
             let Some(n) = self.nodes.get(&c) else { break };
-            if let Some(color) = n.text_props.color {
+            if let Some(color) = n.view.text_props.color {
                 return color;
             }
             cur = n.parent;
@@ -692,15 +1095,19 @@ impl UiTree {
     /// 自分の段落の書式 (揃えと行の高さ。設定されていないものは親から受け継ぐ)。
     fn paragraph(&self, node: &Node, inherited: Paragraph) -> Paragraph {
         Paragraph {
-            align: node.text_props.align.unwrap_or(inherited.align),
-            line_height: node.text_props.line_height.unwrap_or(inherited.line_height),
-            clip: node.text_props.clip.unwrap_or(inherited.clip),
+            align: node.view.text_props.align.unwrap_or(inherited.align),
+            line_height: node
+                .view
+                .text_props
+                .line_height
+                .unwrap_or(inherited.line_height),
+            clip: node.view.text_props.clip.unwrap_or(inherited.clip),
         }
     }
 
     /// 自分の文字の書式 (設定されていないものは親から受け継ぐ)。大きさは論理ピクセル。
     fn text_style(&self, node: &Node, inherited: &TextStyle, viewport: Viewport) -> TextStyle {
-        let p = &node.text_props;
+        let p = &node.view.text_props;
         TextStyle {
             // percent は親の文字の大きさに対する割合 (CSS の font-size と同じ)。
             size: p
@@ -752,6 +1159,11 @@ impl UiTree {
             self.names.remove(&name);
         }
         self.windows.retain(|w| *w != id);
+        if self.focused == Some(id) {
+            self.focused = None;
+        }
+        self.hovered.retain(|h| *h != id);
+        self.actived.retain(|h| *h != id);
         self.destroyed.push(id);
     }
 
@@ -781,6 +1193,140 @@ impl UiTree {
     }
 }
 
+/// 値を 1 つ見た目に当てる。値が正しくなければエラー。
+fn apply_raw(view: &mut View, kind: ElementKind, id: UiId, raw: &Raw) -> Result<(), UiError> {
+    let u = raw.u;
+    let f = raw.f;
+    let size = || {
+        UiSize::from_raw(u[0], f)
+            .ok_or_else(|| UiError(format!("unknown size unit {} on ui element {id}", u[0])))
+    };
+    match raw.kind {
+        property::WIDTH => view.style.width = Some(size()?),
+        property::HEIGHT => view.style.height = Some(size()?),
+        property::MARGIN_LEFT..=property::MARGIN_BOTTOM => {
+            view.style.margin[(raw.kind - property::MARGIN_LEFT) as usize] = Some(size()?);
+        }
+        property::PADDING_LEFT..=property::PADDING_BOTTOM => {
+            view.style.padding[(raw.kind - property::PADDING_LEFT) as usize] = Some(size()?);
+        }
+        property::BACKGROUND_COLOR => {
+            view.background = Some(Background::Color(Color::from_channels(
+                u[0], u[1], u[2], u[3],
+            )));
+        }
+        property::COLUMN => {
+            if kind != ElementKind::HorizontalGrid {
+                return Err(UiError(format!(
+                    "\"column\" property is only meaningful on HorizontalGrid (ui element {id})"
+                )));
+            }
+            view.style.flow = Flow::Grid {
+                columns: u[0].max(1) as u16,
+            };
+        }
+        property::TEXT_SIZE => view.text_props.size = Some(size()?),
+        property::TEXT_WEIGHT => view.text_props.weight = Some(u[0].clamp(1, 1000) as u16),
+        property::TEXT_COLOR => {
+            view.text_props.color = Some(Color::from_channels(u[0], u[1], u[2], u[3]))
+        }
+        property::VISIBILITY => {
+            view.visibility = match u[0] {
+                0 => Visibility::Visible,
+                1 => Visibility::Hidden,
+                2 => Visibility::Collapsed,
+                v => {
+                    return Err(UiError(format!(
+                        "unknown visibility {v} on ui element {id}"
+                    )));
+                }
+            }
+        }
+        property::DIRECTION => {
+            if kind != ElementKind::Box {
+                return Err(UiError(format!(
+                    "\"direction\" property is only meaningful on Box (ui element {id})"
+                )));
+            }
+            view.style.flow = if u[0] == 1 { Flow::Row } else { Flow::Column };
+        }
+        property::TEXT_ALIGN => {
+            view.text_props.align = Some(match u[0] {
+                1 => TextAlign::Center,
+                2 => TextAlign::Right,
+                _ => TextAlign::Left,
+            })
+        }
+        property::ALIGN => {
+            view.style.align = Some(
+                Align::from_raw(u[0])
+                    .ok_or_else(|| UiError(format!("unknown align {} on ui element {id}", u[0])))?,
+            )
+        }
+        property::JUSTIFY => {
+            view.style.justify =
+                Some(Justify::from_raw(u[0]).ok_or_else(|| {
+                    UiError(format!("unknown justify {} on ui element {id}", u[0]))
+                })?)
+        }
+        property::BORDER_WIDTH => view.style.border = Some(non_percent(size()?)),
+        property::BORDER_COLOR => {
+            view.border_color = Some(Color::from_channels(u[0], u[1], u[2], u[3]))
+        }
+        property::CORNER_RADIUS => {
+            let r = non_percent(size()?);
+            let corners = if u[1] == 0 { 0b1111 } else { u[1] };
+            for (i, slot) in view.corner_radius.iter_mut().enumerate() {
+                if corners & (1 << i) != 0 {
+                    *slot = Some(r);
+                }
+            }
+        }
+        property::TEXT_OVERFLOW => view.text_props.clip = Some(u[0] != 1),
+        property::LINE_HEIGHT => {
+            view.text_props.line_height = Some(if f > 0.0 {
+                LineHeight::Relative(f)
+            } else {
+                LineHeight::Normal
+            })
+        }
+        property::TRANSITION => {
+            if !Curve::from_raw(u[1]).is_some_and(|c| !c.is_periodic()) {
+                return Err(UiError(format!(
+                    "unknown transition curve {} on ui element {id}",
+                    u[1]
+                )));
+            }
+        }
+        property::OPACITY => view.opacity = f.clamp(0.0, 1.0),
+        property::SCALE => view.scale = f.max(0.0),
+        property::TEXT => {
+            if kind != ElementKind::Box {
+                return Err(UiError(format!(
+                    "\"text\" property is not meaningful on ui element {id}"
+                )));
+            }
+            view.text = raw.s.clone();
+        }
+        property::TEXT_FONT => {
+            view.text_props.family = FontStack::parse(raw.s.as_deref().unwrap_or_default())
+                .map_err(UiError)?
+                .map(SharedFontStack::new);
+        }
+        property::BACKGROUND_IMAGE => view.background = raw.image.map(Background::Image),
+        property::IMAGE => {
+            if kind != ElementKind::Image {
+                return Err(UiError(format!(
+                    "\"image\" property is only meaningful on Image (ui element {id})"
+                )));
+            }
+            view.image = raw.image;
+        }
+        k => return Err(UiError(format!("unknown ui property: {k}"))),
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -789,13 +1335,54 @@ mod tests {
         Ok(ImageHandle(1))
     }
 
+    /// ふつうの状態の値を設定する (テストの略記)。
+    trait SetPlain {
+        fn set(
+            &mut self,
+            id: UiId,
+            kind: i32,
+            u: [i32; 4],
+            i: [i32; 2],
+            f: f32,
+        ) -> Result<(), UiError>;
+        fn set_string(
+            &mut self,
+            id: UiId,
+            kind: i32,
+            value: String,
+            image: &mut dyn FnMut(&str) -> Result<ImageHandle, String>,
+        ) -> Result<(), UiError>;
+    }
+
+    impl SetPlain for UiTree {
+        fn set(
+            &mut self,
+            id: UiId,
+            kind: i32,
+            u: [i32; 4],
+            i: [i32; 2],
+            f: f32,
+        ) -> Result<(), UiError> {
+            self.set_property(id, 0, kind, u, i, f, None, &mut no_images)
+        }
+        fn set_string(
+            &mut self,
+            id: UiId,
+            kind: i32,
+            value: String,
+            image: &mut dyn FnMut(&str) -> Result<ImageHandle, String>,
+        ) -> Result<(), UiError> {
+            self.set_property(id, 0, kind, [0; 4], [0; 2], 0.0, Some(value), image)
+        }
+    }
+
     fn set_str(t: &mut UiTree, id: UiId, kind: i32, value: &str) {
-        t.set_string_property(id, kind, value.into(), &mut no_images)
+        t.set_string(id, kind, value.into(), &mut no_images)
             .unwrap();
     }
 
     fn hide(t: &mut UiTree, id: UiId) {
-        t.set_property(id, property::VISIBILITY, [1, 0, 0, 0], [0, 0], 0.0)
+        t.set(id, property::VISIBILITY, [1, 0, 0, 0], [0, 0], 0.0)
             .unwrap();
     }
 
@@ -842,12 +1429,12 @@ mod tests {
         t.push_child(30, 32).unwrap();
         assert_eq!(t.nodes[&30].children, vec![31, 32]);
         assert!(t.take_destroyed().is_empty());
-        assert_eq!(t.nodes[&30].style.flow, Flow::Column);
-        t.set_property(30, property::DIRECTION, [1, 0, 0, 0], [0, 0], 0.0)
+        assert_eq!(t.nodes[&30].view.style.flow, Flow::Column);
+        t.set(30, property::DIRECTION, [1, 0, 0, 0], [0, 0], 0.0)
             .unwrap();
-        assert_eq!(t.nodes[&30].style.flow, Flow::Row);
+        assert_eq!(t.nodes[&30].view.style.flow, Flow::Row);
         assert!(
-            t.set_property(5, property::DIRECTION, [1, 0, 0, 0], [0, 0], 0.0)
+            t.set(5, property::DIRECTION, [1, 0, 0, 0], [0, 0], 0.0)
                 .is_err()
         );
     }
@@ -873,11 +1460,11 @@ mod tests {
     fn text_style_is_inherited_and_resolved() {
         let mut t = sample();
         // "title" の Page に文字の色と大きさ (vh) を付け、その中の Box に文字を置く。
-        t.set_property(7, property::TEXT_COLOR, [255, 255, 255, 255], [0, 0], 0.0)
+        t.set(7, property::TEXT_COLOR, [255, 255, 255, 255], [0, 0], 0.0)
             .unwrap();
-        t.set_property(7, property::TEXT_SIZE, [1, 0, 0, 0], [0, 0], 5.0)
+        t.set(7, property::TEXT_SIZE, [1, 0, 0, 0], [0, 0], 5.0)
             .unwrap();
-        t.set_property(8, property::TEXT_WEIGHT, [700, 0, 0, 0], [0, 0], 0.0)
+        t.set(8, property::TEXT_WEIGHT, [700, 0, 0, 0], [0, 0], 0.0)
             .unwrap();
         set_str(&mut t, 8, property::TEXT, "start");
         let (tree, slots) = t.layout_tree(Viewport::new(1000.0, 400.0, 1.0));
@@ -913,7 +1500,7 @@ mod tests {
             Some(&serif)
         );
         assert!(
-            t.set_string_property(
+            t.set_string(
                 8,
                 property::TEXT_FONT,
                 "\"Noto Sans JP\", serif".into(),
@@ -927,21 +1514,21 @@ mod tests {
     fn paragraph_and_box_properties() {
         let mut t = sample();
         // 揃えと行の高さは子に受け継ぐ。
-        t.set_property(7, property::TEXT_ALIGN, [1, 0, 0, 0], [0, 0], 0.0)
+        t.set(7, property::TEXT_ALIGN, [1, 0, 0, 0], [0, 0], 0.0)
             .unwrap();
-        t.set_property(7, property::LINE_HEIGHT, [0; 4], [0, 0], 1.2)
+        t.set(7, property::LINE_HEIGHT, [0; 4], [0, 0], 1.2)
             .unwrap();
         set_str(&mut t, 8, property::TEXT, "start");
-        t.set_property(8, property::BORDER_WIDTH, [0, 0, 0, 0], [0, 0], 1.0)
+        t.set(8, property::BORDER_WIDTH, [0, 0, 0, 0], [0, 0], 1.0)
             .unwrap();
-        t.set_property(8, property::CORNER_RADIUS, [2, 0, 0, 0], [0, 0], 50.0)
+        t.set(8, property::CORNER_RADIUS, [2, 0, 0, 0], [0, 0], 50.0)
             .unwrap();
         // 右上と左下だけ vh(3)。
-        t.set_property(8, property::CORNER_RADIUS, [1, 2 | 8, 0, 0], [0, 0], 3.0)
+        t.set(8, property::CORNER_RADIUS, [1, 2 | 8, 0, 0], [0, 0], 3.0)
             .unwrap();
-        t.set_property(7, property::TEXT_OVERFLOW, [1, 0, 0, 0], [0, 0], 0.0)
+        t.set(7, property::TEXT_OVERFLOW, [1, 0, 0, 0], [0, 0], 0.0)
             .unwrap();
-        t.set_property(7, property::TEXT_COLOR, [255, 0, 0, 255], [0, 0], 0.0)
+        t.set(7, property::TEXT_COLOR, [255, 0, 0, 255], [0, 0], 0.0)
             .unwrap();
         let (tree, slots) = t.layout_tree(Viewport::new(1000.0, 400.0, 1.0));
         let leaf = slots
@@ -963,10 +1550,10 @@ mod tests {
         // text_overflow は受け継ぐ。
         assert!(!tree.nodes[leaf].style.clip);
         assert!(
-            t.set_property(5, property::ALIGN, [9, 0, 0, 0], [0, 0], 0.0)
+            t.set(5, property::ALIGN, [9, 0, 0, 0], [0, 0], 0.0)
                 .is_err()
         );
-        t.set_property(5, property::JUSTIFY, [3, 0, 0, 0], [0, 0], 0.0)
+        t.set(5, property::JUSTIFY, [3, 0, 0, 0], [0, 0], 0.0)
             .unwrap();
     }
 
@@ -985,7 +1572,7 @@ mod tests {
         assert!(tree.nodes[at(3)].style.invisible && !tree.nodes[at(3)].style.hidden);
         assert!(!tree.nodes[at(7)].style.invisible);
         // collapsed は場所も取らない。
-        t.set_property(3, property::VISIBILITY, [2, 0, 0, 0], [0, 0], 0.0)
+        t.set(3, property::VISIBILITY, [2, 0, 0, 0], [0, 0], 0.0)
             .unwrap();
         let (tree, slots) = t.layout_tree(Viewport::new(100.0, 100.0, 1.0));
         let at = |id| {
@@ -998,7 +1585,7 @@ mod tests {
         assert!(tree.nodes[at(3)].style.stacked && tree.nodes[at(7)].style.stacked);
         assert!(tree.nodes[at(5)].style.stacked && tree.nodes[at(6)].style.stacked);
         // 見え方を戻す。
-        t.set_property(3, property::VISIBILITY, [0, 0, 0, 0], [0, 0], 0.0)
+        t.set(3, property::VISIBILITY, [0, 0, 0, 0], [0, 0], 0.0)
             .unwrap();
         let (tree, slots) = t.layout_tree(Viewport::new(100.0, 100.0, 1.0));
         let at = |id| {
@@ -1008,5 +1595,226 @@ mod tests {
                 .unwrap()
         };
         assert!(!tree.nodes[at(3)].style.hidden);
+    }
+
+    /// 状態つきの値を設定する。
+    fn set_in(t: &mut UiTree, id: UiId, state: u32, kind: i32, u: [i32; 4], f: f32) {
+        t.set_property(id, state, kind, u, [0, 0], f, None, &mut no_images)
+            .unwrap();
+    }
+
+    fn background(t: &UiTree, id: UiId) -> Option<Background> {
+        t.node_view(id).unwrap().background
+    }
+
+    fn gray(v: u8) -> Option<Background> {
+        Some(Background::Color(Color::rgba(v, v, v, 255)))
+    }
+
+    #[test]
+    fn values_per_state_are_chosen_by_the_most_specific_match() {
+        let mut t = sample();
+        set_in(
+            &mut t,
+            8,
+            0,
+            property::BACKGROUND_COLOR,
+            [10, 10, 10, 255],
+            0.0,
+        );
+        set_in(
+            &mut t,
+            8,
+            state::HOVER,
+            property::BACKGROUND_COLOR,
+            [20, 20, 20, 255],
+            0.0,
+        );
+        set_in(
+            &mut t,
+            8,
+            state::CHECKED,
+            property::BACKGROUND_COLOR,
+            [30, 30, 30, 255],
+            0.0,
+        );
+        set_in(
+            &mut t,
+            8,
+            state::CHECKED | state::HOVER,
+            property::BACKGROUND_COLOR,
+            [40, 40, 40, 255],
+            0.0,
+        );
+        assert_eq!(background(&t, 8), gray(10));
+        // hover は祖先にも付く。
+        t.set_pointer_targets(Some(8), None);
+        assert_eq!(background(&t, 8), gray(20));
+        assert_ne!(t.nodes[&7].states & state::HOVER, 0);
+        t.set_state(8, state::CHECKED, true).unwrap();
+        assert_eq!(background(&t, 8), gray(40));
+        t.set_pointer_targets(None, None);
+        assert_eq!(background(&t, 8), gray(30));
+        assert_eq!(t.nodes[&7].states & state::HOVER, 0);
+        // 同じ数のビットなら優先順位 (hover < focus)。
+        set_in(
+            &mut t,
+            8,
+            state::FOCUS,
+            property::BACKGROUND_COLOR,
+            [50, 50, 50, 255],
+            0.0,
+        );
+        t.set_state(8, state::CHECKED, false).unwrap();
+        t.set_state(8, state::FOCUS, true).unwrap();
+        t.set_pointer_targets(Some(8), None);
+        assert_eq!(background(&t, 8), gray(50));
+        // disabled なら hover・active・focus は付かない。
+        t.set_state(8, state::DISABLED, true).unwrap();
+        assert_eq!(background(&t, 8), gray(10));
+    }
+
+    #[test]
+    fn unset_values_fall_back_and_bad_states_are_rejected() {
+        let mut t = sample();
+        set_in(
+            &mut t,
+            8,
+            state::HOVER,
+            property::BORDER_COLOR,
+            [255, 0, 0, 255],
+            0.0,
+        );
+        t.set_pointer_targets(Some(8), None);
+        assert_eq!(
+            t.node_view(8).unwrap().border_color,
+            Color::rgba(255, 0, 0, 255)
+        );
+        t.set_pointer_targets(None, None);
+        // 設定していなければ文字の色 (既定は黒)。
+        assert_eq!(t.node_view(8).unwrap().border_color, Color::BLACK);
+        // 状態で変えられない property・ランタイムが付ける状態は弾く。
+        assert!(
+            t.set_property(
+                8,
+                state::HOVER,
+                property::DIRECTION,
+                [1, 0, 0, 0],
+                [0, 0],
+                0.0,
+                None,
+                &mut no_images
+            )
+            .is_err()
+        );
+        assert!(t.set_state(8, state::HOVER, true).is_err());
+        assert!(
+            t.set_property(
+                8,
+                64,
+                property::WIDTH,
+                [0, 0, 0, 0],
+                [0, 0],
+                1.0,
+                None,
+                &mut no_images
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn focus_is_unique_and_dropped_with_the_element() {
+        let mut t = sample();
+        t.create(30, 2).unwrap();
+        t.push_child(7, 30).unwrap();
+        t.set_state(8, state::FOCUS, true).unwrap();
+        t.set_state(30, state::FOCUS, true).unwrap();
+        assert_eq!(t.nodes[&8].states & state::FOCUS, 0);
+        assert_ne!(t.nodes[&30].states & state::FOCUS, 0);
+        t.delete(30).unwrap();
+        assert_eq!(t.focused, None);
+    }
+
+    #[test]
+    fn transitions_interpolate_toward_the_new_state_and_shorten_when_reversed() {
+        let mut t = sample();
+        set_in(
+            &mut t,
+            8,
+            0,
+            property::BACKGROUND_COLOR,
+            [0, 0, 0, 255],
+            0.0,
+        );
+        set_in(
+            &mut t,
+            8,
+            state::HOVER,
+            property::BACKGROUND_COLOR,
+            [200, 200, 200, 255],
+            0.0,
+        );
+        // hover へは 100 ms、ふつうへは 400 ms (線形)。
+        set_in(
+            &mut t,
+            8,
+            state::HOVER,
+            property::TRANSITION,
+            [property::BACKGROUND_COLOR, 1, 100, 0],
+            0.0,
+        );
+        set_in(
+            &mut t,
+            8,
+            0,
+            property::TRANSITION,
+            [property::BACKGROUND_COLOR, 1, 400, 0],
+            0.0,
+        );
+        t.set_pointer_targets(Some(8), None);
+        assert!(t.is_animating());
+        assert_eq!(background(&t, 8), gray(0));
+        t.tick(50.0);
+        assert_eq!(background(&t, 8), gray(100));
+        // 途中で離れた。前の遷移の始まりへ戻るので、400 ms を進んだ比 (0.5) だけに縮める。
+        t.set_pointer_targets(None, None);
+        t.tick(100.0);
+        assert_eq!(background(&t, 8), gray(50));
+        t.tick(100.0);
+        assert_eq!(background(&t, 8), gray(0));
+        assert!(!t.is_animating());
+    }
+
+    #[test]
+    fn opacity_and_scale_animate_from_their_defaults_but_not_before_display() {
+        let mut t = sample();
+        t.create(30, 2).unwrap();
+        set_in(&mut t, 30, state::HOVER, property::SCALE, [0; 4], 2.0);
+        set_in(
+            &mut t,
+            30,
+            0,
+            property::TRANSITION,
+            [property::SCALE, 1, 100, 0],
+            0.0,
+        );
+        set_in(
+            &mut t,
+            30,
+            state::HOVER,
+            property::TRANSITION,
+            [property::SCALE, 1, 100, 0],
+            0.0,
+        );
+        // まだ画面に出ていない要素は補間しない。
+        t.set_pointer_targets(Some(30), None);
+        assert_eq!(t.node_view(30).unwrap().scale, 2.0);
+        assert!(!t.is_animating());
+        t.set_pointer_targets(None, None);
+        t.push_child(7, 30).unwrap();
+        t.set_pointer_targets(Some(30), None);
+        t.tick(25.0);
+        assert_eq!(t.node_view(30).unwrap().scale, 1.25);
     }
 }

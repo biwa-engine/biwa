@@ -102,8 +102,11 @@ pub enum Syscall {
         id: UiId,
         kind: i32,
     },
+    /// property を設定する (ABI 10)。`state` はその値を使う状態 (ビットの和。0 はふつう)。
+    /// 文字列の property (`text` など) の値は `s` にある (`u1` / `u2` で渡された文字列を vm が読んだもの)。
     UiSetProperty {
         id: UiId,
+        state: i32,
         kind: i32,
         u1: i32,
         u2: i32,
@@ -112,14 +115,13 @@ pub enum Syscall {
         i1: i32,
         i2: i32,
         f: f32,
+        s: Option<String>,
     },
-    UiSetPropertyWithString {
-        id: UiId,
-        kind: i32,
-        u: i32,
-        i: i32,
-        f: f32,
-        s: String,
+    /// std が持つ状態 (focus・disabled・checked) を付け外しする (ABI 10)。
+    UiSetState {
+        ui: UiId,
+        state: i32,
+        on: bool,
     },
     UiPushChild {
         parent: UiId,
@@ -281,7 +283,7 @@ impl Syscall {
             Self::StartTransitions { .. } => "sys_timeline_fire",
             Self::UiCreate { .. } => "sys_ui_create",
             Self::UiSetProperty { .. } => "sys_ui_set_property",
-            Self::UiSetPropertyWithString { .. } => "sys_ui_set_property_with_string",
+            Self::UiSetState { .. } => "sys_ui_set_state",
             Self::UiPushChild { .. } => "sys_ui_push_child",
             Self::UiDelete { .. } => "sys_ui_delete",
             Self::SoundBusCreate { .. } => "sys_sound_bus_create",

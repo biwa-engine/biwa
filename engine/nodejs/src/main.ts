@@ -5,7 +5,7 @@ import { Renderer } from "./engine/Renderer";
 import { SoundEngine } from "./engine/sound/SoundEngine";
 import { UIObjects } from "./engine/ui/UIObjects";
 import { runWasm } from "./engine/vm/wasm/host";
-import { checkFinished, installInputListeners, notifyDesktop } from "./engine/api/event";
+import { checkFinished, installInputListeners, notifyDesktop, updateHover } from "./engine/api/event";
 import game from "./game/entry";
 import "./style.css";
 
@@ -50,6 +50,8 @@ renderer.ticker.add((ticker) => {
   ui.update(ticker.deltaMS * objects.timeScale);
   // 文字送りと sync の演出が終わったら、入力イベント (Notify) にする。
   checkFinished();
+  // 木や配置が変われば、ポインタが動かなくても下の要素が変わる。
+  updateHover();
   // 射影し終えたものを、Canvas Element ごとの描画先に描く。
   surfaces.render();
 });
