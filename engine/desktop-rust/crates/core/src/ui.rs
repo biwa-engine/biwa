@@ -454,6 +454,15 @@ impl View {
             scale: 1.0,
         }
     }
+
+    /// レイアウト (と文字の整形) に効く値が同じか。
+    fn same_layout(&self, other: &Self) -> bool {
+        self.style == other.style
+            && self.image == other.image
+            && self.text == other.text
+            && self.text_props == other.text_props
+            && self.visibility == other.visibility
+    }
 }
 
 #[derive(Debug)]
@@ -588,8 +597,10 @@ pub struct UiTree {
     /// 画面に出ている Window (作った順)。
     windows: Vec<UiId>,
     names: HashMap<String, UiId>,
-    /// 見た目に効く変更のたびに増える。レイアウトと文字の整形を使い回す鍵になる。
+    /// レイアウトに効く変更のたびに増える。レイアウトを使い回す鍵になる。
     generation: u64,
+    /// 描くときだけに使う値 (背景の色など) の変更のたびに増える。描き直しが要るかの目印。
+    paint_generation: u64,
     destroyed: Vec<UiId>,
     /// 遷移の時計 [ms]。実時間で進む (早送りでは進まない)。
     clock: f64,
@@ -608,6 +619,11 @@ impl UiTree {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// 描くときだけに使う値の変化の数え。レイアウトに効く変化は [`Self::generation`] が数える。
+    pub fn paint_generation(&self) -> u64 {
+        self.paint_generation
     }
 
     pub fn kind(&self, id: UiId) -> Option<ElementKind> {
@@ -898,8 +914,14 @@ impl UiTree {
                 let _ = apply_raw(&mut view, node.kind, id, &raw);
             }
         }
+        // 描くときだけに使う値 (背景・枠の色・角丸・不透明度・拡大) の変化なら、レイアウトはやり直さない。
+        let relayout = !view.same_layout(&node.view);
         node.view = view;
-        self.generation += 1;
+        if relayout {
+            self.generation += 1;
+        } else {
+            self.paint_generation += 1;
+        }
     }
 
     /// 子を親に積む (`docs/ui-api.md` の push_child の規則)。
@@ -1816,5 +1838,35 @@ mod tests {
         t.set_pointer_targets(Some(30), None);
         t.tick(25.0);
         assert_eq!(t.node_view(30).unwrap().scale, 1.25);
+    }
+
+    #[test]
+    fn paint_only_changes_keep_the_layout() {
+        let mut t = sample();
+        set_in(
+            &mut t,
+            8,
+            state::HOVER,
+            property::BACKGROUND_COLOR,
+            [200, 200, 200, 255],
+            0.0,
+        );
+        set_in(&mut t, 8, state::HOVER, property::SCALE, [0; 4], 1.1);
+        set_in(
+            &mut t,
+            8,
+            state::ACTIVE,
+            property::MARGIN_LEFT,
+            [0, 0, 0, 0],
+            10.0,
+        );
+        let (layout, paint) = (t.generation(), t.paint_generation());
+        // 背景の色・拡大はレイアウトに効かない。
+        t.set_pointer_targets(Some(8), None);
+        assert_eq!(t.generation(), layout);
+        assert!(t.paint_generation() > paint);
+        // 余白は効く。
+        t.set_pointer_targets(Some(8), Some(8));
+        assert!(t.generation() > layout);
     }
 }

@@ -51,6 +51,16 @@ struct ShapeCache {
     shaped: ShapedText,
 }
 
+/// UI の文字の整形の結果の使い回し。文字と書式と大きさが同じなら整形し直さない
+/// (UI の木のどこかが変わっても、その要素の文字が同じなら使い回す)。
+#[derive(Debug)]
+struct TextShapeCache {
+    text: crate::layout::LayoutText,
+    width: u32,
+    scale: u32,
+    shaped: ShapedText,
+}
+
 /// レイアウトの結果の使い回し。UI と画面の大きさが同じなら計算し直さない。
 #[derive(Debug)]
 struct LayoutCache {
@@ -94,8 +104,10 @@ pub struct Engine {
     /// Message Window の整形の使い回し (MessageArea ごと)。
     message_shapes: HashMap<UiId, ShapeCache>,
     /// UI の文字の整形の使い回し (Element ごと)。
-    text_shapes: HashMap<UiId, ShapeCache>,
+    text_shapes: HashMap<UiId, TextShapeCache>,
     layout: Option<LayoutCache>,
+    /// 最後に描いたときの [`UiTree::paint_generation`]。違えば描き直す。
+    drawn_paint: u64,
     /// パス → 画像の番号。同じパスは 1 度だけ読む。
     images: HashMap<String, ImageHandle>,
     /// 読めた画像の元の大きさ。
@@ -763,6 +775,7 @@ impl Engine {
             || self.ui.is_animating()
             // 描いた後に状態が変わった (木が変わってポインタの下の要素が変わったなど)。描き直す。
             || self.layout.as_ref().is_some_and(|l| l.generation != self.ui.generation())
+            || (self.layout.is_some() && self.drawn_paint != self.ui.paint_generation())
     }
 
     /// sync 印の演出・音で、終わっていないものがあるか。
@@ -836,6 +849,7 @@ impl Engine {
             items: Vec::new(),
         };
         self.hits.clear();
+        self.drawn_paint = self.ui.paint_generation();
         let Some(layout) = self.layout.take() else {
             return list;
         };
@@ -1040,11 +1054,8 @@ impl Engine {
         shaper: &mut dyn TextShaper,
         out: &mut Vec<DrawItem>,
     ) {
-        let generation = self.ui.generation();
         let fresh = self.text_shapes.get(&id).is_some_and(|c| {
-            c.generation == generation
-                && c.width == area.width.to_bits()
-                && c.scale == scale.to_bits()
+            c.width == area.width.to_bits() && c.scale == scale.to_bits() && c.text == *text
         });
         if !fresh {
             let spans: Vec<TextSpan> = text
@@ -1072,8 +1083,8 @@ impl Engine {
             );
             self.text_shapes.insert(
                 id,
-                ShapeCache {
-                    generation,
+                TextShapeCache {
+                    text: text.clone(),
                     width: area.width.to_bits(),
                     scale: scale.to_bits(),
                     shaped,

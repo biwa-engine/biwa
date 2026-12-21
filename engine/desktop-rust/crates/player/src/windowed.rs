@@ -399,7 +399,8 @@ impl Player {
         // クリックで畳んだ音 (止めた・すぐ始めた) を鳴らす側に伝える。
         self.flush_audio();
         self.settle_call();
-        self.last_tick = None;
+        // 時計 (`last_tick`) はそのまま。動いているもの (遷移など) の時間は入力の間も流れる
+        // (マウスを動かし続けている間に hover の遷移が止まっていた)。
         self.request_redraw();
     }
 
