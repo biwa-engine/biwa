@@ -1121,3 +1121,147 @@ fn lowers_select_in_scene() {
     assert_eq!(select.arms.len(), 2);
     assert_eq!(select.arms[0].body.stmts.len(), 3);
 }
+
+#[test]
+fn lowers_attributes_and_native_items() {
+    let src = r#"[[lang="array"]]
+[[native(arch="wasm")]]
+pub(package) type Array[T] = {{
+  (array (mut i32))
+}};
+
+[[native(arch="wasm")]]
+fn sys_now() -> Uint {{
+  call $sys_now
+}}
+
+[[native(arch="wasm")]]
+{{
+  (import "env" "x" (func $x))
+}}
+
+[[serialize]]
+pub struct P { x: Int }
+
+impl P {
+  [[native(arch="wasm")]]
+  fn raw(self) -> Uint {{
+    local.get 0
+  }}
+}
+"#;
+    let (ast, errors) = lower(src);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    let Globals::TypeDef(TypeDef::NativeTypeAlias(array)) = &ast.globals[0] else {
+        panic!("expected a native type, got {:?}", ast.globals[0]);
+    };
+    // 中身は実コンパイラの `DslLiteral` と同じく `{{` の直後から `}}` の直前まで。
+    assert_eq!(array.native, "\n  (array (mut i32))\n");
+    assert_eq!(array.attrs.iter().count(), 2);
+    let Globals::NativeFnDef(f) = &ast.globals[1] else {
+        panic!("expected a native fn, got {:?}", ast.globals[1]);
+    };
+    assert_eq!(f.native, "\n  call $sys_now\n");
+    assert!(matches!(ast.globals[2], Globals::NativeCode(_)));
+    let Globals::TypeDef(TypeDef::Struct(p)) = &ast.globals[3] else {
+        panic!("expected a struct");
+    };
+    assert_eq!(p.attrs.iter().count(), 1);
+    let Globals::ImplBlock(imp) = &ast.globals[4] else {
+        panic!("expected an impl block");
+    };
+    assert_eq!(imp.native_methods.len(), 1);
+}
+
+#[test]
+fn match_with_bare_arms_and_nested_if_is_a_tail_expression() {
+    let src = r#"
+fn f(o: Option[Int], c: Bool) -> Int {
+  match o {
+    Some(v) => {
+      if c { v } else { if v > 0 { 1 } else { 2 } }
+    },
+    None => 0,
+  }
+}
+"#;
+    let (ast, errors) = lower(src);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    let Globals::FnDef(f) = &ast.globals[0] else {
+        panic!("expected FnDef");
+    };
+    assert!(f.stmts.is_empty());
+    assert!(matches!(f.expr, Some(Exprs::Primary(Primary::Match(_)))));
+}
+
+#[test]
+fn value_match_in_a_statement_block_is_an_expression_statement() {
+    let src = r#"
+fn f(r: Result[Int, Int]) {
+  while c() {
+    match r {
+      Ok(v) => push(v),
+      Err(e) => fail(e),
+    };
+  }
+}
+"#;
+    let (_ast, errors) = lower(src);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+}
+
+#[test]
+fn lowers_return_statements() {
+    let (ast, errors) = lower("fn f(x: Int) -> Int { if x > 0 { return 1; } 0 }");
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    let Globals::FnDef(f) = &ast.globals[0] else {
+        panic!("expected FnDef");
+    };
+    let Stmt::If(i) = &f.stmts[0] else {
+        panic!("expected an if statement");
+    };
+    assert!(matches!(i.then.stmts[0], Stmt::Return(_)));
+}
+
+/// std と example のすべてのファイルが、構文エラーも lowering の誤りも無く読める
+/// (実コンパイラが読めるものはここでも読める)。
+#[test]
+fn std_and_example_sources_parse_and_lower_cleanly() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let mut files = Vec::new();
+    for dir in ["library/std/src", "examples/example/src"] {
+        collect_biwa_files(&root.join(dir), &mut files);
+    }
+    assert!(
+        !files.is_empty(),
+        "no sources found under {}",
+        root.display()
+    );
+    let mut problems = Vec::new();
+    for path in files {
+        let src = biwac_base::normalize_newlines(std::fs::read_to_string(&path).unwrap());
+        let parsed = parse(&src);
+        for e in &parsed.errors {
+            problems.push(format!("{}:{}: {}", path.display(), e.start, e.message));
+        }
+        let (_ast, errors) = lower(&src);
+        for e in errors {
+            problems.push(format!("{}: {e:?}", path.display()));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+fn collect_biwa_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_biwa_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "biwa") {
+            out.push(path);
+        }
+    }
+}

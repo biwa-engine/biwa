@@ -28,8 +28,6 @@
 //! - `import .. as ..` (biwac にエイリアス構文が無い)
 //! - 単項 `+` (biwac の単項演算子は `-` と `!` だけ)
 //! - `NONE` リテラル (`biwac_ast::Literal` に Option 相当のバリアントが無い)
-//! - `for .. in ..` ループ (biwac_ast::Stmt に `For` が無い。`while` のみ)
-//! - ネイティブ実装 (`{{ .. }}`) と属性 (`[[ .. ]]`) 全般
 //! - パターンのネスト、リテラル/範囲パターン、`|` による選択、ガード、`..`
 //!   によるフィールド省略 (biwac 自身がまだ入れていない範囲。
 //!   `docs/enum-and-match.md` の「今回やらないこと」と同じ)
@@ -38,12 +36,9 @@
 //!   (`crate::novel` 参照) が、`@` 行は実コンパイラ (`biwac_novel_parser`)
 //!   自身もまだ `NovelStmt` へ変換する文法を持たない
 //!   (`symbols/statements.rs` の `CharaCommand => todo!()`) ため読み捨てる。
-//! - ブロック直下、素のまま置かれた `if`/`match` を tail 式として使うこと
-//!   (`fn f() -> Int { if c {1} else {2} }`)。`parse_statement_or_expr` が
-//!   `if`/`match` を常に文形 (`IfStmt`/`MatchStmt`) としてパースしてしまい、
-//!   それが式として使われる最後の要素かどうかを判定しないため、CST 側に
-//!   `IfExpr`/`MatchExpr` が現れない。`let r = if c {1} else {2}; r` のように
-//!   一度束縛すれば式として読める。
+//!
+//! 属性 (`[[ .. ]]`)・native 実装 (`{{ .. }}`)・`return`、文の位置に置いた `if`/`match`/`{ .. }` を
+//! 末尾式として使うこと (実コンパイラと同じく最初のブロックの形で決める。`stmt::is_expr_shaped`) は読める。
 //!
 //! これらは biwa-lsp-parser 側の文法を拡張すれば解消する。lowering 側の
 //! 制約ではない。

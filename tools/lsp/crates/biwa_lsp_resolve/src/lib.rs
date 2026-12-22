@@ -51,7 +51,24 @@ pub struct DocumentResolution {
 /// - 依存パッケージは `<pkg_root>/.biwa_build/deps/<name>/.biwa_build/wasm/`
 ///   に事前にビルド済みでなければならない。
 /// - 直接依存だけを見る (推移的依存の閉包は辿らない)。
+///
+/// 名前解決・型推論はコンパイラの実装をそのまま呼ぶ。編集中の壊れた入力ではコンパイラが想定しない形の
+/// AST が渡りうるので、そこでの panic はここで受け止めて `Err` にする (サーバごと落とさない)。
 pub fn resolve_document(doc_path: &Path, doc_src: &str) -> Result<DocumentResolution, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        resolve_document_inner(doc_path, doc_src)
+    }))
+    .unwrap_or_else(|panic| {
+        let reason = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("unknown panic");
+        Err(format!("the analysis panicked: {reason}"))
+    })
+}
+
+fn resolve_document_inner(doc_path: &Path, doc_src: &str) -> Result<DocumentResolution, String> {
     let pkg_root = package::find_package_root(doc_path).ok_or_else(|| {
         format!(
             "no {} found above {}",
@@ -88,8 +105,14 @@ pub fn resolve_document(doc_path: &Path, doc_src: &str) -> Result<DocumentResolu
         )
     })?;
 
+    // `[[serialize]]` の impl を生成するときの std へのパスの頭 (`biwac_package_loader` と同じ)。
+    let std_path = if metadata.metadata.name.value() == "std" {
+        "package"
+    } else {
+        "std"
+    };
     let Some(doc_mod_id) =
-        package::substitute_module(&mut pkg, &target_modpath, &mut interner, doc_src)
+        package::substitute_module(&mut pkg, &target_modpath, &mut interner, doc_src, std_path)
     else {
         // 開いているファイルがどこからも `mod` 宣言されていなければ、
         // モジュール木に無いので解析できない。そのことだけを診断として出す。
@@ -131,6 +154,29 @@ pub fn resolve_document(doc_path: &Path, doc_src: &str) -> Result<DocumentResolu
         .map(|p| (p.pkg_id, Arc::clone(&p.meta)))
         .collect();
 
+    // 依存パッケージの scene の id と版 (`biwac_driver` と同じ。依存の scene も値にできる)。
+    let ext_scenes: Vec<(biwac_span::ValDefId, biwac_scene::SceneVersion)> = external_packages
+        .iter()
+        .flat_map(|p| {
+            let pkg_name = interner.get_str(&p.ident).unwrap_or("?").to_string();
+            p.meta
+                .scenes(p.pkg_id)
+                .into_iter()
+                .map(move |(def_id, name, modu, raw)| {
+                    let id =
+                        biwac_scene::scene_id(&pkg_name, &biwac_scene::module_path(&modu), name);
+                    (
+                        def_id,
+                        biwac_scene::SceneVersion {
+                            id,
+                            version: biwac_scene::version_of(raw),
+                        },
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
     let resolver =
         biwac_name_resolver::NameResolver::new(&metadata, external_packages, pkg_name, &mut pkg)
             .map_err(|e| format!("{e:?}"))?;
@@ -146,22 +192,59 @@ pub fn resolve_document(doc_path: &Path, doc_src: &str) -> Result<DocumentResolu
     // 型推論に成功したときだけ別枠で集めて `classifications` に混ぜる。
     let (diagnostics, method_classifications) = match resolver.try_resolve(&mut interner) {
         Ok(biwac_name_resolver::ResolveOutput {
-            hir, lang_items, ..
+            mut hir,
+            lang_items,
+            ..
         }) => {
-            // 名前解決が成功したら、その Hir をそのまま型推論に渡す。
-            // 依存パッケージはすでに名前解決のために読み込み済みなので、
-            // ここは実質つなぐだけでよい (`biwac_driver` と同じ結線)。
-            match biwac_type_inferrer::TyCtx::new(hir, lang_items, ext_pkgs_for_ty, &mut interner)
+            // scene のシグネチャを確かめ、scene の名前の値と `-->` を lang item の呼び出しに置き換える
+            // (`biwac_driver` と同じく型推論の前。置き換えないと scene の値の型が `Scene[S]` にならない)。
+            let mut scene_errors = biwac_scene::check(&hir, &lang_items, &interner)
+                .err()
+                .unwrap_or_default();
+            let (_, chain_errors) = biwac_scene::lower_scene_values(
+                &mut hir,
+                &lang_items,
+                &srcs,
+                metadata.metadata.name.value(),
+                &interner,
+                ext_scenes,
+            );
+            scene_errors.extend(chain_errors);
+            let scene_diagnostics: Vec<Diagnostic> = scene_errors
+                .iter()
+                .filter_map(|e| {
+                    let span = e.span()?;
+                    (span.module() == doc_mod_id).then(|| Diagnostic {
+                        start: span.begin(),
+                        end: span.end(),
+                        message: e.message(),
+                    })
+                })
+                .collect();
+            if !scene_diagnostics.is_empty() {
+                // 型推論は scene の値が置き換わっている前提なので、誤りがあれば進まない。
+                (scene_diagnostics, Vec::new())
+            } else {
+                // 名前解決が成功したら、その Hir をそのまま型推論に渡す。
+                // 依存パッケージはすでに名前解決のために読み込み済みなので、
+                // ここは実質つなぐだけでよい (`biwac_driver` と同じ結線)。
+                match biwac_type_inferrer::TyCtx::new(
+                    hir,
+                    lang_items,
+                    ext_pkgs_for_ty,
+                    &mut interner,
+                )
                 .infer()
-            {
-                Ok(hir) => {
-                    let methods = classify::classify_resolved_methods(&hir, doc_mod_id);
-                    (Vec::new(), methods)
+                {
+                    Ok(hir) => {
+                        let methods = classify::classify_resolved_methods(&hir, doc_mod_id);
+                        (Vec::new(), methods)
+                    }
+                    Err(e) => (
+                        type_diagnostics::extract(&e, doc_mod_id, &interner),
+                        Vec::new(),
+                    ),
                 }
-                Err(e) => (
-                    type_diagnostics::extract(&e, doc_mod_id, &interner),
-                    Vec::new(),
-                ),
             }
         }
         Err(errors) => (
@@ -172,6 +255,16 @@ pub fn resolve_document(doc_path: &Path, doc_src: &str) -> Result<DocumentResolu
 
     let mut diagnostics = diagnostics;
     diagnostics.extend(loader_diagnostics);
+    // `[[serialize]]` の生成コード (`doc_src` の後ろに足したもの) を指す診断は、
+    // 編集中のバッファには位置が無いので、生成元の最初の `[[serialize]]` に付け替える。
+    let generated_at = doc_src.find("[[serialize]]").unwrap_or(0);
+    for d in &mut diagnostics {
+        if d.end > doc_src.len() {
+            d.message = format!("in the code generated for `[[serialize]]`: {}", d.message);
+            d.start = generated_at;
+            d.end = generated_at + "[[serialize]]".len().min(doc_src.len() - generated_at);
+        }
+    }
 
     let mut classifications = classify::classify(&pkg, doc_mod_id);
     classifications.extend(method_classifications);

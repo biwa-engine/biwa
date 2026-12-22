@@ -5,3 +5,6 @@ node_modules/**
 tsconfig.json
 esbuild.js
 .gitignore
+build-and-install-extension.sh
+assets/**
+package-lock.json

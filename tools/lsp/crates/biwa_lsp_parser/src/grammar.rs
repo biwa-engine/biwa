@@ -40,6 +40,7 @@ fn parse_global_symbol(p: &mut Parser) {
         SyntaxKind::KwType => parse_type_alias_def(p),
         SyntaxKind::KwImpl => parse_impl_block(p),
         SyntaxKind::KwScene => parse_scene_def(p),
+        SyntaxKind::DoubleLBrace => parse_native_code_def(p),
         _ => {
             // エラー回復: 不明なトークンを Error ノードとして消費
             p.skip_trivia();
@@ -109,6 +110,7 @@ fn kind_after_visibility(p: &Parser) -> SyntaxKind {
         }
     };
     skip(&mut i);
+    i = skip_attributes(tokens, i);
     if i < tokens.len() && tokens[i].kind == SyntaxKind::KwPub {
         i += 1;
         skip(&mut i);
@@ -123,11 +125,148 @@ fn kind_after_visibility(p: &Parser) -> SyntaxKind {
     tokens.get(i).map(|t| t.kind).unwrap_or(SyntaxKind::Eof)
 }
 
+// ── attribute / native ───────────────────────────────────────────────────────
+// 実コンパイラ (`biwac_parser::attribute`) と同じ文法。属性は宣言のノードの先頭の子になる。
+//
+//  <attribute>       ::= "[" "[" <identifier> <attribute-body>? "]" "]"
+//  <attribute-body>  ::= "=" <attribute-value>
+//                      | "(" ( <identifier> ( "=" <attribute-value> )? ","? )* ")"
+//  <attribute-value> ::= <integer> | <string> | <boolean>
+
+/// `i` (trivia の後) から属性 (`[[..]]`) が続くだけ読み飛ばし、その先の trivia でない位置を返す。
+fn skip_attributes(tokens: &[biwa_lsp_lexer::Token], mut i: usize) -> usize {
+    let next_non_trivia = |mut j: usize| {
+        while j < tokens.len() && is_trivia(tokens[j].kind) {
+            j += 1;
+        }
+        j
+    };
+    loop {
+        let second = next_non_trivia(i + 1);
+        let opens = i < tokens.len()
+            && tokens[i].kind == SyntaxKind::LBracket
+            && second < tokens.len()
+            && tokens[second].kind == SyntaxKind::LBracket;
+        if !opens {
+            return i;
+        }
+        let mut depth = 0;
+        let mut j = i;
+        while j < tokens.len() {
+            match tokens[j].kind {
+                SyntaxKind::LBracket => depth += 1,
+                SyntaxKind::RBracket => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                SyntaxKind::Eof => return j,
+                _ => {}
+            }
+            j += 1;
+        }
+        i = next_non_trivia(j + 1);
+    }
+}
+
+/// 次が `[[` (属性の始まり) か。
+fn at_attribute(p: &Parser) -> bool {
+    if !p.at(SyntaxKind::LBracket) {
+        return false;
+    }
+    let mut i = p.pos;
+    while i < p.tokens.len() && is_trivia(p.tokens[i].kind) {
+        i += 1;
+    }
+    skip_attributes(&p.tokens, i) != i
+}
+
+/// 宣言の先頭の属性の並び。
+fn parse_attributes(p: &mut Parser) {
+    while at_attribute(p) {
+        p.skip_trivia();
+        p.start_node(SyntaxKind::Attribute);
+        p.bump(); // [
+        p.expect(SyntaxKind::LBracket);
+        p.expect(SyntaxKind::Ident);
+        if p.at(SyntaxKind::Eq) {
+            p.skip_trivia();
+            p.bump(); // =
+            parse_attr_value(p);
+        } else if p.at(SyntaxKind::LParen) {
+            p.skip_trivia();
+            p.bump(); // (
+            while !p.at(SyntaxKind::RParen) && p.current_non_trivia() != SyntaxKind::Eof {
+                p.skip_trivia();
+                p.start_node(SyntaxKind::AttrArg);
+                p.expect(SyntaxKind::Ident);
+                if p.at(SyntaxKind::Eq) {
+                    p.skip_trivia();
+                    p.bump(); // =
+                    parse_attr_value(p);
+                }
+                p.finish_node();
+                if p.at(SyntaxKind::Comma) {
+                    p.skip_trivia();
+                    p.bump();
+                } else {
+                    break;
+                }
+            }
+            p.expect(SyntaxKind::RParen);
+        }
+        p.expect(SyntaxKind::RBracket);
+        p.expect(SyntaxKind::RBracket);
+        p.finish_node();
+    }
+}
+
+fn parse_attr_value(p: &mut Parser) {
+    p.skip_trivia();
+    match p.current() {
+        SyntaxKind::IntLiteral
+        | SyntaxKind::StringLiteral
+        | SyntaxKind::TrueLiteral
+        | SyntaxKind::FalseLiteral => p.bump(),
+        _ => p.push_error("expected an integer, a string or a boolean as the attribute value"),
+    }
+}
+
+/// native 実装の中身 `{{ .. }}`。中身はレクサが 1 つの `NativeBody` にしてある。
+fn parse_native_body(p: &mut Parser) {
+    p.skip_trivia();
+    p.expect(SyntaxKind::DoubleLBrace);
+    if p.current() == SyntaxKind::NativeBody {
+        p.bump();
+    }
+    p.expect(SyntaxKind::DoubleRBrace);
+}
+
+/// 関数・メソッドの本体。`{ .. }` か、native 実装の `{{ .. }}`。
+fn parse_fn_body(p: &mut Parser) {
+    if p.at(SyntaxKind::DoubleLBrace) {
+        parse_native_body(p);
+    } else {
+        parse_block(p);
+    }
+}
+
+/// 名前を持たない native のコード片 `[[native(..)]] {{ .. }}`。
+fn parse_native_code_def(p: &mut Parser) {
+    p.start_node(SyntaxKind::NativeCodeDef);
+    parse_attributes(p);
+    reject_visibility(p, "a native code block");
+    parse_native_body(p);
+    p.finish_node();
+}
+
 // ── mod ──────────────────────────────────────────────────────────────────────
 
 /// `<visibility>? mod <ident> ;`
 fn parse_mod_decl(p: &mut Parser) {
     p.start_node(SyntaxKind::ModDecl);
+    parse_attributes(p);
     parse_opt_visibility(p);
     p.skip_trivia();
     p.expect(SyntaxKind::KwMod);
@@ -141,6 +280,7 @@ fn parse_mod_decl(p: &mut Parser) {
 
 fn parse_import_decl(p: &mut Parser) {
     p.start_node(SyntaxKind::ImportDecl);
+    parse_attributes(p);
     // 可視性を書けば re-export になる (`docs/useful-import-patterns-impl-status.md`)。
     parse_opt_visibility(p);
     p.skip_trivia();
@@ -162,6 +302,7 @@ fn parse_import_decl(p: &mut Parser) {
 
 pub(crate) fn parse_function_def(p: &mut Parser) {
     p.start_node(SyntaxKind::FunctionDef);
+    parse_attributes(p);
     parse_opt_visibility(p);
     p.skip_trivia();
     p.expect(SyntaxKind::KwFn);
@@ -172,7 +313,7 @@ pub(crate) fn parse_function_def(p: &mut Parser) {
     }
     parse_function_arg_decl(p);
     parse_optional_return_type(p);
-    parse_block(p);
+    parse_fn_body(p);
     p.finish_node();
 }
 
@@ -189,6 +330,7 @@ fn parse_optional_return_type(p: &mut Parser) {
 
 fn parse_method_def(p: &mut Parser) {
     p.start_node(SyntaxKind::MethodDef);
+    parse_attributes(p);
     parse_opt_visibility(p);
     p.skip_trivia();
     p.expect(SyntaxKind::KwFn);
@@ -199,7 +341,7 @@ fn parse_method_def(p: &mut Parser) {
     }
     parse_method_arg_decl(p);
     parse_optional_return_type(p);
-    parse_block(p);
+    parse_fn_body(p);
     p.finish_node();
 }
 
@@ -263,6 +405,7 @@ fn parse_method_arg_decl(p: &mut Parser) {
 
 fn parse_struct_def(p: &mut Parser) {
     p.start_node(SyntaxKind::StructDef);
+    parse_attributes(p);
     parse_opt_visibility(p);
     p.skip_trivia();
     p.expect(SyntaxKind::KwStruct);
@@ -295,6 +438,7 @@ fn parse_struct_def(p: &mut Parser) {
 
 fn parse_enum_def(p: &mut Parser) {
     p.start_node(SyntaxKind::EnumDef);
+    parse_attributes(p);
     parse_opt_visibility(p);
     p.skip_trivia();
     p.expect(SyntaxKind::KwEnum);
@@ -373,6 +517,7 @@ fn parse_variant_decl(p: &mut Parser) {
 
 fn parse_trait_def(p: &mut Parser) {
     p.start_node(SyntaxKind::TraitDef);
+    parse_attributes(p);
     parse_opt_visibility(p);
     p.skip_trivia();
     p.expect(SyntaxKind::KwTrait);
@@ -402,6 +547,7 @@ fn parse_trait_def(p: &mut Parser) {
 /// 取らなければ関連関数形式になる (`is_method_def` で先読みして判定)。
 fn parse_trait_item_decl(p: &mut Parser) {
     p.start_node(SyntaxKind::TraitItemDecl);
+    parse_attributes(p);
     // trait の項目は trait と同じ可視性になる。
     reject_visibility(
         p,
@@ -467,6 +613,7 @@ fn parse_impl_assoc_ty_def(p: &mut Parser) {
 
 fn parse_type_alias_def(p: &mut Parser) {
     p.start_node(SyntaxKind::TypeAliasDef);
+    parse_attributes(p);
     parse_opt_visibility(p);
     p.skip_trivia();
     p.expect(SyntaxKind::KwType);
@@ -476,7 +623,12 @@ fn parse_type_alias_def(p: &mut Parser) {
         parse_generics_arg_decl(p);
     }
     p.expect(SyntaxKind::Eq);
-    parse_type_repr(p);
+    // native の型 (`type Array[T] = {{ .. }};`)。
+    if p.at(SyntaxKind::DoubleLBrace) {
+        parse_native_body(p);
+    } else {
+        parse_type_repr(p);
+    }
     p.expect(SyntaxKind::Semi);
     p.finish_node();
 }
@@ -485,6 +637,7 @@ fn parse_type_alias_def(p: &mut Parser) {
 
 fn parse_impl_block(p: &mut Parser) {
     p.start_node(SyntaxKind::ImplBlock);
+    parse_attributes(p);
     // impl ブロックそのものは可視性を持たない (項目が個別に持つ)。
     reject_visibility(p, "an impl block (put it on each item instead)");
     p.skip_trivia();
@@ -548,6 +701,8 @@ fn is_method_def(p: &mut Parser) -> bool {
     while i < tokens.len() && is_trivia(tokens[i].kind) {
         i += 1;
     }
+    // 属性 (`[[..]]`) を飛ばす。
+    i = skip_attributes(tokens, i);
     // 可視性 (`pub` / `pub(..)`) を飛ばす。
     if i < tokens.len() && tokens[i].kind == SyntaxKind::KwPub {
         i += 1;
@@ -618,6 +773,7 @@ fn is_trivia(k: SyntaxKind) -> bool {
 
 fn parse_scene_def(p: &mut Parser) {
     p.start_node(SyntaxKind::SceneDef);
+    parse_attributes(p);
     parse_opt_visibility(p);
     p.skip_trivia();
     p.expect(SyntaxKind::KwScene);
@@ -1092,9 +1248,20 @@ fn parse_statement_or_expr(p: &mut Parser) {
         SyntaxKind::KwFor => parse_for_stmt(p),
         SyntaxKind::KwBreak | SyntaxKind::KwContinue => parse_loop_control_stmt(p, true),
         SyntaxKind::KwMatch => parse_match_stmt(p),
+        SyntaxKind::KwReturn => parse_return_stmt(p),
         SyntaxKind::Eof | SyntaxKind::RBrace => {}
         _ => parse_expr_or_assign_stmt(p),
     }
+}
+
+/// `return <式> ;`
+fn parse_return_stmt(p: &mut Parser) {
+    p.start_node(SyntaxKind::ReturnStmt);
+    p.skip_trivia();
+    p.expect(SyntaxKind::KwReturn);
+    parse_expression(p);
+    p.expect(SyntaxKind::Semi);
+    p.finish_node();
 }
 
 fn parse_var_def_stmt(p: &mut Parser) {
@@ -1156,15 +1323,27 @@ fn parse_match_stmt(p: &mut Parser) {
         parse_match_arm_stmt(p);
     }
     p.expect(SyntaxKind::RBrace);
+    // 値を返す形の match を文として置いたときの `;` (実コンパイラの `consume_statement` と同じく省ける)。
+    if p.at(SyntaxKind::Semi) {
+        p.skip_trivia();
+        p.bump();
+    }
     p.finish_node();
 }
 
+/// 文の位置の match のアーム。本体は `{ .. }` か `,` で終わる裸の式。
+/// 文か式かは実コンパイラと同じく最初のアームの本体の形で決まり、lowering が判断する
+/// (`biwa_lsp_lower` の `stmt_or_expr_shape`)。
 fn parse_match_arm_stmt(p: &mut Parser) {
     p.start_node(SyntaxKind::MatchArm);
     parse_pattern(p);
     p.skip_trivia();
     p.expect(SyntaxKind::FatArrow);
-    parse_block(p);
+    if p.at(SyntaxKind::LBrace) {
+        parse_block(p);
+    } else {
+        parse_expression(p);
+    }
     if p.at(SyntaxKind::Comma) {
         p.skip_trivia();
         p.bump();

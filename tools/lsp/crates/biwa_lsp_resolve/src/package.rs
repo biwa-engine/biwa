@@ -118,16 +118,31 @@ pub(crate) fn load_external_packages(
 ///
 /// 見つかったモジュールの [`ModId`] を返す。見つからなければ `None`
 /// (ディスク上のツリーに存在しない新規ファイルを開いた場合など)。
+///
+/// `[[serialize]]` の型があれば、実コンパイラ (`biwac_package_loader` の `append_generated_impls`) と
+/// 同じく生成した impl をソースの末尾に足してから読む。足したコードは `doc_src` の後ろに置くので、
+/// `doc_src` の中の位置は変わらない。`std_path` は std を指すパスの頭 (std の中なら `package`)。
 pub(crate) fn substitute_module(
     pkg: &mut Pkg,
     target_modpath: &ModPath,
     interner: &mut IdentInterner,
     doc_src: &str,
+    std_path: &str,
 ) -> Option<ModId> {
     let mod_id = find_mod_id(&pkg.root_module, target_modpath)?;
 
     // `LspSourceParser` は常に `Ok` を返すので `.unwrap()` してよい。
-    let ast = LspSourceParser::parse(mod_id, target_modpath.clone(), doc_src, interner).unwrap();
+    let mut ast =
+        LspSourceParser::parse(mod_id, target_modpath.clone(), doc_src, interner).unwrap();
+    if doc_src.contains("[[serialize]]")
+        && let Some(generated) = biwac_serialize::generate(&ast, interner, std_path)
+    {
+        let src = format!("{doc_src}\n{generated}");
+        if std::env::var_os("BIWA_DUMP_GENERATED").is_some() {
+            eprintln!("{generated}");
+        }
+        ast = LspSourceParser::parse(mod_id, target_modpath.clone(), &src, interner).unwrap();
+    }
 
     replace_ast(&mut pkg.root_module, mod_id, ast);
 
