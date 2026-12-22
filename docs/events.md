@@ -54,7 +54,7 @@ std は `sleep` を Timeout だけを待つ `wait_event` で、`await_synced` �
 |---|---|---|---|---|
 | 0 | Timeout | | | |
 | 1 / 2 | KeyDown / KeyUp | キー (HID Usage ID) | リピートなら 1 | |
-| 3 | Wheel | 縦のノッチ数 (下が正) | 横 (右が正) | |
+| 3 | Wheel | 縦のノッチ数 (下が正) | 横 (右が正) | ポインタの下のスクロールする箱 (`overflow: scroll`) を縦にスクロールしたときは出さない (ABI 11) |
 | 4 / 5 | ClickDown / ClickUp | 下位 8 bit ボタン (0 左・1 中・2 右・3 戻る・4 進む)、次の 8 bit 当たったもの (0 無し・1 UI・2 CanvasObject) | 当たったものの id | 当たったものの中の座標 (中央が原点、-50〜50、y は上が正) |
 | 6 | Notify | 1 文字送りが終わった・2 sync の演出が終わった | MessageArea の ui_id | |
 | 7 | Close | | | |

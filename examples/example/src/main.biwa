@@ -54,6 +54,8 @@ import std::game::ui::NumberInput;
 import std::game::ui::TextAlign;
 import std::game::ui::Align;
 import std::game::ui::Justify;
+import std::game::ui::Overflow;
+import std::game::ui::ScrollAnchor;
 import std::game::ui::UiHandle;
 import std::game::ui::vw;
 import std::game::ui::vh;
@@ -272,11 +274,9 @@ fn load_slot(window: WindowHandle, slot: String) {
 
 // ---- バックログ (画面下のメニューの LOG から) ----
 //
-// 一覧は Page の中の Vertical (`backlog list`) の `on_load` で組む。新しいチェックポイントを下にして 1 画面に
-// `backlog_rows_per_screen()` 件ずつ出し、「前へ」「次へ」で移る。行を押すと「ここから再開」のボタンが出る。
-// 何画面目か・どの行を開いたかは、作り直すボタンの id に入れておく (ハンドラは値を持ち越せないため)。
-
-fn backlog_rows_per_screen() -> Uint { 5 }
+// 一覧は Page の中の Vertical (`backlog list`) の `on_load` で組む。新しいチェックポイントを下にして全部並べ、
+// 縦にスクロールする (開いたときはいちばん下)。行を押すと「ここから再開」のボタンが出る。
+// どの行を開いたかは、作り直すボタンの id に入れておく (ハンドラは値を持ち越せないため)。
 
 // 本文。選択肢なら、問いの文と選んだものを並べる。
 fn backlog_text(record: CheckpointRecord) -> String {
@@ -327,25 +327,20 @@ fn clicked_index(ev: UiEvent[NoValue], prefix: String, limit: Uint) -> Option[Ui
     }
 }
 
-// 新しいほうから数えて `screen` 画面目 (0 から) の行と、前後に移るボタン。`opened` はボタンを出す行。
-fn backlog_rows(window: WindowHandle, screen: Uint, opened: Option[Uint]) -> Vec[UiElement] {
+// バックログの行。`opened` は「ここから再開」のボタンを出す行。
+fn backlog_rows(window: WindowHandle, opened: Option[Uint]) -> Vec[UiElement] {
     let entries = window.backlog().entries();
     let n = entries.len();
-    let per = backlog_rows_per_screen();
     let rows: Vec[UiElement] = Vec::new();
     if n == 0 {
         rows.push(label("(まだありません)"));
     }
-    let end: Uint = 0;
-    if n > screen * per { end = n - screen * per; }
-    let start: Uint = 0;
-    if end > per { start = end - per; }
-    let i = start;
-    while i < end {
+    let i: Uint = 0;
+    while i < n {
         let row = Box::new().
             id(format("backlog row {}", i)).
-            width(vw(80.0)).
             margin_bottom(vh(1.5)).
+            margin_right(vw(1.5)).
             padding_top(vh(1.0)).
             padding_bottom(vh(1.0)).
             padding_left(vw(1.5)).
@@ -358,9 +353,8 @@ fn backlog_rows(window: WindowHandle, screen: Uint, opened: Option[Uint]) -> Vec
             text_font(Font::new(FontFamily::from_file("fonts/KiwiMaru/KiwiMaru-Regular.ttf"))). // 本文と揃える
             style(UiStyle::new().background_color(Color::new(2, 64, 138, 220)), UiState::Hover).
             on_click(fn (window: WindowHandle, ev: UiEvent[NoValue]) {
-                let n = window.backlog().entries().len();
-                match clicked_index(ev, "backlog row ", n) {
-                    Some(i) => { show_backlog(window, (n - 1 - i) / backlog_rows_per_screen(), Some(i)); },
+                match clicked_index(ev, "backlog row ", window.backlog().entries().len()) {
+                    Some(i) => { show_backlog(window, Some(i)); },
                     None => {},
                 }
             });
@@ -386,40 +380,12 @@ fn backlog_rows(window: WindowHandle, screen: Uint, opened: Option[Uint]) -> Vec
         rows.push(row.into());
         i += 1;
     }
-    let buttons: Vec[UiElement] = Vec::new();
-    if start > 0 {
-        buttons.push(
-            sample_button("前へ", fn (window: WindowHandle, ev: UiEvent[NoValue]) {
-                match clicked_index(ev, "backlog older ", window.backlog().entries().len() + 1) {
-                    Some(s) => { show_backlog(window, s + 1, None); },
-                    None => {},
-                }
-            }).id(format("backlog older {}", screen)).width(vw(16.0)).margin_right(vw(2.0)).into(),
-        );
-    }
-    if screen > 0 {
-        buttons.push(
-            sample_button("次へ", fn (window: WindowHandle, ev: UiEvent[NoValue]) {
-                match clicked_index(ev, "backlog newer ", window.backlog().entries().len() + 1) {
-                    Some(s) => { show_backlog(window, s - 1, None); },
-                    None => {},
-                }
-            }).id(format("backlog newer {}", screen)).width(vw(16.0)).margin_right(vw(2.0)).into(),
-        );
-    }
-    buttons.push(
-        sample_button("ゲームに戻る", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_scene_page(None); }).
-            id("backlog back").
-            width(vw(20.0)).
-            into(),
-    );
-    rows.push(Horizontal::new(buttons...).justify(Justify::Center).into());
     rows
 }
 
-fn show_backlog(window: WindowHandle, screen: Uint, opened: Option[Uint]) {
+fn show_backlog(window: WindowHandle, opened: Option[Uint]) {
     match window.get_element_by_id("backlog list") {
-        Some(list) => { list.set_children(backlog_rows(window, screen, opened)); },
+        Some(list) => { list.set_children(backlog_rows(window, opened)); },
         None => {},
     }
 }
@@ -782,11 +748,19 @@ fn main() {
         "backlog",
         Vertical::new(
             heading("LOG"),
+            // 縦にスクロールする一覧。開いたときと、いちばん下で行が増えたときは、いちばん下 (新しいもの) を見せる。
             Vertical::new().
                 id("backlog list").
+                height(vh(68.0)).
+                overflow(Overflow::Scroll).
+                scroll_anchor(ScrollAnchor::End).
                 on_load(fn (window: WindowHandle, list: UiHandle) {
-                    list.set_children(backlog_rows(window, 0, None));
+                    list.set_children(backlog_rows(window, None));
                 }).
+                into(),
+            sample_button("ゲームに戻る", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_scene_page(None); }).
+                id("backlog back").
+                margin_top(vh(2.0)).
                 into(),
         ).
             width(vw(84.0)).

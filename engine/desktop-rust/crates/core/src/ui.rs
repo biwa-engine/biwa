@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use crate::font::{FontStack, SharedFontStack};
 use crate::geometry::{Color, Viewport};
 use crate::image::ImageHandle;
-use crate::layout::{Align, BoxStyle, Flow, Justify, LayoutNode, LayoutText, LayoutTree};
+use crate::layout::{Align, BoxStyle, Flow, Justify, LayoutNode, LayoutText, LayoutTree, Overflow};
 use crate::syscall::UiId;
 use crate::text::{LineHeight, TextAlign, TextSpan, TextStyle};
 use crate::transition::Curve;
@@ -137,6 +137,12 @@ mod property {
     pub const OPACITY: i32 = 29;
     /// 拡大 (`f`: 倍率)。要素の中央を中心に、子も含めて描く大きさを変える。レイアウトは変えない (ABI 10)。
     pub const SCALE: i32 = 30;
+    /// 子がはみ出したときの扱い (`u1`: 0 = visible (既定)、1 = hidden (切る)、2 = scroll (縦にスクロール))。
+    /// Box・HorizontalGrid (ABI 11)。
+    pub const OVERFLOW: i32 = 31;
+    /// スクロールの寄せ方 (`u1`: 0 = start (既定)、1 = end)。end なら、見えるようになったときと、
+    /// いちばん下にいる間に中身が変わったときに、いちばん下を見せる (ABI 11)。
+    pub const SCROLL_ANCHOR: i32 = 32;
 
     // 100 (Page の id)・101 (Link の行き先) は ABI 7 で無くなった。
     pub const TEXT: i32 = 102;
@@ -397,6 +403,16 @@ impl UiSize {
     }
 }
 
+/// スクロールの寄せ方 (`scroll_anchor` property。ABI 11)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollAnchor {
+    /// 上端から (既定)。
+    #[default]
+    Start,
+    /// 下端に寄せる (見えるようになったときと、いちばん下にいる間に中身が変わったとき)。
+    End,
+}
+
 /// 背景。色と画像は排他 (後から設定した方が勝つ。std も排他にしている)。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Background {
@@ -434,6 +450,7 @@ struct View {
     corner_radius: [Option<UiSize>; 4],
     opacity: f32,
     scale: f32,
+    scroll_anchor: ScrollAnchor,
 }
 
 impl View {
@@ -452,6 +469,7 @@ impl View {
             corner_radius: [None; 4],
             opacity: 1.0,
             scale: 1.0,
+            scroll_anchor: ScrollAnchor::Start,
         }
     }
 
@@ -578,6 +596,10 @@ pub struct NodeView {
     pub opacity: f32,
     /// 描く大きさの倍率。要素の中央を中心に、子も含めて拡大する (レイアウトは変えない)。
     pub scale: f32,
+    /// 子がはみ出したときの扱い。
+    pub overflow: Overflow,
+    /// スクロールの寄せ方 (`overflow` が scroll のとき)。
+    pub scroll_anchor: ScrollAnchor,
 }
 
 /// レイアウト用の木の、ノード 1 つが何を表すか。
@@ -961,6 +983,11 @@ impl UiTree {
     }
 
     /// 描くのに要る、Element 1 つの情報。
+    /// 親の Element (どこにも付いていなければ None)。
+    pub fn parent_of(&self, id: UiId) -> Option<UiId> {
+        self.nodes.get(&id).and_then(|n| n.parent)
+    }
+
     pub fn node_view(&self, id: UiId) -> Option<NodeView> {
         let n = self.nodes.get(&id)?;
         Some(NodeView {
@@ -972,6 +999,8 @@ impl UiTree {
             corner_radius: n.view.corner_radius,
             opacity: n.view.opacity,
             scale: n.view.scale,
+            overflow: n.view.style.overflow,
+            scroll_anchor: n.view.scroll_anchor,
         })
     }
 
@@ -1322,6 +1351,31 @@ fn apply_raw(view: &mut View, kind: ElementKind, id: UiId, raw: &Raw) -> Result<
         }
         property::OPACITY => view.opacity = f.clamp(0.0, 1.0),
         property::SCALE => view.scale = f.max(0.0),
+        property::OVERFLOW | property::SCROLL_ANCHOR => {
+            if !matches!(kind, ElementKind::Box | ElementKind::HorizontalGrid) {
+                return Err(UiError(format!(
+                    "\"overflow\" and \"scroll_anchor\" are only meaningful on Box and HorizontalGrid (ui element {id})"
+                )));
+            }
+            if raw.kind == property::OVERFLOW {
+                view.style.overflow = match u[0] {
+                    0 => Overflow::Visible,
+                    1 => Overflow::Hidden,
+                    2 => Overflow::Scroll,
+                    v => return Err(UiError(format!("unknown overflow {v} on ui element {id}"))),
+                };
+            } else {
+                view.scroll_anchor = match u[0] {
+                    0 => ScrollAnchor::Start,
+                    1 => ScrollAnchor::End,
+                    v => {
+                        return Err(UiError(format!(
+                            "unknown scroll anchor {v} on ui element {id}"
+                        )));
+                    }
+                };
+            }
+        }
         property::TEXT => {
             if kind != ElementKind::Box {
                 return Err(UiError(format!(

@@ -268,9 +268,19 @@ export function requestClose(): void {
   push([Kind.Close, 0, 0, 0, 0]);
 }
 
+/** ホイールの 1 ノッチでスクロールする量 [px] (ネイティブの `WHEEL_STEP` と同じ)。 */
+const SCROLL_STEP = 48;
+
 function onWheel(event: WheelEvent): void {
   // 1 ノッチ (1 行) に正規化する。下・右が正。端数は溜める。
   const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 1 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? 3 : 1 / PIXELS_PER_NOTCH;
+  // ポインタの下にスクロールできる箱があれば、それをスクロールし、std には渡さない (ネイティブと同じ規則。ABI 11)。
+  // UI の DOM はポインタのイベントを受けない (`pointer-events: none`) ので、ブラウザはスクロールしない。自分で動かす。
+  const { ui } = engine();
+  if (event.deltaY !== 0 && ui.hasWindow() && ui.scrollAt(event.clientX, event.clientY, event.deltaY * unit * SCROLL_STEP)) {
+    updateHover();
+    return;
+  }
   wheelX += event.deltaX * unit;
   wheelY += event.deltaY * unit;
   const nx = Math.trunc(wheelX);

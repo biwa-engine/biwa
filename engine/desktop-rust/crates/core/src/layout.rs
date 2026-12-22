@@ -56,6 +56,20 @@ pub struct BoxStyle {
     pub justify: Option<Justify>,
     /// 枠線の太さ (四辺とも)。箱の外側に足す (border-box なら内側)。percent は 0。
     pub border: Option<UiSize>,
+    /// 子がはみ出したときの扱い (`overflow`。ABI 11)。
+    pub overflow: Overflow,
+}
+
+/// 子がはみ出したときの扱い (`overflow` property。ABI 11)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Overflow {
+    /// はみ出したまま描く (既定)。
+    #[default]
+    Visible,
+    /// padding box の外を切る。小さくなれる (最小の大きさが 0 になる)。
+    Hidden,
+    /// 縦にスクロールする (横ははみ出した分を切る)。小さくなれる。
+    Scroll,
 }
 
 /// 子の交差軸の揃え (CSS の `align-items`)。
@@ -121,6 +135,7 @@ impl BoxStyle {
             align: None,
             justify: None,
             border: None,
+            overflow: Overflow::Visible,
         }
     }
 }
@@ -157,6 +172,10 @@ pub struct LayoutBox {
     pub frame: Rect,
     /// content box (padding の内側。文字・子を置く範囲)。
     pub content: Rect,
+    /// padding box (枠線の内側)。`overflow` が visible でなければ、子はこの外を切る。
+    pub padding_box: Rect,
+    /// 縦にスクロールできる量 (中身の下端が padding box の下端からはみ出した分。0 以上)。
+    pub scroll_range: f32,
 }
 
 /// レイアウトを計算する者。

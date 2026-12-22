@@ -22,6 +22,7 @@ import {
   STD_OWNED_UI_STATES,
   UiState,
   Unit,
+  SCROLL_ATTR,
 } from "../api/ui";
 import { Curve, curveAt } from "../api/transition";
 
@@ -276,22 +277,50 @@ export class UIObjects {
    *
    * 描く順 (親の後に子、先に積んだ子の後に後から積んだ子) で最後に当たったものを選ぶ。ネイティブの当たり判定と同じ。
    * Element は `pointer-events: none` のものもあるので、`elementFromPoint` ではなく範囲で調べる。
-   * `visibility: hidden` の部分木は当たらない。
+   * `visibility: hidden` の部分木は当たらない。`overflow` が visible でない要素の子は、その padding box の外では当たらない。
    */
   hitTest(clientX: number, clientY: number): number | null {
     let best: UiNode | null = null;
-    const visit = (node: UiNode): void => {
+    const visit = (node: UiNode, clipped: boolean): void => {
       if (node.hidden) return;
       const r = node.dom.getBoundingClientRect();
       const inside = clientX >= r.left && clientX < r.right && clientY >= r.top && clientY < r.bottom;
       // 子が親の外にはみ出すこともあるので、外でも子は見る。
-      if (inside && node.kind !== ElementKind.Window) best = node;
-      for (const child of node.children) visit(child);
+      if (inside && !clipped && node.kind !== ElementKind.Window) best = node;
+      let clipChildren = clipped;
+      if (!clipped && clipsChildren(node.dom)) {
+        // padding box (枠線の内側) の外は切られている。
+        const left = r.left + node.dom.clientLeft;
+        const top = r.top + node.dom.clientTop;
+        clipChildren =
+          clientX < left || clientY < top || clientX >= left + node.dom.clientWidth || clientY >= top + node.dom.clientHeight;
+      }
+      for (const child of node.children) visit(child, clipChildren);
     };
     for (const node of this.nodes.values()) {
-      if (node.kind === ElementKind.Window) visit(node);
+      if (node.kind === ElementKind.Window) visit(node, false);
     }
     return best === null ? null : (best as UiNode).id;
+  }
+
+  /**
+   * (`clientX`, `clientY`) の下の、スクロールできるいちばん内側の箱 (`overflow: scroll` で中身がはみ出しているもの) を
+   * `dy` [px] スクロールする。あれば `true` (ホイールは std に渡さない。ネイティブと同じ規則)。
+   */
+  scrollAt(clientX: number, clientY: number, dy: number): boolean {
+    const id = this.hitTest(clientX, clientY);
+    let node = id === null ? undefined : this.nodes.get(id);
+    while (node !== undefined) {
+      const dom = node.dom;
+      if (dom.hasAttribute(SCROLL_ATTR) && dom.scrollHeight > dom.clientHeight) {
+        dom.scrollTop += dy;
+        // 中身が動いたので、ポインタの下の要素を決め直す。
+        this.dirty = true;
+        return true;
+      }
+      node = node.parent ?? undefined;
+    }
+    return false;
   }
 
   /** ui_id の MessageArea が文字送りの途中か。 */
@@ -588,6 +617,8 @@ export class UIObjects {
         node.dom.style.visibility = u1 === 1 ? "hidden" : "";
         // collapsed をやめたら、作ったときの `display` (`createDom`) に戻す。
         node.dom.style.display = u1 === 2 ? "none" : node.baseDisplay;
+        // 見えるようになった。中の end に寄せるスクロールする箱を、いちばん下にする。
+        if (u1 === 0) scrollEndAnchoredWithin(node.dom);
         return;
       case PropertyKind.Transition:
         return;
@@ -1083,6 +1114,16 @@ function applyNumericProperty(
     case PropertyKind.LineHeight:
       node.dom.style.lineHeight = valF > 0 ? String(valF) : "normal";
       return;
+    case PropertyKind.Overflow:
+    case PropertyKind.ScrollAnchor: {
+      if (node.kind !== ElementKind.Box && node.kind !== ElementKind.HorizontalGrid) {
+        console.error(`[biwa] "overflow" and "scroll_anchor" are only meaningful on Box and HorizontalGrid (ui element ${node.id})`);
+        return;
+      }
+      if (kind === PropertyKind.Overflow) setOverflow(node.dom, valU1);
+      else setScrollAnchor(node.dom, valU1 === 1);
+      return;
+    }
     default:
       // `isKnownNumericProperty` を先に通しているので、ここには来ない想定。
       console.error(`[biwa] unhandled numeric ui property: ${kind}`);
@@ -1125,4 +1166,112 @@ function sizeToCss(unit: number, value: number): string {
 /** `parent` の `index` 番目の子の重なりの高さ。Layers の子だけが上に積み上がる。 */
 function zOfChild(parent: UiNode, index: number): number {
   return parent.kind === ElementKind.Layers ? parent.z + index : parent.z;
+}
+
+// ---- スクロール (`overflow` / `scroll_anchor`。ABI 11) ----
+//
+// ネイティブ (`crates/core/src/engine.rs`) と同じ規則にする。
+// - scroll は縦にスクロールし、横ははみ出した分を切る。スクロールする箱の子は縮めない (flex-shrink: 0)。
+// - ホイールはブラウザがスクロールする。スクロールできる箱の上で回したものは std に渡さない (`api/event.ts`)。
+// - end に寄せる箱は、見えるようになったときと、いちばん下にいる間に中身が変わったときに、いちばん下を見せる。
+
+const SCROLL_END_ATTR = "data-biwa-scroll-end";
+
+interface ScrollState {
+  anchorEnd: boolean;
+  atEnd: boolean;
+  observers: { resize: ResizeObserver; mutation: MutationObserver } | null;
+}
+
+const scrollStates = new WeakMap<HTMLElement, ScrollState>();
+
+function scrollState(dom: HTMLElement): ScrollState {
+  let st = scrollStates.get(dom);
+  if (st === undefined) {
+    st = { anchorEnd: false, atEnd: true, observers: null };
+    scrollStates.set(dom, st);
+    dom.addEventListener(
+      "scroll",
+      () => {
+        const s = scrollStates.get(dom);
+        if (s !== undefined) s.atEnd = dom.scrollTop + dom.clientHeight >= dom.scrollHeight - 1;
+      },
+      { passive: true },
+    );
+  }
+  return st;
+}
+
+let scrollStyleInstalled = false;
+
+function installScrollStyle(): void {
+  if (scrollStyleInstalled) return;
+  scrollStyleInstalled = true;
+  const style = document.createElement("style");
+  style.textContent =
+    `[${SCROLL_ATTR}] > * { flex-shrink: 0; }\n` +
+    `[${SCROLL_ATTR}] { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.55) transparent; }`;
+  document.head.appendChild(style);
+}
+
+function setOverflow(dom: HTMLElement, value: number): void {
+  if (value === 2) {
+    installScrollStyle();
+    dom.style.overflowX = "hidden";
+    dom.style.overflowY = "auto";
+    dom.setAttribute(SCROLL_ATTR, "");
+    scrollState(dom);
+    refreshScrollObservers(dom);
+  } else {
+    dom.style.overflowX = dom.style.overflowY = value === 1 ? "hidden" : "";
+    dom.removeAttribute(SCROLL_ATTR);
+    refreshScrollObservers(dom);
+  }
+}
+
+function setScrollAnchor(dom: HTMLElement, end: boolean): void {
+  const st = scrollState(dom);
+  st.anchorEnd = end;
+  if (end) dom.setAttribute(SCROLL_END_ATTR, "");
+  else dom.removeAttribute(SCROLL_END_ATTR);
+  refreshScrollObservers(dom);
+  if (end) scrollToEnd(dom);
+}
+
+/** end に寄せるスクロールする箱だけ、中身と大きさの変化を見る。 */
+function refreshScrollObservers(dom: HTMLElement): void {
+  const st = scrollState(dom);
+  const wanted = st.anchorEnd && dom.hasAttribute(SCROLL_ATTR);
+  if (wanted && st.observers === null) {
+    const follow = (): void => {
+      const s = scrollStates.get(dom);
+      if (s !== undefined && s.anchorEnd && s.atEnd) scrollToEnd(dom);
+    };
+    const resize = new ResizeObserver(follow);
+    resize.observe(dom);
+    const mutation = new MutationObserver(follow);
+    mutation.observe(dom, { childList: true, subtree: true, characterData: true });
+    st.observers = { resize, mutation };
+  } else if (!wanted && st.observers !== null) {
+    st.observers.resize.disconnect();
+    st.observers.mutation.disconnect();
+    st.observers = null;
+  }
+}
+
+/** 子を padding box で切る要素か (`overflow` が visible でない)。 */
+function clipsChildren(dom: HTMLElement): boolean {
+  return dom.style.overflowY !== "" && dom.style.overflowY !== "visible";
+}
+
+function scrollToEnd(dom: HTMLElement): void {
+  dom.scrollTop = dom.scrollHeight;
+  const st = scrollStates.get(dom);
+  if (st !== undefined) st.atEnd = true;
+}
+
+/** `root` とその中の、end に寄せるスクロールする箱をいちばん下にする (見えるようになったとき)。 */
+function scrollEndAnchoredWithin(root: HTMLElement): void {
+  if (root.hasAttribute(SCROLL_END_ATTR)) scrollToEnd(root);
+  for (const el of root.querySelectorAll<HTMLElement>(`[${SCROLL_END_ATTR}]`)) scrollToEnd(el);
 }

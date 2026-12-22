@@ -12,7 +12,7 @@
  */
 
 /** この runtime が走らせられる版。コンパイラの `ABI_VERSION` を上げたら合わせる。 */
-export const ABI_VERSION = 10;
+export const ABI_VERSION = 11;
 
 const ABI_SECTION = "biwa.abi";
 
