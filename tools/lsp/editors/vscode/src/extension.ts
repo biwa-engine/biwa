@@ -16,8 +16,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!fs.existsSync(serverBin)) {
         vscode.window.showErrorMessage(
             `biwa-lsp binary not found at: ${serverBin}\n` +
-            `Run: cargo build --release -p biwa-lsp-server && ` +
-            `cp target/release/biwa-lsp editors/vscode/bin/biwa-lsp`
+            `Run: tools/lsp/editors/vscode/build-and-install-extension.sh`
         );
         return;
     }
