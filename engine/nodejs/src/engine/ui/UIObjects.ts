@@ -885,6 +885,8 @@ export class UIObjects {
       node.textEl.style.overflow = "var(--biwa-text-overflow, hidden)";
       node.textEl.style.minHeight = "0";
       node.textEl.style.minWidth = "0";
+      // 改行と空白はそのまま出し、幅で折り返す (ネイティブと同じ)。
+      node.textEl.style.whiteSpace = "pre-wrap";
       node.dom.prepend(node.textEl);
       this.refreshFontGates();
     }
