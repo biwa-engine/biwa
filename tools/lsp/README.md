@@ -20,3 +20,17 @@
   - [ ] Name resolution
   - [ ] Type inferrence
   - [ ] Error report
+
+## エディタ
+
+- VSCode: [editors/vscode](editors/vscode/README.md) (`editors/vscode/build-and-install-extension.sh`)
+- Neovim 0.11+: [editors/nvim](editors/nvim/README.md)
+
+## エディタを通さずに診断を見る
+
+```sh
+cargo build --release -p biwa_lsp_server
+target/release/biwa-lsp --check path/to/file.biwa ...
+```
+
+エディタに出るのと同じ診断 (構文・名前解決・型) を `ファイル:行:桁: メッセージ` で出す。1 つでもあれば終了コード 1。
