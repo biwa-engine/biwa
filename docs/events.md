@@ -19,20 +19,17 @@ Window::new(..).config(Config::new(DeveloperConfig::default().with_key_bindings(
 | 意味 | 既定 |
 |---|---|
 | 進む (途中の文字送り・sync の演出は先に畳む) | 左クリック・Enter・Space・テンキーの Enter |
-| 前へ (バックログを開く・バックログの前のページ) | ホイール上・PageUp |
-| 次へ (バックログの次のページ) | ホイール下・PageDown |
 | UI の focus を次の要素へ・前の要素へ | Tab・↓・→ / Shift+Tab・↑・← |
 | focus のある要素を押す (focus が無ければ「進む」などに使う) | Enter・Space・テンキーの Enter |
 | focus を外す | Escape |
 | 既読を飛ばす | K |
 | オート | A (進むで止まる。待ち時間は `DeveloperConfig::with_auto_wait`・`Game::set_auto_wait`) |
-| バックログのページから再開 | J |
 
 UI の focus (キーボードでの要素の選択。`#select` の選択肢も) は `ui-state.md`。
 修飾キーとの組み合わせは `Trigger::KeyWith(InputKey::Tab, Modifiers::none().shift())` のように書く。
 `Trigger::Key(k)` は修飾キーを押していないときだけ当たる。
 
-セーブ・ロード・メニューはキーに割り当てない。ゲームが UI の Page で作る (`ui-event-loop.md`)。
+セーブ・ロード・バックログ・メニューはキーに割り当てない。ゲームが UI の Page で作る (`ui-event-loop.md`。バックログは `save-data.md`)。
 ゲームの画面の手前に Page を重ねている間は、ここの割り当て (とオートの時間切れ) を使わない。
 UI の要素 (押したときの動きを持つもの) を押したクリックも「進む」には使わない。
 

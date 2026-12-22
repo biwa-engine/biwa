@@ -32,7 +32,7 @@ fn start_game(window: WindowHandle, save: Option[SaveData]) {
 - `Window::show()` は木を作り (Window → Layers → [ScenePage, Page...]。ScenePage がいちばん奥)、`wait_event` のループを回す。
   最初は先頭の Page を見せる。Page が 1 つも無ければ、ScenePage を見せてその `on_load` を `None` で呼ぶ (ヘッドレス向け)。
   その `on_load` が返ると `show()` も返る (行けるところが無いため)。
-- ハンドラ (`on_click`・`on_change`・`on_load`) はこのループ (かゲームの中の待ち) から wasm の中で呼ばれる。
+- ハンドラ (`on_click`・`on_change`・`on_load`・要素の `on_load`) はこのループ (かゲームの中の待ち) から wasm の中で呼ばれる。
   ランタイムに関数を預けることは無い。
 - 閉じる要求 (`Close`) でループを抜ける。ゲームの実行中なら、ゲームを抜けて (`exec` から返り)、`on_load` の続きの遷移は行わずにループを抜ける。
 
@@ -45,13 +45,31 @@ fn start_game(window: WindowHandle, save: Option[SaveData]) {
 - `Link::new(page)`: 押すとその Page を見せる std の部品 (ランタイムから見れば Box)。
 - `window.get_element_by_id(id) -> Option[UiHandle]`: id で画面上の要素を引く (同じ id が 2 つあれば後から作った方。
   id は Window の中で一意にすること)。`UiHandle` は `set_text(text)` (文字を持てない要素では何もしない)・
-  `set_visible(Bool)`・`set_visibility(Visibility)`・`set_disabled(Bool)` を持つ。
+  `set_visible(Bool)`・`set_visibility(Visibility)`・`set_disabled(Bool)`・`set_children(Vec[UiElement])` を持つ。
   ```biwa
   window.get_element_by_id("check label").inspect(fn (e: UiHandle) { e.set_text("ON"); });
   ```
   クロージャが無いので、変数の文字を入れるときは `match` で取り出す (`Some(e) => { e.set_text(text); }`)。
   無名関数の引数の型は今は書く必要がある。
 - `window.sound()`: 音量の設定 (設定画面から `set_volumes`)。
+- **要素の `on_load`** (`Box`・`Horizontal`・`Vertical`・`HorizontalGrid` の `.on_load(fn(WindowHandle, UiHandle))`):
+  その要素が**見えるようになったとき**に呼ぶ。見えているとは、入っている Page・ScenePage が見せられていて、
+  自分と祖先のどれも隠れていない (`visibility` が `Visible`) こと。
+  - 入っている画面を見せたとき (隠れていれば呼ばない) と、隠れていた自分か祖先を `set_visible(TRUE)` などで見せたときに呼ぶ。
+    見えたままなら呼び直さない。隠れてからまた見えれば、また呼ぶ。
+  - 同じ画面の中では作った順 (親が先) で、Page の `on_load` より前に呼ぶ (ScenePage の `on_load` はゲームを走らせて返らないため)。
+    ハンドラの中で見せたものは、ハンドラが返ってから呼ぶ。
+  - 受け取る `UiHandle` は自分自身。数が変わる中身 (バックログの一覧など) は `set_children` で組む。
+- **`UiHandle::set_children(Vec[UiElement])`**: 子をすべて置き換える (前の子は子孫ごと消える)。子を持てる要素
+  (Box・Horizontal・Vertical・HorizontalGrid・Layers) だけで、それ以外では何もしない。Box も子をいくつでも持ち、文字の後に縦に並べる。
+  足した子に `on_load` があり、見えていれば続けて呼ぶ。
+  ```biwa
+  Vertical::new().on_load(fn (window: WindowHandle, list: UiHandle) {
+      let rows: Vec[UiElement] = Vec::new();
+      for entry in window.backlog().entries() { rows.push(backlog_row(entry)); }
+      list.set_children(rows);
+  })
+  ```
 - hover・押している間・キーボードで選んだとき (focus) などの状態ごとの見た目 (`.style(..)`)、その変わり方 (`.transition(..)`)、
   ポインタが乗った・離れたときのハンドラ (`.on_hover(..)`)、押せなくする (`.disabled(..)`) は `ui-state.md`。
   キーボードでの要素の選択 (focus) も同じところにある。
@@ -67,9 +85,9 @@ fn start_game(window: WindowHandle, save: Option[SaveData]) {
 | `load_scene_page(Some(save))` | ScenePage を見せ、`on_load(window, Some(save))` を呼ぶ | そのセーブをロードする |
 | `quit_game()` | 何もしない | ゲームを抜ける (`exec` から返る) |
 
-- ゲームの中の待ち (`>>`・選択・演出の終わり) も UI のイベントを配る。Page を重ねている間は、ゲームの入力 (進む・バックログなど) と
+- ゲームの中の待ち (`>>`・選択・演出の終わり) も UI のイベントを配る。Page を重ねている間は、ゲームの入力 (進むなど) と
   オートの時間切れを使わない。押したときの動きを持つ要素へのクリックは「進む」に使わない。
-- セーブは `window.save_slots()` (`save-data.md`)。
+- セーブは `window.save_slots()`、バックログは `window.backlog()` (`save-data.md`)。
 - `window.previous_page() -> Option[PageRef]`: 今見せている画面の 1 つ前の画面。`PageRef::Page(name)` か
   `PageRef::Scene` (ゲームの画面)。起動して最初の画面なら `None`。`on_load` の中で、どこから来たかで動きを変えるのに使う
   (例はタイトル側の Page を行き来する間 BGM を流し続ける)。ゲームの手前に Page を重ねると前は `Scene` になり、

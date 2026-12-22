@@ -40,8 +40,9 @@ import std::game::ui::UiState;
 import std::game::ui::UiTransition;
 import std::game::ui::UiEasing;
 import std::game::save::SaveData;
-import std::game::save::SavedCheckpointRecord;
+import std::game::save::CheckpointRecord;
 import std::fmt::format;
+import std::ops::Eq;
 import std::option::Option;
 import std::option::Option::Some;
 import std::option::Option::None;
@@ -210,10 +211,11 @@ fn slot_button(id: String, label: String, on_click: fn(WindowHandle, UiEvent[NoV
 fn slot_headline(window: WindowHandle, slot: String) -> String {
     match window.save_slots().get_by_id(slot) {
         Some(save) => match save.checkpoint_record() {
-            SavedCheckpointRecord::Normal { message } => message,
-            SavedCheckpointRecord::Selection {
+            CheckpointRecord::Normal { message } => message,
+            CheckpointRecord::Selection {
                 message,
                 selections,
+                chosen = _,
             } => selection_headline(message, selections),
         },
         None => "(空き)",
@@ -268,6 +270,160 @@ fn load_slot(window: WindowHandle, slot: String) {
     }
 }
 
+// ---- バックログ (画面下のメニューの LOG から) ----
+//
+// 一覧は Page の中の Vertical (`backlog list`) の `on_load` で組む。新しいページを下にして 1 画面に
+// `backlog_rows_per_screen()` 件ずつ出し、「前へ」「次へ」で移る。行を押すと「ここから再開」のボタンが出る。
+// 何画面目か・どの行を開いたかは、作り直すボタンの id に入れておく (ハンドラは値を持ち越せないため)。
+
+fn backlog_rows_per_screen() -> Uint { 5 }
+
+// 本文。選択肢なら、問いの文と選んだものを並べる。
+fn backlog_text(record: CheckpointRecord) -> String {
+    match record {
+        CheckpointRecord::Normal { message } => message,
+        CheckpointRecord::Selection { message, selections, chosen } => {
+            let text = "";
+            match message {
+                Some(m) => { text = m.concat("\n"); },
+                None => {},
+            }
+            let picked = "?";
+            match chosen {
+                Some(i) => {
+                    match selections.get(i) {
+                        Some(d) => {
+                            match d {
+                                Some(t) => { picked = t; },
+                                None => {},
+                            }
+                        },
+                        None => {},
+                    }
+                },
+                None => {},
+            }
+            format("{}▶ {}", text, picked)
+        },
+    }
+}
+
+// `id` が `prefix` に 0〜`limit - 1` の番号を付けたものなら、その番号。
+fn index_in_id(id: String, prefix: String, limit: Uint) -> Option[Uint] {
+    let found: Option[Uint] = None;
+    let i: Uint = 0;
+    while i < limit {
+        if id.eq(format("{}{}", prefix, i)) { found = Some(i); }
+        i += 1;
+    }
+    found
+}
+
+// 押された要素の id の番号 (`index_in_id`)。
+fn clicked_index(ev: UiEvent[NoValue], prefix: String, limit: Uint) -> Option[Uint] {
+    match ev.element().id() {
+        Some(id) => index_in_id(id, prefix, limit),
+        None => None,
+    }
+}
+
+// 新しいほうから数えて `screen` 画面目 (0 から) の行と、前後に移るボタン。`opened` はボタンを出す行。
+fn backlog_rows(window: WindowHandle, screen: Uint, opened: Option[Uint]) -> Vec[UiElement] {
+    let entries = window.backlog().entries();
+    let n = entries.len();
+    let per = backlog_rows_per_screen();
+    let rows: Vec[UiElement] = Vec::new();
+    if n == 0 {
+        rows.push(label("(まだありません)"));
+    }
+    let end: Uint = 0;
+    if n > screen * per { end = n - screen * per; }
+    let start: Uint = 0;
+    if end > per { start = end - per; }
+    let i = start;
+    while i < end {
+        let row = Box::new().
+            id(format("backlog row {}", i)).
+            width(vw(80.0)).
+            margin_bottom(vh(1.5)).
+            padding_top(vh(1.0)).
+            padding_bottom(vh(1.0)).
+            padding_left(vw(1.5)).
+            padding_right(vw(1.5)).
+            background_color(Color::new(1, 32, 69, 200)).
+            corner_radius(vh(1.0)).
+            text(backlog_text(entries.get(i).unwrap().record())).
+            text_size(vh(2.4)).
+            text_color(Color::white()).
+            text_font(Font::new(FontFamily::from_file("fonts/KiwiMaru/KiwiMaru-Regular.ttf"))). // 本文と揃える
+            style(UiStyle::new().background_color(Color::new(2, 64, 138, 220)), UiState::Hover).
+            on_click(fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+                let n = window.backlog().entries().len();
+                match clicked_index(ev, "backlog row ", n) {
+                    Some(i) => { show_backlog(window, (n - 1 - i) / backlog_rows_per_screen(), Some(i)); },
+                    None => {},
+                }
+            });
+        let is_opened = match opened {
+            Some(k) => k == i,
+            None => FALSE,
+        };
+        if is_opened {
+            row = row.child(
+                sample_button("ここから再開", fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+                    let entries = window.backlog().entries();
+                    match clicked_index(ev, "backlog resume ", entries.len()) {
+                        Some(i) => { window.load_scene_page(Some(entries.get(i).unwrap().resume_point())); },
+                        None => {},
+                    }
+                }).
+                    id(format("backlog resume {}", i)).
+                    width(vw(20.0)).
+                    text_size(vh(2.4)).
+                    into(),
+            );
+        }
+        rows.push(row.into());
+        i += 1;
+    }
+    let buttons: Vec[UiElement] = Vec::new();
+    if start > 0 {
+        buttons.push(
+            sample_button("前へ", fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+                match clicked_index(ev, "backlog older ", window.backlog().entries().len() + 1) {
+                    Some(s) => { show_backlog(window, s + 1, None); },
+                    None => {},
+                }
+            }).id(format("backlog older {}", screen)).width(vw(16.0)).margin_right(vw(2.0)).into(),
+        );
+    }
+    if screen > 0 {
+        buttons.push(
+            sample_button("次へ", fn (window: WindowHandle, ev: UiEvent[NoValue]) {
+                match clicked_index(ev, "backlog newer ", window.backlog().entries().len() + 1) {
+                    Some(s) => { show_backlog(window, s - 1, None); },
+                    None => {},
+                }
+            }).id(format("backlog newer {}", screen)).width(vw(16.0)).margin_right(vw(2.0)).into(),
+        );
+    }
+    buttons.push(
+        sample_button("ゲームに戻る", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_scene_page(None); }).
+            id("backlog back").
+            width(vw(20.0)).
+            into(),
+    );
+    rows.push(Horizontal::new(buttons...).justify(Justify::Center).into());
+    rows
+}
+
+fn show_backlog(window: WindowHandle, screen: Uint, opened: Option[Uint]) {
+    match window.get_element_by_id("backlog list") {
+        Some(list) => { list.set_children(backlog_rows(window, screen, opened)); },
+        None => {},
+    }
+}
+
 // 画面下のメニューの帯のボタン。
 fn menu_bar_button(text: String, id: String, on_click: fn(WindowHandle, UiEvent[NoValue])) -> UiElement {
     sample_button(text, on_click).
@@ -287,6 +443,7 @@ fn menu_bar_hover(window: WindowHandle, ev: UiEvent[Bool]) {
     set_enabled(window, "menu save", shown);
     set_enabled(window, "menu load", shown);
     set_enabled(window, "menu exit", shown);
+    set_enabled(window, "menu log", shown);
 }
 
 fn set_enabled(window: WindowHandle, id: String, enabled: Bool) {
@@ -327,6 +484,7 @@ fn menu_bar() -> UiElement {
                 disabled(TRUE).
                 child(
                     Horizontal::new(
+                        menu_bar_button("LOG", "menu log", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("backlog"); }),
                         menu_bar_button("SAVE", "menu save", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("save"); }),
                         menu_bar_button("LOAD", "menu load", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("game load"); }),
                         menu_bar_button("EXIT", "menu exit", fn (window: WindowHandle, ev: UiEvent[NoValue]) { window.load_page("exit"); }),
@@ -619,6 +777,25 @@ fn main() {
             refresh_slots(window, "game load label ");
         });
 
+    // バックログ (画面下のメニューの LOG から)。一覧は見せるたびに `on_load` で組み直す。
+    let backlog_page = Page::new(
+        "backlog",
+        Vertical::new(
+            heading("LOG"),
+            Vertical::new().
+                id("backlog list").
+                on_load(fn (window: WindowHandle, list: UiHandle) {
+                    list.set_children(backlog_rows(window, 0, None));
+                }).
+                into(),
+        ).
+            width(vw(84.0)).
+            margin_left(vw(8.0)).
+            margin_top(vh(3.0)).
+            into(),
+    ).
+        background_color(Color::new(0, 0, 0, 200));
+
     // ゲームをやめるかの確認 (画面下のメニューの EXIT から)。ゲームの画面を薄く隠し、中央に問いを出す。
     let exit_page = Page::new(
         "exit",
@@ -710,7 +887,7 @@ fn main() {
             scene_canvas.into(),
             scene_message_area.into(),
             scene_selector_area.into(),
-            // 画面下に乗ると出てくるメニュー (SAVE・LOAD・EXIT)。
+            // 画面下に乗ると出てくるメニュー (LOG・SAVE・LOAD・EXIT)。
             menu_bar(),
         ).
         into(),
@@ -749,6 +926,7 @@ fn main() {
             load_page,
             save_page,
             game_load_page,
+            backlog_page,
             exit_page,
         ).
         config(Config::new(DeveloperConfig::default())).
