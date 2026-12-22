@@ -272,7 +272,7 @@ fn load_slot(window: WindowHandle, slot: String) {
 
 // ---- バックログ (画面下のメニューの LOG から) ----
 //
-// 一覧は Page の中の Vertical (`backlog list`) の `on_load` で組む。新しいページを下にして 1 画面に
+// 一覧は Page の中の Vertical (`backlog list`) の `on_load` で組む。新しいチェックポイントを下にして 1 画面に
 // `backlog_rows_per_screen()` 件ずつ出し、「前へ」「次へ」で移る。行を押すと「ここから再開」のボタンが出る。
 // 何画面目か・どの行を開いたかは、作り直すボタンの id に入れておく (ハンドラは値を持ち越せないため)。
 

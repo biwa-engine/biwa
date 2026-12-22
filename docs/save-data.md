@@ -29,14 +29,16 @@
 
 ## バックログ
 
-- `window.backlog().entries() -> Vec[BacklogEntry]` (`std::game::backlog`): 通ったページ。古いほうから並び、今待っているページは入らない。
-  ゲームの外では空。
-  - `BacklogEntry::record() -> CheckpointRecord`: そのページの記録。
-  - `BacklogEntry::resume_point() -> SaveData`: そのページから再開するセーブ。`window.load_scene_page(Some(..))` に渡すと、
-    そのページまで戻る (ロードと同じく、その scene の先頭から早送りで再実行する。選択肢のページなら選ぶところに戻る)。
-- 残す数は `DeveloperConfig::with_backlog_limit(BacklogLimit)`: `Unlimited` (すべて) か `Pages(n)` (新しいほうから n 個)。既定は `Pages(100)`。
-- scene をまたいで残り、どのページからでも再開できる (scene の記録はスタックの位置と `#-->` の下の段の記録を持つので、セーブと同じ経路で戻れる)。
-- ロードすると数え直す: ロードした scene の先頭から、早送りで通ったページだけになる。それより前のページはセーブに書かない。
+- `window.backlog().entries() -> Vec[BacklogEntry]` (`std::game::backlog`): 通ったチェックポイント。古いほうから並び、
+  今待っているチェックポイントは入らない。ゲームの外では空。
+  - `BacklogEntry::record() -> CheckpointRecord`: そのチェックポイントの記録。
+  - `BacklogEntry::resume_point() -> SaveData`: そのチェックポイントから再開するセーブ。`window.load_scene_page(Some(..))` に渡すと、
+    そこまで戻る (ロードと同じく、その scene の先頭から早送りで再実行する。選択肢なら選ぶところに戻る)。
+- 残す数は `DeveloperConfig::with_backlog_limit(BacklogLimit)`: `Unlimited` (すべて) か `Checkpoints(n)` (新しいほうから n 個)。
+  既定は `Checkpoints(100)`。
+- scene をまたいで残り、どのチェックポイントからでも再開できる (scene の記録はスタックの位置と `#-->` の下の段の記録を持つので、
+  セーブと同じ経路で戻れる)。
+- ロードすると数え直す: ロードした scene の先頭から、早送りで通ったチェックポイントだけになる。それより前はセーブに書かない。
 - 一覧の UI は、要素の `on_load` で `entries()` を読み、`UiHandle::set_children` で行を並べて作る (`ui-event-loop.md`。例は `examples/example` の LOG)。
 
 ## 仕組み
@@ -45,7 +47,7 @@
   その scene の記録を作る: id と版、先頭の `Game[S]` の名前と状態を直列化したもの、ドライバのスタックの各段の位置、
   スタックの上の段を積んだ (`#-->` した) scene の記録。
 - scene の中では、チェックポイント (`>>` と `#select`) の数・選択の番号・各ページの記録 (`CheckpointRecord`。選択肢の文字と選んだ番号も) を記録する。
-- バックログは、ページの記録とそのページの scene の記録・チェックポイントの番号を、scene をまたいで並べたもの。
+- バックログは、チェックポイントの記録とその scene の記録・チェックポイントの番号を、scene をまたいで並べたもの。
 - **セーブ** は今の scene の記録と、今のチェックポイントの番号と、根の scene (`exec` に渡したもの) の葉の id の列をファイルに書く
   (`saves/<id>.sav`。id は `A-Za-z0-9.-` 以外のバイトを `_` と 16 進 2 桁にしたもの)。形式の版は 4
   (3 で見出しの文字列をチェックポイントの記録に替え、4 でページの記録を本文の文字列から `CheckpointRecord` に替えた。古い版のセーブは読めず、空きに見える)。
@@ -55,7 +57,7 @@
   3. 一番上の段の今の葉 (セーブした scene) を基点から、セーブしたチェックポイントまで早送りで再実行する。選択は記録の値を返す。
   4. scene の id か版が違えば、その scene の先頭から普通に始める (今は知らせない。std にログの手段が無い)。
   5. 根の scene の葉の id の列が違えば (別の物語のセーブ)、先頭から始める。
-- バックログからの再開は、そのページの scene の記録へのロードである。
+- バックログからの再開は、そのチェックポイントの scene の記録へのロードである。
 - 既読は scene (`id#版`) ごとの読んだチェックポイントの最大で、`read.dat` に残す (プレイをまたぐ)。
 - 出力は scene をまたがない (`scene-chain.md`) ので、早送りで出力はすべて作り直される。BGM などの無限の音は、早送りを終えたときに頭から鳴る。
 
