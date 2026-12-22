@@ -22,7 +22,9 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use biwa_player_core::geometry::{Rect, Viewport};
-use biwa_player_core::layout::{Align, BoxStyle, Flow, Justify, LayoutBox, LayoutNode, LayoutText, LayoutTree, Layouter};
+use biwa_player_core::layout::{
+    Align, BoxStyle, Flow, Justify, LayoutBox, LayoutNode, LayoutText, LayoutTree, Layouter, Overflow,
+};
 use biwa_player_core::text::{DEFAULT_FONT_SIZE, ParagraphStyle, TextAlign, TextShaper, TextSpan, TextStyle};
 use biwa_player_core::ui::UiSize;
 use taffy::prelude::*;
@@ -182,6 +184,15 @@ fn build(
     } else {
         let children: Vec<NodeId> =
             node.children.iter().filter_map(|c| build(taffy, tree, *c, viewport, false, ids)).collect();
+        // スクロールする箱の子は縮めない (はみ出した分はスクロールで見せる。Web 版も同じ規則)。
+        if node.style.overflow == Overflow::Scroll {
+            for child in &children {
+                if let Ok(mut s) = taffy.style(*child).cloned() {
+                    s.flex_shrink = 0.0;
+                    let _ = taffy.set_style(*child, s);
+                }
+            }
+        }
         taffy.new_with_children(style, &children).ok()?
     };
     ids[index] = Some(id);
@@ -203,7 +214,10 @@ fn place(
     let frame = Rect::new(x, y, layout.size.width, layout.size.height);
     let (p, b) = (layout.padding, layout.border);
     let content = frame.inset(p.left + b.left, p.right + b.right, p.top + b.top, p.bottom + b.bottom);
-    boxes[index] = LayoutBox { frame, content };
+    let padding_box = frame.inset(b.left, b.right, b.top, b.bottom);
+    // 中身の下端 (padding box の上端から) が padding box の高さを超えた分だけスクロールできる。
+    let scroll_range = (layout.scrollable_overflow_rect.bottom - padding_box.height).max(0.0);
+    boxes[index] = LayoutBox { frame, content, padding_box, scroll_range };
     for child in &tree.nodes[index].children {
         place(taffy, tree, *child, (x, y), ids, boxes);
     }
@@ -289,6 +303,17 @@ fn style_of(node: &LayoutNode, viewport: Viewport) -> Style {
     }
     if s.clip {
         style.overflow = taffy::Point { x: taffy::Overflow::Hidden, y: taffy::Overflow::Hidden };
+    }
+    match s.overflow {
+        Overflow::Visible => {}
+        Overflow::Hidden => {
+            style.overflow = taffy::Point { x: taffy::Overflow::Hidden, y: taffy::Overflow::Hidden };
+        }
+        Overflow::Scroll => {
+            // スクロールバーは中身に重ねて描くので、場所は取らない。
+            style.overflow = taffy::Point { x: taffy::Overflow::Hidden, y: taffy::Overflow::Scroll };
+            style.scrollbar_width = 0.0;
+        }
     }
     if s.hidden {
         style.display = Display::None;
@@ -400,6 +425,29 @@ mod tests {
         assert!(shaper.0 > once && shaper.0 - once < once);
         // 使い回さずに測ったものと同じ。
         assert_eq!(changed, TaffyLayouter::new().layout(&tree("defgh"), VP, &mut Mono));
+    }
+
+    #[test]
+    fn a_scroll_box_keeps_its_height_and_reports_how_far_it_scrolls() {
+        let mut list = sized(Flow::Column, Some(UiSize::Vw(40.0)), Some(UiSize::Vh(20.0)));
+        list.overflow = Overflow::Scroll;
+        list.padding[3] = Some(UiSize::Vh(2.0));
+        let row = || node(sized(Flow::Block, None, Some(UiSize::Vh(20.0))), vec![]);
+        let boxes = layout(vec![
+            node(BoxStyle::new(Flow::Column), vec![1]),
+            node(list, vec![2, 3, 4]),
+            row(),
+            row(),
+            row(),
+        ]);
+        // 中身 (100 px の行が 3 つと下の padding 10 px) より小さいまま。はみ出した分だけスクロールできる。
+        assert_eq!(boxes[1].frame.height, 110.0);
+        assert_eq!(boxes[1].padding_box, boxes[1].frame);
+        assert_eq!(boxes[4].frame.y, 200.0);
+        assert_eq!(boxes[1].scroll_range, 200.0);
+        // はみ出さなければ 0。
+        let boxes = layout(vec![node(BoxStyle::new(Flow::Column), vec![1]), node(sized(Flow::Column, None, None), vec![2]), row()]);
+        assert_eq!(boxes[1].scroll_range, 0.0);
     }
 
     #[test]

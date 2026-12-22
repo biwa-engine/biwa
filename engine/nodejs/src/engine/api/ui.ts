@@ -115,6 +115,16 @@ export const PropertyKind = {
   Opacity: 29,
   /** 拡大。val_f (倍率)。中央を中心に、子も含めて描く大きさを変える (レイアウトは変えない。CSS の `scale`)。 */
   Scale: 30,
+  /**
+   * 子がはみ出したときの扱い (ABI 11)。val_u1 が 0 = visible (既定)、1 = hidden (padding box の外を切る)、
+   * 2 = scroll (縦にスクロール。横は切る)。Box・HorizontalGrid。スクロールする箱の子は縮めない。
+   */
+  Overflow: 31,
+  /**
+   * スクロールの寄せ方 (ABI 11)。val_u1 が 0 = start (既定)、1 = end。end なら、見えるようになったときと、
+   * いちばん下にいる間に中身が変わったときに、いちばん下を見せる。
+   */
+  ScrollAnchor: 32,
 
   // --- 文字列 (u1 / u2 で渡され、Worker が文字列にする) ---
   // 100 (Page の id)・101 (Link の行き先) は ABI 7 で無くなった。
@@ -136,6 +146,9 @@ export const PropertyKind = {
   Id: 106,
   // 107〜109 は欠番 (以前は文字列の id で scene の出力先と scene の Page を指していた。今は ScenePage)。
 } as const;
+
+/** スクロールする箱 (`overflow: scroll`) の DOM の印。`api/event.ts` がホイールを std に渡すかを見る。 */
+export const SCROLL_ATTR = "data-biwa-scroll";
 
 const NUMERIC_PROPERTY_KINDS = new Set<number>([
   PropertyKind.Width,
@@ -166,6 +179,8 @@ const NUMERIC_PROPERTY_KINDS = new Set<number>([
   PropertyKind.Transition,
   PropertyKind.Opacity,
   PropertyKind.Scale,
+  PropertyKind.Overflow,
+  PropertyKind.ScrollAnchor,
 ]);
 
 const STRING_PROPERTY_KINDS = new Set<number>([

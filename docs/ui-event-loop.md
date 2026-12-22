@@ -125,8 +125,10 @@ CSS と同じ名前と意味で、Web とネイティブで揃えてある。
 | `border_width(大きさ)` / `border_color(色)` | Box・Link・Horizontal・Vertical・HorizontalGrid・Image | 実線。太さは箱の外側に足す。色の既定は文字の色。percent は使えない (0) |
 | `corner_radius(大きさ)` | 同上 | すべての角。percent は使えない (0)。背景画像も角丸で切る |
 | `corner_radius_top_left` / `_top_right` / `_bottom_right` / `_bottom_left` | 同上 | 角ごと (`corner_radius` より勝つ) |
-| `text_overflow(TextOverflow::Hidden / Visible)` | Box・Link・Horizontal・Vertical・HorizontalGrid | はみ出した文字を切るか (既定は Hidden)。その要素の文字だけで、子要素は切らない (CSS の `text-overflow` と同じ役割分担。子要素も含める `overflow` は後で)。子に受け継ぐ |
+| `text_overflow(TextOverflow::Hidden / Visible)` | Box・Link・Horizontal・Vertical・HorizontalGrid | はみ出した文字を切るか (既定は Hidden)。その要素の文字だけで、子要素は切らない (CSS の `text-overflow` と同じ役割分担。子要素は `overflow`)。子に受け継ぐ |
 | `opacity(0〜1)` / `scale(倍率)` (ABI 10) | Box・Link・Horizontal・Vertical・HorizontalGrid・Image | 子も含めて薄くする・拡大する (CSS の `opacity` / `scale`)。拡大は中央を中心にし、レイアウトは変えない |
+| `overflow(Overflow::Visible / Hidden / Scroll)` (ABI 11) | Box・Horizontal・Vertical・HorizontalGrid | はみ出した子の扱い (既定は Visible)。Hidden は padding box の外を切る。Scroll は縦にスクロールする (横は切る)。高さを決めておく |
+| `scroll_anchor(ScrollAnchor::Start / End)` (ABI 11) | 同上 | スクロールするときに見せるところ (既定は Start)。End は、見えるようになったときと、いちばん下にいる間に中身が変わったときに、いちばん下を見せる (新しいものを下に足す一覧向け) |
 
 - **percent の大きさは CSS と同じ**である。width と、margin / padding の**左右も上下も**親の**幅**に対する割合、
   height は親の高さに対する割合。文字の大きさの percent は親の文字の大きさに対する割合。
@@ -136,6 +138,15 @@ CSS と同じ名前と意味で、Web とネイティブで揃えてある。
   block ではないので、子の margin の相殺は起こらない (子の margin はいつも親の中に取られる)。
 - `Visibility`: `Visible` / `Hidden` (描かず押せないが場所は占める) / `Collapsed` (場所も取らない)。
 - 当たり判定は、いちばん手前に描かれた要素 (描く順で最後。親の後に子、先に積んだ子の後に後から積んだ子)。
+  `overflow` が Visible でない要素の子は、その padding box の外では当たらない。
+- **スクロール** (`Overflow::Scroll`):
+  - ポインタを乗せてホイールを回すと、その下のスクロールできるいちばん内側の箱 (中身がはみ出しているもの) がスクロールする。
+    1 ノッチで 48 px (論理ピクセル)。そのホイールはゲームには渡さない (イベントにならない)。スクロールできる箱が無ければ、今までどおり
+    `Event::Wheel` になる。
+  - スクロールするのはランタイムで、std は位置を知らない (中身の大きさを知っているのはレイアウトしたランタイムだけのため)。
+  - スクロールする箱の子は縮めない (flex の `flex-shrink: 0`)。はみ出した分はスクロールで見せる。
+  - ネイティブは右端に細いスクロールバーを重ねて描く。Web はブラウザの細いスクロールバー (`scrollbar-width: thin`)。
+  - まだ無いもの: スクロールバーをつまんで動かす、キーで focus を移したときに見える位置までスクロールする、横のスクロール。
 
 ## ランタイム
 
@@ -143,4 +154,7 @@ CSS と同じ名前と意味で、Web とネイティブで揃えてある。
   Box は flex の箱で、子をいくつでも持ち、`direction` (26: 0 = column (既定)、1 = row) で並べる向きを決める
   (ABI 8 で Horizontal (4)・Vertical (5) を Box にまとめた。std の Horizontal / Vertical は向きを決めた Box を作る)。
 - property `visibility` (18): `u1` が 0 なら visible、1 なら hidden (描かず当たらないが場所は占める)、2 なら collapsed (場所も取らない)。
+- property `overflow` (31。ABI 11): `u1` が 0 なら visible、1 なら hidden、2 なら scroll。Box・HorizontalGrid だけ。
+- property `scroll_anchor` (32。ABI 11): `u1` が 0 なら start、1 なら end。Box・HorizontalGrid だけ。
+- スクロールの位置はランタイムが持つ (ホイールで動かし、`scroll_anchor` で寄せる)。ホイールでスクロールしたら `Wheel` イベントは出さない。
 - イベントは `events.md`。

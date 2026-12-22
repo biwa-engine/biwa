@@ -17,13 +17,13 @@ use crate::event::{self, CallValue, Event};
 use crate::font::{FontStack, SharedFontStack};
 use crate::geometry::{Color, Rect, Viewport};
 use crate::image::{ImageHandle, ImageRequest, normalize_asset_path};
-use crate::layout::{LayoutBox, LayoutTree, Layouter};
+use crate::layout::{LayoutBox, LayoutTree, Layouter, Overflow};
 use crate::sound::{AudioCommand, Mixer, SoundHandle, SoundRequest};
 use crate::syscall::{Syscall, UiId};
 use crate::text::{
     DEFAULT_FONT_SIZE, ParagraphStyle, ShapedText, TextAlign, TextShaper, TextSpan, TextStyle,
 };
-use crate::ui::{Background, ElementKind, LayoutSlot, UiError, UiTree};
+use crate::ui::{Background, ElementKind, LayoutSlot, ScrollAnchor, UiError, UiTree};
 
 /// Message Window の文字の行の高さ (文字の大きさに対する倍率)。TypeScript 版の `line-height: 1.8` と揃える。
 
@@ -114,6 +114,16 @@ pub struct Engine {
     image_sizes: HashMap<ImageHandle, (u32, u32)>,
     /// まだ渡していない読み込みの依頼。
     image_requests: Vec<ImageRequest>,
+    /// スクロールする要素 (`overflow: scroll`) の状態 (ABI 11)。
+    scrolls: HashMap<UiId, ScrollState>,
+    /// [`Self::frame`] を呼んだ回数 (スクロールする要素が見えるようになったことを見分ける)。
+    frame_count: u64,
+    /// スクロールの位置が変わった (描き直す)。
+    scroll_moved: bool,
+    /// 描いている間の切り取りの重なり (物理ピクセル。内側ほど後ろ)。
+    clip_stack: Vec<Rect>,
+    /// 描いている間の、論理ピクセル 1 つが物理ピクセルいくつか。
+    draw_scale: f32,
     /// 音のミキサー (論理状態)。
     sound: Mixer,
     /// パス → 音のファイルの番号。同じパスは 1 度だけ読む。
@@ -121,6 +131,31 @@ pub struct Engine {
     /// まだ渡していない音の読み込みの依頼。
     sound_requests: Vec<SoundRequest>,
 }
+
+/// スクロールする要素 1 つの状態。
+#[derive(Debug, Clone, Copy, Default)]
+struct ScrollState {
+    /// 上端からスクロールした量 (論理ピクセル)。
+    offset: f32,
+    /// スクロールできる量 (最後に描いたとき)。
+    range: f32,
+    /// 最後に描いた [`Engine::frame_count`]。前のフレームで描いていなければ、見えるようになったところ。
+    drawn: u64,
+    /// 最後に描いた padding box (論理ピクセル。ホイールの当たりを見る)。
+    area: Rect,
+}
+
+impl ScrollState {
+    fn at_end(&self) -> bool {
+        self.offset >= self.range - 0.5
+    }
+}
+
+/// ホイールの 1 ノッチでスクロールする量 (論理ピクセル)。
+const WHEEL_STEP: f32 = 48.0;
+/// スクロールバーの太さと、padding box の端からの間 (論理ピクセル)。
+const SCROLLBAR_WIDTH: f32 = 4.0;
+const SCROLLBAR_GAP: f32 = 2.0;
 
 /// 早送りで 1 度に進める時間 [ms] (約 2.8 時間)。有限の遷移・音・文字送りはこれで終わる。
 const FAST_FORWARD_MS: f32 = 10_000_000.0;
@@ -534,10 +569,43 @@ impl Engine {
     }
 
     /// ホイール (ノッチ数。下・右が正)。
+    ///
+    /// ポインタの下にスクロールできる要素 (`overflow: scroll` で中身がはみ出しているもの) があれば、
+    /// いちばん内側のものをスクロールし、std には渡さない (ABI 11)。無ければイベントとして std に渡す。
     pub fn wheel(&mut self, dy: i32, dx: i32) {
-        if dy != 0 || dx != 0 {
-            self.push_event(Event::new(event::kind::WHEEL, dy, dx));
+        if dy == 0 && dx == 0 {
+            return;
         }
+        if dy != 0
+            && let Some(id) = self.scroll_target()
+        {
+            if let Some(st) = self.scrolls.get_mut(&id) {
+                let next = (st.offset + dy as f32 * WHEEL_STEP).clamp(0.0, st.range);
+                if next != st.offset {
+                    st.offset = next;
+                    self.scroll_moved = true;
+                }
+            }
+            return;
+        }
+        self.push_event(Event::new(event::kind::WHEEL, dy, dx));
+    }
+
+    /// ポインタの下の、スクロールできるいちばん内側の要素。
+    fn scroll_target(&self) -> Option<UiId> {
+        let (x, y) = self.pointer_at?;
+        let mut cur = self.hit(x, y);
+        while let Some(id) = cur {
+            if let Some(st) = self.scrolls.get(&id) {
+                let a = st.area;
+                let inside = x >= a.x && y >= a.y && x < a.x + a.width && y < a.y + a.height;
+                if st.drawn == self.frame_count && st.range > 0.0 && inside {
+                    return Some(id);
+                }
+            }
+            cur = self.ui.parent_of(id);
+        }
+        None
     }
 
     /// ウィンドウがフォーカスを失った。押されたままのキーとボタンを離したことにする。
@@ -776,6 +844,7 @@ impl Engine {
             // 描いた後に状態が変わった (木が変わってポインタの下の要素が変わったなど)。描き直す。
             || self.layout.as_ref().is_some_and(|l| l.generation != self.ui.generation())
             || (self.layout.is_some() && self.drawn_paint != self.ui.paint_generation())
+            || self.scroll_moved
     }
 
     /// sync 印の演出・音で、終わっていないものがあるか。
@@ -850,6 +919,10 @@ impl Engine {
         };
         self.hits.clear();
         self.drawn_paint = self.ui.paint_generation();
+        self.frame_count += 1;
+        self.scroll_moved = false;
+        self.clip_stack.clear();
+        self.draw_scale = viewport.scale;
         let Some(layout) = self.layout.take() else {
             return list;
         };
@@ -964,9 +1037,9 @@ impl Engine {
                     }
                     ElementKind::Canvas => {
                         // canvas の外にはみ出した分は描かない。
-                        out.push(DrawItem::Clip(Some(frame)));
+                        self.push_clip(frame, out);
                         self.canvas.draw(id, frame, out);
-                        out.push(DrawItem::Clip(None));
+                        self.pop_clip(out);
                     }
                     ElementKind::MessageArea => self.draw_message_area(
                         id,
@@ -978,16 +1051,39 @@ impl Engine {
                     ),
                     _ => {}
                 }
-                // 当たり判定は描いた範囲 (拡大した後) で行う。
-                self.hits.push((id, xf.rect(b.frame)));
+                // 当たり判定は描いた範囲 (拡大した後) で行う。切り取られた外は当たらない。
+                let hit = self.clipped_logical(xf.rect(b.frame));
+                self.hits.push((id, hit));
+                // はみ出した子を切る・スクロールする (padding box の外を切る)。
+                if view.overflow != Overflow::Visible {
+                    let area = xf.rect(b.padding_box);
+                    self.push_clip(scaled(area, viewport.scale), out);
+                    if view.overflow == Overflow::Scroll {
+                        let offset =
+                            self.update_scroll(id, view.scroll_anchor, b.scroll_range, area);
+                        let inner = xf.then_translate(0.0, -offset);
+                        for child in &node.children {
+                            self.draw_layout_node(layout, *child, viewport, inner, shaper, out);
+                        }
+                        self.draw_scrollbar(area, offset, b.scroll_range, xf.k, viewport, out);
+                    } else {
+                        for child in &node.children {
+                            self.draw_layout_node(layout, *child, viewport, xf, shaper, out);
+                        }
+                    }
+                    self.pop_clip(out);
+                    if opacity < 1.0 {
+                        for item in &mut out[start..] {
+                            item.fade(opacity);
+                        }
+                    }
+                    return;
+                }
             }
             LayoutSlot::Text(id) => {
                 if let Some(text) = &node.text {
                     // はみ出した文字は切る (文字の葉の箱で)。
-                    out.push(DrawItem::Clip(Some(scaled(
-                        xf.rect(b.frame),
-                        viewport.scale,
-                    ))));
+                    self.push_clip(scaled(xf.rect(b.frame), viewport.scale), out);
                     self.draw_text(
                         id,
                         text,
@@ -996,7 +1092,7 @@ impl Engine {
                         shaper,
                         out,
                     );
-                    out.push(DrawItem::Clip(None));
+                    self.pop_clip(out);
                 }
             }
         }
@@ -1011,9 +1107,82 @@ impl Engine {
         }
     }
 
+    /// 切り取りを重ねる (`rect` は物理ピクセル)。外側の切り取りとの重なりだけを描く。
+    fn push_clip(&mut self, rect: Rect, out: &mut Vec<DrawItem>) {
+        let r = match self.clip_stack.last() {
+            Some(outer) => intersect(*outer, rect),
+            None => rect,
+        };
+        self.clip_stack.push(r);
+        out.push(DrawItem::Clip(Some(r)));
+    }
+
+    /// 重ねた切り取りを 1 つ外す (外側の切り取りに戻る)。
+    fn pop_clip(&mut self, out: &mut Vec<DrawItem>) {
+        self.clip_stack.pop();
+        out.push(DrawItem::Clip(self.clip_stack.last().copied()));
+    }
+
+    /// 論理ピクセルの矩形を、今の切り取りの中に収める (当たり判定)。
+    fn clipped_logical(&self, r: Rect) -> Rect {
+        match self.clip_stack.last() {
+            Some(c) if self.draw_scale > 0.0 => {
+                let s = self.draw_scale;
+                intersect(Rect::new(c.x / s, c.y / s, c.width / s, c.height / s), r)
+            }
+            _ => r,
+        }
+    }
+
+    /// スクロールする要素を描く前に、位置を決める。`area` はその padding box (論理ピクセル)。
+    ///
+    /// - 範囲 (`range`) に収める。
+    /// - 寄せ方が end なら、見えるようになったとき (前のフレームで描いていない) と、いちばん下にいる間に
+    ///   範囲が変わったときに、いちばん下にする。
+    fn update_scroll(&mut self, id: UiId, anchor: ScrollAnchor, range: f32, area: Rect) -> f32 {
+        let frame = self.frame_count;
+        let st = self.scrolls.entry(id).or_default();
+        let shown_now = st.drawn == 0 || st.drawn + 1 != frame;
+        if anchor == ScrollAnchor::End && (shown_now || (st.at_end() && st.range != range)) {
+            st.offset = range;
+        }
+        st.offset = st.offset.clamp(0.0, range);
+        st.range = range;
+        st.drawn = frame;
+        st.area = area;
+        st.offset
+    }
+
+    /// スクロールバー (位置の目印)。padding box の右端に、中身のうち見えている割合の長さで描く。
+    fn draw_scrollbar(
+        &self,
+        area: Rect,
+        offset: f32,
+        range: f32,
+        zoom: f32,
+        viewport: Viewport,
+        out: &mut Vec<DrawItem>,
+    ) {
+        if range <= 0.0 || area.height <= 0.0 {
+            return;
+        }
+        let total = area.height + range;
+        let length = (area.height * area.height / total).max(area.height.min(16.0 * zoom));
+        let y = area.y + (area.height - length) * (offset / range);
+        let w = SCROLLBAR_WIDTH * zoom;
+        let x = area.x + area.width - w - SCROLLBAR_GAP * zoom;
+        let s = viewport.scale;
+        out.push(DrawItem::RoundedRect {
+            rect: scaled(Rect::new(x, y, w, length), s),
+            color: Color::from_channels(255, 255, 255, 140),
+            radius: [w * s / 2.0; 4],
+            border: 0.0,
+        });
+    }
+
     /// 画像を `area` いっぱいに、縦横比を保って敷く (`background-size: cover; background-position: center`)。
     fn draw_cover(
-        &self,
+        &mut self,
         image: ImageHandle,
         area: Rect,
         radius: [f32; 4],
@@ -1026,7 +1195,7 @@ impl Engine {
             return;
         }
         let scale = (area.width / w as f32).max(area.height / h as f32);
-        out.push(DrawItem::Clip(Some(area)));
+        self.push_clip(area, out);
         out.push(DrawItem::Image {
             image,
             center_x: area.x + area.width / 2.0,
@@ -1041,7 +1210,7 @@ impl Engine {
                 .any(|r| *r > 0.0)
                 .then_some(RoundedMask { rect: area, radius }),
         });
-        out.push(DrawItem::Clip(None));
+        self.pop_clip(out);
     }
 
     /// UI の文字 (Box・Link の `text`) を `area` (物理ピクセル) に描く。
@@ -1237,6 +1406,15 @@ impl Transform {
         }
     }
 
+    /// (`dx`, `dy`) (論理ピクセル) ずらしてから、この変換を当てる。
+    fn then_translate(self, dx: f32, dy: f32) -> Self {
+        Self {
+            k: self.k,
+            ox: self.ox + dx * self.k,
+            oy: self.oy + dy * self.k,
+        }
+    }
+
     fn rect(self, r: Rect) -> Rect {
         Rect::new(
             self.ox + r.x * self.k,
@@ -1245,6 +1423,15 @@ impl Transform {
             r.height * self.k,
         )
     }
+}
+
+/// 2 つの矩形の重なり (重ならなければ大きさ 0)。
+fn intersect(a: Rect, b: Rect) -> Rect {
+    let x = a.x.max(b.x);
+    let y = a.y.max(b.y);
+    let right = (a.x + a.width).min(b.x + b.width);
+    let bottom = (a.y + a.height).min(b.y + b.height);
+    Rect::new(x, y, (right - x).max(0.0), (bottom - y).max(0.0))
 }
 
 fn scaled(rect: Rect, scale: f32) -> Rect {
@@ -1306,7 +1493,9 @@ mod tests {
             vec![
                 LayoutBox {
                     frame: r,
-                    content: r
+                    content: r,
+                    padding_box: r,
+                    scroll_range: 0.0,
                 };
                 tree.nodes.len()
             ]
@@ -1757,6 +1946,8 @@ mod tests {
                     LayoutBox {
                         frame: r,
                         content: r,
+                        padding_box: r,
+                        scroll_range: 0.0,
                     }
                 })
                 .collect()
@@ -1942,6 +2133,173 @@ mod tests {
             }
         };
         assert_eq!(ev.kind, event::kind::CLOSE);
+    }
+
+    /// 画面の右半分のスクロールする Box (5) と、その中の高さ 300 の Box (6)。スクロールできる量は 200。
+    /// `container` は木の後ろから数えたスクロールする Box の位置 (それより後ろは中身)。
+    struct ScrollOnRight {
+        container: usize,
+    }
+
+    impl Layouter for ScrollOnRight {
+        fn layout(
+            &mut self,
+            tree: &LayoutTree,
+            viewport: Viewport,
+            _: &mut dyn TextShaper,
+        ) -> Vec<LayoutBox> {
+            let full = Rect::new(0.0, 0.0, viewport.width, viewport.height);
+            let right = Rect::new(50.0, 0.0, 50.0, 100.0);
+            let tall = Rect::new(50.0, 0.0, 50.0, 300.0);
+            let n = tree.nodes.len();
+            (0..n)
+                .map(|i| {
+                    let c = n - self.container;
+                    let (r, range) = if i > c {
+                        (tall, 0.0)
+                    } else if i == c {
+                        (right, 200.0)
+                    } else {
+                        (full, 0.0)
+                    };
+                    LayoutBox {
+                        frame: r,
+                        content: r,
+                        padding_box: r,
+                        scroll_range: range,
+                    }
+                })
+                .collect()
+        }
+    }
+
+    fn set(e: &mut Engine, id: u32, kind: i32, u1: i32) {
+        e.apply(Syscall::UiSetProperty {
+            state: 0,
+            s: None,
+            id,
+            kind,
+            u1,
+            u2: 0,
+            u3: 0,
+            u4: 0,
+            i1: 0,
+            i2: 0,
+            f: 0.0,
+        })
+        .unwrap();
+    }
+
+    fn scroll_engine(anchor: i32) -> Engine {
+        let mut e = engine_with_scene();
+        e.apply(Syscall::UiCreate { id: 5, kind: 2 }).unwrap();
+        e.apply(Syscall::UiCreate { id: 6, kind: 2 }).unwrap();
+        e.apply(Syscall::UiPushChild {
+            parent: 5,
+            child: 6,
+        })
+        .unwrap();
+        e.apply(Syscall::UiPushChild {
+            parent: 2,
+            child: 5,
+        })
+        .unwrap();
+        set(&mut e, 5, 31, 2);
+        set(&mut e, 5, 32, anchor);
+        e
+    }
+
+    fn draw_scroll(e: &mut Engine) -> DrawList {
+        draw_scroll_with(e, 2)
+    }
+
+    fn draw_scroll_with(e: &mut Engine, container: usize) -> DrawList {
+        e.frame(
+            Viewport::new(100.0, 100.0, 1.0),
+            &mut Mono,
+            &mut ScrollOnRight { container },
+        )
+    }
+
+    #[test]
+    fn a_scroll_box_clips_and_shifts_its_children_and_the_wheel_scrolls_it() {
+        let mut e = scroll_engine(0);
+        let list = draw_scroll(&mut e);
+        assert!(
+            list.items
+                .contains(&DrawItem::Clip(Some(Rect::new(50.0, 0.0, 50.0, 100.0))))
+        );
+        assert_eq!(e.scrolls[&5].offset, 0.0);
+        // 上端にいる。上へは動かず、std にも渡さない。
+        e.pointer_move(75.0, 50.0);
+        e.wheel(-1, 0);
+        assert_eq!(e.scrolls[&5].offset, 0.0);
+        e.wheel(1, 0);
+        assert_eq!(e.scrolls[&5].offset, WHEEL_STEP);
+        assert!(e.is_animating());
+        draw_scroll(&mut e);
+        // 子は上へずれ、当たり判定は切り取りの中だけ。
+        let child = e.hits.iter().find(|(id, _)| *id == 6).unwrap().1;
+        assert_eq!(child, Rect::new(50.0, 0.0, 50.0, 100.0));
+        // 範囲を超えない。
+        e.wheel(10, 0);
+        assert_eq!(e.scrolls[&5].offset, 200.0);
+        // ホイールのイベントは std に渡していない。外で回せば渡す。
+        assert!(e.queue.iter().all(|ev| ev.kind != event::kind::WHEEL));
+        e.pointer_move(25.0, 50.0);
+        e.wheel(1, 0);
+        assert!(e.queue.iter().any(|ev| ev.kind == event::kind::WHEEL));
+    }
+
+    #[test]
+    fn an_end_anchored_scroll_box_starts_at_the_end_and_again_when_shown() {
+        let mut e = scroll_engine(1);
+        draw_scroll(&mut e);
+        assert_eq!(e.scrolls[&5].offset, 200.0);
+        e.pointer_move(75.0, 50.0);
+        e.wheel(-2, 0);
+        draw_scroll(&mut e);
+        assert_eq!(e.scrolls[&5].offset, 200.0 - 2.0 * WHEEL_STEP);
+        // 隠して見せ直すと、いちばん下に戻る。
+        set(&mut e, 5, 18, 1);
+        draw_scroll(&mut e);
+        set(&mut e, 5, 18, 0);
+        draw_scroll(&mut e);
+        assert_eq!(e.scrolls[&5].offset, 200.0);
+    }
+
+    #[test]
+    fn nested_clips_restore_the_outer_clip() {
+        let mut e = scroll_engine(0);
+        // 子に文字を持たせる (文字の葉は自分の箱で切る)。
+        e.apply(Syscall::UiSetProperty {
+            state: 0,
+            s: Some("a".into()),
+            id: 6,
+            kind: 102,
+            u1: 0,
+            u2: 0,
+            u3: 0,
+            u4: 0,
+            i1: 0,
+            i2: 0,
+            f: 0.0,
+        })
+        .unwrap();
+        let list = draw_scroll_with(&mut e, 3);
+        let clips: Vec<Option<Rect>> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DrawItem::Clip(c) => Some(*c),
+                _ => None,
+            })
+            .collect();
+        // スクロールする箱で切り、中の文字は箱との重なりで切る。文字の切り取りを外したら箱の切り取りに戻り
+        // (外れてしまわない)、箱の分を外すと外れる。
+        let outer = Some(Rect::new(50.0, 0.0, 50.0, 100.0));
+        let i = clips.iter().position(|c| *c == outer).unwrap();
+        assert_eq!(clips[i..], [outer, outer, outer, None]);
     }
 
     #[test]
