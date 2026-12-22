@@ -356,15 +356,22 @@ fn sys_ui_create(
 ) -> u32; // ui_id
 
 fn sys_ui_set_property(
-  ui_id:  u32,    // 対象の UI id
-  kind:   u32,    // property kind
-  val_u:  u32,    // 値がu32の場合の値
-  val_u2: u32,    // 値がu32の場合の値2つめ (widthなど値と単位があるものは value: u32, unit: u32 として val_u, val_u2 を使う)
-  val_i:  i32,    // 値がi32の場合の値 (xなど値と単位があるものは value: i32, unit: u32 として val_i, val_u を使う)
-  val_i2: i32,    // 値がi32の場合の値2つめ
-  val_f:  f32,    // 値がf32の場合の値
-  val_s:  string, // 値がstringの場合の値
+  ui_id: u32,  // 対象の UI id
+  state: u32,  // その値を使う状態 (ビットの和。0 はふつう。ABI 10。`docs/ui-state.md`)
+  kind:  u32,  // property kind
+  val_u1: u32, val_u2: u32, val_u3: u32, val_u4: u32, // u32 の値 (大きさは val_u1 が単位、色は val_u1..4 が r/g/b/a)
+  val_i1: i32, val_i2: i32,                           // i32 の値 (今は使う property が無い)
+  val_f: f32,                                         // f32 の値 (大きさの値・倍率など)
 );
+// 文字列の property (100 番台) は、文字列の (ptr, byte_len) を val_u1 / val_u2 に入れる (ABI 10)。
+// どの枠を使うかは property kind ごとに決まっている (`engine/nodejs/src/engine/api/ui.ts` の `PropertyKind`)。
+
+fn sys_ui_set_state(
+  ui_id: u32, // 対象の UI id
+  state: u32, // 付け外しする状態 (focus 4・disabled 8・checked 16 の和。hover と active はランタイムが付ける)
+  on:    u32, // 1 なら付ける、0 なら外す
+);
+// ABI 10。`docs/ui-state.md`。
 
 fn sys_ui_push_child(
   parent: u32, // 親 Element

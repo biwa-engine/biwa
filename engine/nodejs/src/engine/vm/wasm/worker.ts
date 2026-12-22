@@ -16,6 +16,7 @@ import {
   ENGINE_SYSCALLS,
   FLUSH_AFTER_CAST,
   STRING_ARGS,
+  KINDED_STRING_ARGS,
   FS_SYSCALLS,
 } from "./contract";
 import { fsSyscall } from "./fsBridge";
@@ -251,6 +252,19 @@ function syscall(
   }
   const positions = STRING_ARGS[name];
   const inner = kindedSyscall(name, kind, channel) as (...args: unknown[]) => unknown;
+  const kinded = KINDED_STRING_ARGS[name];
+  if (kinded !== undefined) {
+    // kind が文字列の property のときだけ、`(ptr, byte_len)` を JS の文字列にする (`KINDED_STRING_ARGS`)。
+    return ((...args: unknown[]): unknown => {
+      if (!kinded.isString(args[kinded.kindAt] as number)) return inner(...args);
+      const ptr = args[kinded.at] as number;
+      const len = args[kinded.at + 1] as number;
+      const out = [...args];
+      out[kinded.at] = decoder.decode(memory().subarray(ptr, ptr + len));
+      out[kinded.at + 1] = 0;
+      return inner(...out);
+    }) as WebAssembly.ImportValue;
+  }
   if (positions === undefined) {
     return inner as WebAssembly.ImportValue;
   }

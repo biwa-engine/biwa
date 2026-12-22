@@ -51,6 +51,16 @@ struct ShapeCache {
     shaped: ShapedText,
 }
 
+/// UI の文字の整形の結果の使い回し。文字と書式と大きさが同じなら整形し直さない
+/// (UI の木のどこかが変わっても、その要素の文字が同じなら使い回す)。
+#[derive(Debug)]
+struct TextShapeCache {
+    text: crate::layout::LayoutText,
+    width: u32,
+    scale: u32,
+    shaped: ShapedText,
+}
+
 /// レイアウトの結果の使い回し。UI と画面の大きさが同じなら計算し直さない。
 #[derive(Debug)]
 struct LayoutCache {
@@ -85,13 +95,19 @@ pub struct Engine {
     hits: Vec<(UiId, Rect)>,
     /// ボタンを押したときに当たった要素 (つかんだ要素)。押したまま動かしたイベントと、離したイベントはこれに対して出す。
     captured: Option<UiId>,
+    /// ポインタの位置 (画面の論理ピクセル)。画面の外なら None。
+    pointer_at: Option<(f32, f32)>,
+    /// ポインタの下の一番手前の要素 (hover)。変わったら Hover イベントを出す。
+    hover_target: Option<UiId>,
     /// 早送りモード (`Syscall::SetSkip`)。
     skip: bool,
     /// Message Window の整形の使い回し (MessageArea ごと)。
     message_shapes: HashMap<UiId, ShapeCache>,
     /// UI の文字の整形の使い回し (Element ごと)。
-    text_shapes: HashMap<UiId, ShapeCache>,
+    text_shapes: HashMap<UiId, TextShapeCache>,
     layout: Option<LayoutCache>,
+    /// 最後に描いたときの [`UiTree::paint_generation`]。違えば描き直す。
+    drawn_paint: u64,
     /// パス → 画像の番号。同じパスは 1 度だけ読む。
     images: HashMap<String, ImageHandle>,
     /// 読めた画像の元の大きさ。
@@ -361,6 +377,7 @@ impl Engine {
             }
             Syscall::UiSetProperty {
                 id,
+                state,
                 kind,
                 u1,
                 u2,
@@ -369,16 +386,21 @@ impl Engine {
                 i1,
                 i2,
                 f,
+                s,
             } => {
-                self.ui
-                    .set_property(id, kind, [u1, u2, u3, u4], [i1, i2], f)?;
-            }
-            Syscall::UiSetPropertyWithString { id, kind, s, .. } => {
                 let (images, requests) = (&mut self.images, &mut self.image_requests);
-                self.ui.set_string_property(id, kind, s, &mut |path| {
-                    register_image(images, requests, path)
-                })?;
+                self.ui.set_property(
+                    id,
+                    state as u32,
+                    kind,
+                    [u1, u2, u3, u4],
+                    [i1, i2],
+                    f,
+                    s,
+                    &mut |path| register_image(images, requests, path),
+                )?;
             }
+            Syscall::UiSetState { ui, state, on } => self.ui.set_state(ui, state as u32, on)?,
             Syscall::UiPushChild { parent, child } => self.ui.push_child(parent, child)?,
             Syscall::UiDelete { ui } => self.ui.delete(ui)?,
 
@@ -471,7 +493,8 @@ impl Engine {
         }
         self.canvas.skip_sync(self.now);
         self.sound.skip_sync(self.now);
-        self.update(FAST_FORWARD_MS);
+        // UI の遷移は実時間で進むので、早送りしない。
+        self.advance(FAST_FORWARD_MS);
     }
 
     // ---- イベント ----
@@ -536,6 +559,7 @@ impl Engine {
     /// 当たった要素 (一番手前に描かれた、見えている要素) と、その要素の中の座標を添えてイベントにする。エンジンは何もしない。
     /// 押したときの要素をつかみ、離すまでの動き ([`Self::pointer_move`]) と離したイベントはその要素に対して出す。
     pub fn pointer(&mut self, button: i32, down: bool, x: f32, y: f32) {
+        self.pointer_at = (x >= 0.0 && y >= 0.0).then_some((x, y));
         let target = if down {
             self.held_buttons.insert(button);
             let hit = self.hit(x, y);
@@ -555,6 +579,7 @@ impl Engine {
             event::kind::CLICK_UP
         };
         self.push_event(self.pointer_event(kind, button, target, x, y));
+        self.update_pointer_states();
     }
 
     /// `id` property が `name` の要素を、その中央で押して離す (ヘッドレスの `--inputs click:#name`)。
@@ -581,13 +606,55 @@ impl Engine {
         true
     }
 
-    /// ポインタが動いた。ボタンを押したままなら、つかんだ要素に対して `PointerMove` を出す。
+    /// ポインタが動いた。hover を決め直し、ボタンを押したままなら、つかんだ要素に対して `PointerMove` を出す。
+    /// (`x`, `y`) が負なら画面の外 (何にも乗っていない)。
     pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.pointer_at = (x >= 0.0 && y >= 0.0).then_some((x, y));
+        self.update_pointer_states();
         let Some(&button) = self.held_buttons.iter().next() else {
             return;
         };
         let target = self.captured;
         self.push_event(self.pointer_event(event::kind::POINTER_MOVE, button, target, x, y));
+    }
+
+    /// ポインタがウィンドウの外に出た。
+    pub fn pointer_left(&mut self) {
+        self.pointer_at = None;
+        self.update_pointer_states();
+    }
+
+    /// hover (ポインタの下の要素) と active (つかんだ要素) を決め直す。
+    /// 当たり判定は最後に描いたフレームのもの (`frame` も描いた後に呼ぶ)。hover の要素が変わったら Hover を出す。
+    fn update_pointer_states(&mut self) {
+        let hover = self.pointer_at.and_then(|(x, y)| self.hit(x, y));
+        self.ui.set_pointer_targets(hover, self.captured);
+        if hover != self.hover_target {
+            self.hover_target = hover;
+            self.push_hover(hover);
+        }
+    }
+
+    /// Hover を溜める。溜まっている Hover は捨てる (最新のものだけが意味を持つ)。
+    fn push_hover(&mut self, target: Option<UiId>) {
+        self.queue.retain(|e| e.kind != event::kind::HOVER);
+        let (target_kind, id) = match target {
+            Some(id) => (event::target::UI, id as i32),
+            None => (event::target::NONE, 0),
+        };
+        self.push_event(Event::new(event::kind::HOVER, target_kind << 8, id));
+    }
+
+    /// `id` property が `name` の要素にポインタを乗せたことにする (ヘッドレスの `--inputs hover:#name`)。
+    /// 描いていなくても使える。その要素が無ければ何もせず `false`。
+    pub fn hover_element(&mut self, name: &str) -> bool {
+        let Some(id) = self.ui.resolve_name(name) else {
+            return false;
+        };
+        self.ui.set_pointer_targets(Some(id), self.captured);
+        self.hover_target = Some(id);
+        self.push_hover(Some(id));
+        true
     }
 
     /// ウィンドウを閉じる要求 (×)。std に伝えるだけで、エンジンは閉じない。
@@ -665,8 +732,14 @@ impl Engine {
         self.had_sync = has_sync;
     }
 
-    /// エンジン時計を進める。
+    /// 時計を進める (実時間 [ms])。UI の遷移の時計と、エンジン時計。
     pub fn update(&mut self, delta_ms: f32) {
+        self.ui.tick(f64::from(delta_ms));
+        self.advance(delta_ms);
+    }
+
+    /// エンジン時計を進める。
+    fn advance(&mut self, delta_ms: f32) {
         let delta = f64::from(delta_ms);
         self.now += delta;
         for content in self.contents.values_mut() {
@@ -699,6 +772,10 @@ impl Engine {
         ) || self.contents.values().any(MessageContent::is_revealing)
             || self.canvas.is_animating(self.now)
             || self.sound.is_animating(self.now)
+            || self.ui.is_animating()
+            // 描いた後に状態が変わった (木が変わってポインタの下の要素が変わったなど)。描き直す。
+            || self.layout.as_ref().is_some_and(|l| l.generation != self.ui.generation())
+            || (self.layout.is_some() && self.drawn_paint != self.ui.paint_generation())
     }
 
     /// sync 印の演出・音で、終わっていないものがあるか。
@@ -772,11 +849,23 @@ impl Engine {
             items: Vec::new(),
         };
         self.hits.clear();
+        self.drawn_paint = self.ui.paint_generation();
         let Some(layout) = self.layout.take() else {
             return list;
         };
-        self.draw_layout_node(&layout, layout.tree.root, viewport, shaper, &mut list.items);
+        self.draw_layout_node(
+            &layout,
+            layout.tree.root,
+            viewport,
+            Transform::IDENTITY,
+            shaper,
+            &mut list.items,
+        );
         self.layout = Some(layout);
+        // 木や配置が変われば、ポインタが動かなくても下の要素が変わる。
+        if self.pointer_at.is_some() || self.hover_target.is_some() {
+            self.update_pointer_states();
+        }
         list
     }
 
@@ -810,11 +899,13 @@ impl Engine {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_layout_node(
         &mut self,
         layout: &LayoutCache,
         index: usize,
         viewport: Viewport,
+        xf: Transform,
         shaper: &mut dyn TextShaper,
         out: &mut Vec<DrawItem>,
     ) {
@@ -822,15 +913,23 @@ impl Engine {
         if node.style.hidden || node.style.invisible {
             return;
         }
-        let s = viewport.scale;
         let b = layout.boxes.get(index).copied().unwrap_or_default();
+        let start = out.len();
+        let mut xf = xf;
+        let mut opacity = 1.0;
         match layout.slots[index] {
             LayoutSlot::Root => {}
             LayoutSlot::Element(id) => {
                 let Some(view) = self.ui.node_view(id) else {
                     return;
                 };
-                let frame = scaled(b.frame, s);
+                // 拡大は要素の中央を中心に、子も含めて描く大きさを変える (レイアウトは変えない)。
+                if view.scale != 1.0 {
+                    xf = xf.then_scale_about(b.frame, view.scale);
+                }
+                opacity = view.opacity;
+                let s = viewport.scale * xf.k;
+                let frame = scaled(xf.rect(b.frame), viewport.scale);
                 let radius = view
                     .corner_radius
                     .map(|r| r.map_or(0.0, |r| r.resolve(viewport, 0.0) * s));
@@ -869,24 +968,46 @@ impl Engine {
                         self.canvas.draw(id, frame, out);
                         out.push(DrawItem::Clip(None));
                     }
-                    ElementKind::MessageArea => {
-                        self.draw_message_area(id, scaled(b.content, s), viewport, shaper, out)
-                    }
+                    ElementKind::MessageArea => self.draw_message_area(
+                        id,
+                        scaled(xf.rect(b.content), viewport.scale),
+                        viewport,
+                        xf.k,
+                        shaper,
+                        out,
+                    ),
                     _ => {}
                 }
-                self.hits.push((id, b.frame));
+                // 当たり判定は描いた範囲 (拡大した後) で行う。
+                self.hits.push((id, xf.rect(b.frame)));
             }
             LayoutSlot::Text(id) => {
                 if let Some(text) = &node.text {
                     // はみ出した文字は切る (文字の葉の箱で)。
-                    out.push(DrawItem::Clip(Some(scaled(b.frame, s))));
-                    self.draw_text(id, text, scaled(b.content, s), s, shaper, out);
+                    out.push(DrawItem::Clip(Some(scaled(
+                        xf.rect(b.frame),
+                        viewport.scale,
+                    ))));
+                    self.draw_text(
+                        id,
+                        text,
+                        scaled(xf.rect(b.content), viewport.scale),
+                        viewport.scale * xf.k,
+                        shaper,
+                        out,
+                    );
                     out.push(DrawItem::Clip(None));
                 }
             }
         }
         for child in &node.children {
-            self.draw_layout_node(layout, *child, viewport, shaper, out);
+            self.draw_layout_node(layout, *child, viewport, xf, shaper, out);
+        }
+        // 不透明度は子も含めて掛ける。
+        if opacity < 1.0 {
+            for item in &mut out[start..] {
+                item.fade(opacity);
+            }
         }
     }
 
@@ -933,11 +1054,8 @@ impl Engine {
         shaper: &mut dyn TextShaper,
         out: &mut Vec<DrawItem>,
     ) {
-        let generation = self.ui.generation();
         let fresh = self.text_shapes.get(&id).is_some_and(|c| {
-            c.generation == generation
-                && c.width == area.width.to_bits()
-                && c.scale == scale.to_bits()
+            c.width == area.width.to_bits() && c.scale == scale.to_bits() && c.text == *text
         });
         if !fresh {
             let spans: Vec<TextSpan> = text
@@ -965,8 +1083,8 @@ impl Engine {
             );
             self.text_shapes.insert(
                 id,
-                ShapeCache {
-                    generation,
+                TextShapeCache {
+                    text: text.clone(),
                     width: area.width.to_bits(),
                     scale: scale.to_bits(),
                     shaped,
@@ -995,13 +1113,15 @@ impl Engine {
         id: UiId,
         area: Rect,
         viewport: Viewport,
+        zoom: f32,
         shaper: &mut dyn TextShaper,
         out: &mut Vec<DrawItem>,
     ) {
         let Some(content) = self.contents.get(&id) else {
             return;
         };
-        let s = viewport.scale;
+        // 拡大の中にあれば、文字もその倍率で描く。
+        let s = viewport.scale * zoom;
         let fresh = self.message_shapes.get(&id).is_some_and(|c| {
             c.generation == content.generation()
                 && c.width == area.width.to_bits()
@@ -1089,6 +1209,42 @@ fn font_size(fragment: &Fragment, viewport: Viewport) -> f32 {
         SizeUnit::Vh => viewport.height,
     };
     base * fragment.size_value / 100.0
+}
+
+/// 描く位置の変換 (論理ピクセル)。`x' = ox + x * k` (拡大の積み重ね)。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Transform {
+    k: f32,
+    ox: f32,
+    oy: f32,
+}
+
+impl Transform {
+    const IDENTITY: Self = Self {
+        k: 1.0,
+        ox: 0.0,
+        oy: 0.0,
+    };
+
+    /// `frame` の中央を中心に `scale` 倍してから、この変換を当てる。
+    fn then_scale_about(self, frame: Rect, scale: f32) -> Self {
+        let cx = frame.x + frame.width / 2.0;
+        let cy = frame.y + frame.height / 2.0;
+        Self {
+            k: self.k * scale,
+            ox: self.ox + cx * (1.0 - scale) * self.k,
+            oy: self.oy + cy * (1.0 - scale) * self.k,
+        }
+    }
+
+    fn rect(self, r: Rect) -> Rect {
+        Rect::new(
+            self.ox + r.x * self.k,
+            self.oy + r.y * self.k,
+            r.width * self.k,
+            r.height * self.k,
+        )
+    }
 }
 
 fn scaled(rect: Rect, scale: f32) -> Rect {
@@ -1223,6 +1379,8 @@ mod tests {
     fn draws_message_area_background_behind_text() {
         let mut e = engine_with_scene();
         e.apply(Syscall::UiSetProperty {
+            state: 0,
+            s: None,
             id: 4,
             kind: 10,
             u1: 0,
@@ -1252,7 +1410,9 @@ mod tests {
         assert!(matches!(list.items[3], DrawItem::Glyph { .. }));
     }
 
+    /// Hover (9) を除くすべて。
     const ALL: i32 = 0x1ff;
+    const WITH_HOVER: i32 = 0x3ff;
 
     fn event(e: &mut Engine) -> Event {
         match e.take_call_result() {
@@ -1632,6 +1792,71 @@ mod tests {
     }
 
     #[test]
+    fn hover_is_reported_when_the_element_under_the_pointer_changes() {
+        let mut e = with_box_on_right();
+        let next_hover_event = |e: &mut Engine| {
+            assert_eq!(
+                e.begin_call(&Syscall::WaitEvent {
+                    timeout: 0,
+                    mask: WITH_HOVER
+                }),
+                CallStatus::Done
+            );
+            event(e)
+        };
+        e.pointer_move(75.0, 50.0);
+        e.pointer_move(80.0, 50.0);
+        e.pointer_move(25.0, 50.0);
+        e.pointer_move(76.0, 50.0);
+        // 溜まっている Hover は最新のものだけ。
+        let ev = next_hover_event(&mut e);
+        assert_eq!(
+            (ev.kind, ev.a >> 8, ev.b),
+            (event::kind::HOVER, event::target::UI, 5)
+        );
+        assert_eq!(
+            e.begin_call(&Syscall::WaitEvent {
+                timeout: 0,
+                mask: WITH_HOVER
+            }),
+            CallStatus::Done
+        );
+        assert_eq!(event(&mut e).kind, event::kind::TIMEOUT);
+        // 箱の上で hover の値が効き、押している間は active も付く。
+        e.apply(Syscall::UiSetProperty {
+            id: 5,
+            state: 2,
+            kind: 29,
+            u1: 0,
+            u2: 0,
+            u3: 0,
+            u4: 0,
+            i1: 0,
+            i2: 0,
+            f: 0.5,
+            s: None,
+        })
+        .unwrap();
+        assert_eq!(e.ui.node_view(5).unwrap().opacity, 1.0);
+        e.pointer(event::button::LEFT, true, 76.0, 50.0);
+        assert_eq!(e.ui.node_view(5).unwrap().opacity, 0.5);
+        e.pointer(event::button::LEFT, false, 76.0, 50.0);
+        assert_eq!(e.ui.node_view(5).unwrap().opacity, 1.0);
+        // 外に出た。
+        e.pointer_left();
+        let mut last = None;
+        while let ev = next_hover_event(&mut e)
+            && ev.kind != event::kind::TIMEOUT
+        {
+            last = Some(ev);
+        }
+        assert_eq!(
+            last.map(|ev| (ev.kind, ev.b)),
+            Some((event::kind::HOVER, 0))
+        );
+    }
+
+    #[test]
     fn delete_removes_the_element_and_its_descendants() {
         let mut e = with_box_on_right();
         e.apply(Syscall::UiCreate { id: 6, kind: 2 }).unwrap();
@@ -1689,6 +1914,8 @@ mod tests {
         })
         .unwrap();
         e.apply(Syscall::UiSetProperty {
+            state: 0,
+            s: None,
             id: 5,
             kind: 18,
             u1: 1,

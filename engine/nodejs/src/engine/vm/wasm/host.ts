@@ -23,7 +23,7 @@ import {
   pushUiChild,
   deleteUi,
   setUiProperty,
-  setUiPropertyString,
+  setUiState,
 } from "../../api/ui";
 import {
   soundAddStart,
@@ -216,25 +216,18 @@ function createHandlers(): Record<string, SyscallHandler> {
 
     sys_ui_set_property: (
       id: number,
+      state: number,
       kind: number,
-      valU1: number,
+      valU1: number | string,
       valU2: number,
       valU3: number,
       valU4: number,
       valI1: number,
       valI2: number,
       valF: number,
-    ) =>
-      setUiProperty(id, kind, valU1, valU2, valU3, valU4, valI1, valI2, valF),
+    ) => setUiProperty(id, state, kind, valU1, valU2, valU3, valU4, valI1, valI2, valF),
 
-    sys_ui_set_property_with_string: (
-      id: number,
-      kind: number,
-      valU: number,
-      valI: number,
-      valF: number,
-      valS: string,
-    ) => setUiPropertyString(id, kind, valU, valI, valF, valS),
+    sys_ui_set_state: (id: number, state: number, on: number) => setUiState(id, state, on),
 
     sys_ui_push_child: (parent: number, child: number) =>
       pushUiChild(parent, child),

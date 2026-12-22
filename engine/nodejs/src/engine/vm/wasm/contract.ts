@@ -83,10 +83,10 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   // wasm 側の std はそれを `.wat` に直書きしている。
   /** UI Element を作る。id を返すが、止まらない。 */
   sys_ui_create: "alloc",
-  /** 数値の property を設定する。 */
+  /** property を設定する (状態ごと。文字列の property は u1 / u2 が文字列)。 */
   sys_ui_set_property: "cast",
-  /** 文字列を伴う property を設定する。 */
-  sys_ui_set_property_with_string: "cast",
+  /** std が持つ状態 (focus・disabled・checked) を付け外しする。 */
+  sys_ui_set_state: "cast",
   /** 子 Element を親に積む。 */
   sys_ui_push_child: "cast",
   sys_ui_delete: "cast",
@@ -173,11 +173,21 @@ export const STRING_ARGS: Record<string, readonly number[]> = {
   // text と font。
   sys_content_push_text: [1, 11],
   sys_canvas_object_create: [1],
-  sys_ui_set_property_with_string: [5],
   sys_sound_object_create: [0],
   sys_sound_preload: [0],
 };
 
+
+/**
+ * kind によって文字列を取ることがある syscall (ABI 10)。
+ *
+ * `kindAt` の引数が `isString` に当たるときだけ、`at` から始まる `(ptr, byte_len)` を JS の文字列にし、
+ * 位置 `at` に置く (`at + 1` は 0 にする。引数の数は変えない)。
+ */
+export const KINDED_STRING_ARGS: Record<string, { kindAt: number; at: number; isString: (kind: number) => boolean }> = {
+  // UI property の 100 番台 (`api/ui.ts` の `PropertyKind`: Text〜Id) が文字列。
+  sys_ui_set_property: { kindAt: 2, at: 3, isString: (kind) => kind >= 102 && kind <= 106 },
+};
 
 /**
  * cast したあと直ちに送り出す syscall。

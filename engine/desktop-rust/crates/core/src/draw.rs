@@ -33,6 +33,18 @@ pub enum DrawItem {
     Clip(Option<Rect>),
 }
 
+impl DrawItem {
+    /// 不透明度を掛ける (UI の `opacity`)。
+    pub fn fade(&mut self, opacity: f32) {
+        let fade = |c: &mut Color| c.a = (f32::from(c.a) * opacity).round() as u8;
+        match self {
+            Self::Rect { color, .. } | Self::RoundedRect { color, .. } | Self::Glyph { color, .. } => fade(color),
+            Self::Image { alpha, .. } => *alpha *= opacity,
+            Self::Clip(_) => {}
+        }
+    }
+}
+
 /// 角丸の矩形の枠 (物理ピクセル)。`radius` は左上・右上・右下・左下の半径。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RoundedMask {

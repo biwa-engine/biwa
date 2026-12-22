@@ -22,6 +22,8 @@ export const Kind = {
   Close: 7,
   /** ボタンを押したままポインタを動かした。要素は押したときの要素 (つかんだ要素)。 */
   PointerMove: 8,
+  /** ポインタの下の一番手前の要素が変わった (ABI 10)。a = 当たったものの種類 << 8、b = その id (無ければ 0)。 */
+  Hover: 9,
 } as const;
 
 export const Notify = { RevealFinished: 1, SyncFinished: 2 } as const;
@@ -40,6 +42,12 @@ const heldKeys = new Set<number>();
 const heldButtons = new Set<number>();
 /** ボタンを押したときに当たった要素 (つかんだ要素)。動きと離したイベントはこれに対して出す。 */
 let captured: number | null = null;
+/** ポインタの位置 (画面の座標)。外に出たか、タッチなら null (タッチでは hover を付けない)。 */
+let pointerAt: { x: number; y: number } | null = null;
+/** ポインタが動いた (hover を決め直す)。 */
+let pointerMoved = false;
+/** ポインタの下の一番手前の要素 (hover)。変わったら Hover を出す。 */
+let hoverTarget: number | null = null;
 let wheelX = 0;
 let wheelY = 0;
 const revealing = new Set<number>();
@@ -75,6 +83,10 @@ export function notifyDesktop(what: "exit" | "close-ack"): void {
 function push(event: WaitedEvent): void {
   // Window を出す前は溜めない (待つ者がいない)。閉じる要求だけは溜める。
   if (!engine().ui.hasWindow() && event[0] !== Kind.Close) return;
+  // 溜まっている Hover は捨てる (最新のものだけが意味を持つ)。
+  if (event[0] === Kind.Hover) {
+    for (let i = queue.length - 1; i >= 0; i--) if (queue[i][0] === Kind.Hover) queue.splice(i, 1);
+  }
   if (queue.length >= QUEUE_LIMIT) queue.shift();
   queue.push(event);
   if (waiter !== null) {
@@ -202,6 +214,7 @@ function pointerEvent(kind: number, button: number, target: number | null, clien
 function onPointer(event: PointerEvent, down: boolean): void {
   const { ui } = engine();
   if (!ui.hasWindow()) return;
+  trackPointer(event);
   let target: number | null;
   if (down) {
     heldButtons.add(event.button);
@@ -213,9 +226,35 @@ function onPointer(event: PointerEvent, down: boolean): void {
     if (heldButtons.size === 0) captured = null;
   }
   push(pointerEvent(down ? Kind.ClickDown : Kind.ClickUp, event.button, target, event.clientX, event.clientY));
+  updateHover();
+}
+
+/** ポインタの位置を覚える。タッチでは hover を付けない (指を離した後も残ってしまうため)。 */
+function trackPointer(event: PointerEvent): void {
+  pointerAt = event.pointerType === "touch" ? null : { x: event.clientX, y: event.clientY };
+  pointerMoved = true;
+}
+
+/**
+ * hover (ポインタの下の要素) と active (つかんだ要素) を決め直す。hover の要素が変わったら Hover を出す。
+ * ポインタが動いたときと、木か property が変わったとき (Ticker から毎フレーム見る) に行う。
+ */
+export function updateHover(): void {
+  const { ui } = engine();
+  const dirty = ui.takeDirty();
+  if (!pointerMoved && !dirty) return;
+  pointerMoved = false;
+  const hover = pointerAt === null || !ui.hasWindow() ? null : ui.hitTest(pointerAt.x, pointerAt.y);
+  ui.setPointerTargets(hover, captured);
+  if (hover !== hoverTarget) {
+    hoverTarget = hover;
+    push([Kind.Hover, (hover === null ? Target.None : Target.Ui) << 8, hover ?? 0, 0, 0]);
+  }
 }
 
 function onPointerMove(event: PointerEvent): void {
+  trackPointer(event);
+  updateHover();
   if (heldButtons.size === 0) return;
   const button = heldButtons.values().next().value as number;
   push(pointerEvent(Kind.PointerMove, button, captured, event.clientX, event.clientY));
@@ -258,6 +297,11 @@ export function installInputListeners(host: HTMLElement): void {
   host.addEventListener("pointerdown", (e) => onPointer(e, true));
   host.addEventListener("pointerup", (e) => onPointer(e, false));
   host.addEventListener("pointermove", onPointerMove);
+  host.addEventListener("pointerleave", () => {
+    pointerAt = null;
+    pointerMoved = true;
+    updateHover();
+  });
   host.addEventListener("wheel", onWheel, { passive: true });
   host.addEventListener("contextmenu", (e) => {
     if (engine().ui.hasWindow()) e.preventDefault();

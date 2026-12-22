@@ -815,6 +815,7 @@ fn define_ui(linker: &mut Linker<HostState>) -> Result<()> {
         "sys_ui_set_property",
         |mut caller: Caller<'_, HostState>,
          id: i32,
+         state: i32,
          kind: i32,
          u1: i32,
          u2: i32,
@@ -822,10 +823,18 @@ fn define_ui(linker: &mut Linker<HostState>) -> Result<()> {
          u4: i32,
          i1: i32,
          i2: i32,
-         f: f32| {
-            traced(&mut caller, |c| {
-                c.data_mut().cast(Syscall::UiSetProperty {
+         f: f32|
+         -> Result<()> {
+            traced(&mut caller, |caller| {
+                // 文字列の property は (ptr, len) を u1 / u2 で渡す (ABI 10)。どれが文字列かは kind で決まる。
+                let s = if biwa_player_core::ui::is_string_property(kind) {
+                    Some(read_str(caller, u1, u2)?)
+                } else {
+                    None
+                };
+                caller.data_mut().cast(Syscall::UiSetProperty {
                     id: id as u32,
+                    state,
                     kind,
                     u1,
                     u2,
@@ -834,34 +843,23 @@ fn define_ui(linker: &mut Linker<HostState>) -> Result<()> {
                     i1,
                     i2,
                     f,
-                });
-            });
-        },
-    )?;
-    linker.func_wrap(
-        ENGINE,
-        "sys_ui_set_property_with_string",
-        |mut caller: Caller<'_, HostState>,
-         id: i32,
-         kind: i32,
-         u: i32,
-         i: i32,
-         f: f32,
-         s_ptr: i32,
-         s_len: i32|
-         -> Result<()> {
-            traced(&mut caller, |caller| {
-                let s = read_str(caller, s_ptr, s_len)?;
-                caller.data_mut().cast(Syscall::UiSetPropertyWithString {
-                    id: id as u32,
-                    kind,
-                    u,
-                    i,
-                    f,
                     s,
                 });
                 Ok(())
             })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_ui_set_state",
+        |mut caller: Caller<'_, HostState>, ui: i32, state: i32, on: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::UiSetState {
+                    ui: ui as u32,
+                    state,
+                    on: on != 0,
+                });
+            });
         },
     )?;
     linker.func_wrap(

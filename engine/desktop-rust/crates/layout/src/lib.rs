@@ -18,20 +18,78 @@
 //! - 文字の葉は `core` の整形 (`TextShaper`) で測る。
 //! - Link は CSS では inline-flex (行の中に並ぶ) だが、taffy に行の中の配置は無いので、block の中では 1 行を占める。
 
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use biwa_player_core::geometry::{Rect, Viewport};
-use biwa_player_core::layout::{Align, BoxStyle, Flow, Justify, LayoutBox, LayoutNode, LayoutTree, Layouter};
+use biwa_player_core::layout::{Align, BoxStyle, Flow, Justify, LayoutBox, LayoutNode, LayoutText, LayoutTree, Layouter};
 use biwa_player_core::text::{DEFAULT_FONT_SIZE, ParagraphStyle, TextAlign, TextShaper, TextSpan, TextStyle};
 use biwa_player_core::ui::UiSize;
 use taffy::prelude::*;
 use taffy::{BoxSizing, compute_leaf_layout};
 
 /// taffy で UI をレイアウトする。木は毎回作り直す (UI が変わったときにしか呼ばれない)。
+///
+/// 文字の葉を測った結果は次のレイアウトまで取っておく。UI のどこかが変わるたびに全部の文字を整形し直すと、
+/// 文字の多い画面では 1 回に数十 ms かかる (説明の文字を hover で変えたときなど)。
 #[derive(Debug, Default)]
-pub struct TaffyLayouter;
+pub struct TaffyLayouter {
+    measured: MeasureCache,
+}
 
 impl TaffyLayouter {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+}
+
+/// 文字の葉を測った結果。鍵は文字と書式・折り返しの幅・拡大率。直前のレイアウトで使ったものだけを残す。
+#[derive(Debug, Default)]
+struct MeasureCache {
+    entries: HashMap<u64, Vec<Measured>>,
+}
+
+#[derive(Debug)]
+struct Measured {
+    text: LayoutText,
+    max_width: u32,
+    scale: u32,
+    size: (f32, f32),
+    used: bool,
+}
+
+impl MeasureCache {
+    fn hash(text: &LayoutText, max_width: f32, scale: f32) -> u64 {
+        let mut h = DefaultHasher::new();
+        for span in &text.spans {
+            span.text.hash(&mut h);
+            span.style.size.to_bits().hash(&mut h);
+        }
+        max_width.to_bits().hash(&mut h);
+        scale.to_bits().hash(&mut h);
+        h.finish()
+    }
+
+    fn get(&mut self, text: &LayoutText, max_width: f32, scale: f32) -> Option<(f32, f32)> {
+        let list = self.entries.get_mut(&Self::hash(text, max_width, scale))?;
+        let found = list
+            .iter_mut()
+            .find(|m| m.max_width == max_width.to_bits() && m.scale == scale.to_bits() && m.text == *text)?;
+        found.used = true;
+        Some(found.size)
+    }
+
+    fn insert(&mut self, text: &LayoutText, max_width: f32, scale: f32, size: (f32, f32)) {
+        let list = self.entries.entry(Self::hash(text, max_width, scale)).or_default();
+        list.push(Measured { text: text.clone(), max_width: max_width.to_bits(), scale: scale.to_bits(), size, used: true });
+    }
+
+    /// 今回のレイアウトで使わなかったものを捨て、印を戻す。
+    fn sweep(&mut self) {
+        self.entries.retain(|_, list| {
+            list.retain_mut(|m| std::mem::replace(&mut m.used, false));
+            !list.is_empty()
+        });
     }
 }
 
@@ -51,6 +109,7 @@ impl Layouter for TaffyLayouter {
             width: AvailableSpace::Definite(viewport.width),
             height: AvailableSpace::Definite(viewport.height),
         };
+        let measured = &mut self.measured;
         let result = taffy.compute_layout_with_measure(root, available, |inputs, _, context, style| {
             compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| {
                 let Some(text) = context.and_then(|index| tree.nodes[*index].text.as_ref()) else {
@@ -65,35 +124,43 @@ impl Layouter for TaffyLayouter {
                 // 描くときと同じ大きさ (物理ピクセル) で整形して測る。論理ピクセルの大きさで測ると、
                 // 行の高さの丸めや字幅の誤差が拡大率で変わり、描いた文字が箱からずれることがある。
                 let scale = viewport.scale.max(f32::MIN_POSITIVE);
-                let spans: Vec<TextSpan> = text
-                    .spans
-                    .iter()
-                    .map(|span| TextSpan {
-                        text: span.text.clone(),
-                        style: TextStyle { size: span.style.size * scale, ..span.style.clone() },
-                    })
-                    .collect();
-                let shaped = shaper.shape(
-                    &spans,
-                    ParagraphStyle {
-                        max_width: max_width * scale,
-                        line_height: text.line_height,
-                        align: TextAlign::Left,
-                        base_size: DEFAULT_FONT_SIZE * scale,
-                    },
-                );
-                Size {
-                    width: known.width.unwrap_or((shaped.width / scale).ceil()),
-                    height: known.height.unwrap_or((shaped.height / scale).ceil()),
-                }
+                let (width, height) = measured.get(text, max_width, scale).unwrap_or_else(|| {
+                    let size = measure(shaper, text, max_width, scale);
+                    measured.insert(text, max_width, scale, size);
+                    size
+                });
+                Size { width: known.width.unwrap_or(width), height: known.height.unwrap_or(height) }
             })
         });
+        measured.sweep();
         if result.is_err() {
             return boxes;
         }
         place(&taffy, tree, tree.root, (0.0, 0.0), &ids, &mut boxes);
         boxes
     }
+}
+
+/// 文字の葉を `max_width` (論理ピクセル) で折り返したときの大きさ (論理ピクセル)。
+fn measure(shaper: &mut dyn TextShaper, text: &LayoutText, max_width: f32, scale: f32) -> (f32, f32) {
+    let spans: Vec<TextSpan> = text
+        .spans
+        .iter()
+        .map(|span| TextSpan {
+            text: span.text.clone(),
+            style: TextStyle { size: span.style.size * scale, ..span.style.clone() },
+        })
+        .collect();
+    let shaped = shaper.shape(
+        &spans,
+        ParagraphStyle {
+            max_width: max_width * scale,
+            line_height: text.line_height,
+            align: TextAlign::Left,
+            base_size: DEFAULT_FONT_SIZE * scale,
+        },
+    );
+    ((shaped.width / scale).ceil(), (shaped.height / scale).ceil())
 }
 
 /// `index` の部分木を taffy の木にする。
@@ -299,7 +366,40 @@ mod tests {
     }
 
     fn layout(nodes: Vec<LayoutNode>) -> Vec<LayoutBox> {
-        TaffyLayouter.layout(&LayoutTree { nodes, root: 0 }, VP, &mut Mono)
+        TaffyLayouter::new().layout(&LayoutTree { nodes, root: 0 }, VP, &mut Mono)
+    }
+
+    #[test]
+    fn measured_text_is_reused_until_it_changes() {
+        /// 整形した回数を数える [`Mono`]。
+        struct Counting(usize);
+        impl TextShaper for Counting {
+            fn shape(&mut self, spans: &[TextSpan], p: ParagraphStyle) -> ShapedText {
+                self.0 += 1;
+                Mono.shape(spans, p)
+            }
+        }
+        let tree = |second: &str| LayoutTree {
+            nodes: vec![
+                node(sized(Flow::Column, Some(UiSize::Vw(3.0)), None), vec![1, 2]),
+                text("abc", false),
+                text(second, false),
+            ],
+            root: 0,
+        };
+        let mut layouter = TaffyLayouter::new();
+        let mut shaper = Counting(0);
+        let first = layouter.layout(&tree("de"), VP, &mut shaper);
+        let once = shaper.0;
+        assert!(once > 0);
+        // 同じ木なら整形しない。
+        assert_eq!(layouter.layout(&tree("de"), VP, &mut shaper), first);
+        assert_eq!(shaper.0, once);
+        // 変わった文字だけ整形し直す。
+        let changed = layouter.layout(&tree("defgh"), VP, &mut shaper);
+        assert!(shaper.0 > once && shaper.0 - once < once);
+        // 使い回さずに測ったものと同じ。
+        assert_eq!(changed, TaffyLayouter::new().layout(&tree("defgh"), VP, &mut Mono));
     }
 
     #[test]

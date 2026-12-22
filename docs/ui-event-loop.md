@@ -45,13 +45,16 @@ fn start_game(window: WindowHandle, save: Option[SaveData]) {
 - `Link::new(page)`: 押すとその Page を見せる std の部品 (ランタイムから見れば Box)。
 - `window.get_element_by_id(id) -> Option[UiHandle]`: id で画面上の要素を引く (同じ id が 2 つあれば後から作った方。
   id は Window の中で一意にすること)。`UiHandle` は `set_text(text)` (文字を持てない要素では何もしない)・
-  `set_visible(Bool)`・`set_visibility(Visibility)` を持つ。
+  `set_visible(Bool)`・`set_visibility(Visibility)`・`set_disabled(Bool)` を持つ。
   ```biwa
   window.get_element_by_id("check label").inspect(fn (e: UiHandle) { e.set_text("ON"); });
   ```
   クロージャが無いので、変数の文字を入れるときは `match` で取り出す (`Some(e) => { e.set_text(text); }`)。
   無名関数の引数の型は今は書く必要がある。
 - `window.sound()`: 音量の設定 (設定画面から `set_volumes`)。
+- hover・押している間・キーボードで選んだとき (focus) などの状態ごとの見た目 (`.style(..)`)、その変わり方 (`.transition(..)`)、
+  ポインタが乗った・離れたときのハンドラ (`.on_hover(..)`)、押せなくする (`.disabled(..)`) は `ui-state.md`。
+  キーボードでの要素の選択 (focus) も同じところにある。
 
 ## 遷移
 
@@ -84,6 +87,7 @@ std が Box とイベントで組む。値が変わると `on_change(window, UiE
 | `NumberInput::new(value, min, max)` | `Int` | `-` / `+` で `step` (既定 1) ずつ。`minus_look` / `plus_look` でボタンの見た目 |
 
 チェックボックスとラジオボタンは、オンとオフの見た目 (`on_look` / `off_look`。Box・Image など任意の `UiElement`) を渡せる。
+選ばれているもの (チェックボックスの外側の要素・ラジオボタンの行) には `UiState::Checked` が付く (`ui-state.md`)。
 入れ物の Box に両方を入れておき、見せない方を畳む (`Visibility::Collapsed`)。ラジオボタンは項目ごとに見た目を作るので、
 見た目に Canvas・MessageArea は置けない。省くと vw / vh で大きさを決めた四角になる。
 
@@ -104,6 +108,7 @@ CSS と同じ名前と意味で、Web とネイティブで揃えてある。
 | `corner_radius(大きさ)` | 同上 | すべての角。percent は使えない (0)。背景画像も角丸で切る |
 | `corner_radius_top_left` / `_top_right` / `_bottom_right` / `_bottom_left` | 同上 | 角ごと (`corner_radius` より勝つ) |
 | `text_overflow(TextOverflow::Hidden / Visible)` | Box・Link・Horizontal・Vertical・HorizontalGrid | はみ出した文字を切るか (既定は Hidden)。その要素の文字だけで、子要素は切らない (CSS の `text-overflow` と同じ役割分担。子要素も含める `overflow` は後で)。子に受け継ぐ |
+| `opacity(0〜1)` / `scale(倍率)` (ABI 10) | Box・Link・Horizontal・Vertical・HorizontalGrid・Image | 子も含めて薄くする・拡大する (CSS の `opacity` / `scale`)。拡大は中央を中心にし、レイアウトは変えない |
 
 - **percent の大きさは CSS と同じ**である。width と、margin / padding の**左右も上下も**親の**幅**に対する割合、
   height は親の高さに対する割合。文字の大きさの percent は親の文字の大きさに対する割合。

@@ -70,6 +70,8 @@ pub enum Event {
     Wheel { dy: i32, dx: i32 },
     /// ポインタが動いた。位置は論理ピクセル (ウィンドウの左上が原点)。
     PointerMove { x: f32, y: f32 },
+    /// ポインタがウィンドウの外に出た。
+    PointerLeft,
     /// ウィンドウがフォーカスを失った。
     FocusLost,
     /// F5。開発モードでゲームを読み直す。
@@ -298,6 +300,7 @@ impl<A: App> ApplicationHandler for Handler<A> {
                 let scale = self.window.as_ref().map_or(1.0, |w| w.size().scale);
                 Event::PointerMove { x: (position.x / scale) as f32, y: (position.y / scale) as f32 }
             }
+            WindowEvent::CursorLeft { .. } => Event::PointerLeft,
             WindowEvent::MouseWheel { delta, .. } => {
                 // 1 ノッチ (1 行) に正規化する。下・右が正。ピクセルで来るもの (トラックパッド) は 100 px を 1 ノッチとし、端数は溜める。
                 let (dx, dy) = match delta {
