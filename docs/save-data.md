@@ -6,14 +6,14 @@
 
 - ゲームの状態 `S` (`Game[S]`) に `[[serialize]]` を付ける (`serialize.md`)。`Game::exec` / `Game::load` は `S: Serialize + Deserialize` を要求する。
 - セーブ・ロードの画面は UI の Page で作り、ハンドラから `window.save_slots()` を使う (`ui-event-loop.md`)。
-  - `save_slots().save_on_id(id)`: 実行中のゲームの今待っているページを、`id` のスロットにセーブする。ゲームの外では何もしない。
+  - `save_slots().save_on_id(id)`: 実行中のゲームの今待っているところを、`id` のスロットにセーブする。ゲームの外では何もしない。
   - `save_slots().get_by_id(id) -> Option[SaveData]`。
     `SaveData::checkpoint_record() -> CheckpointRecord` はセーブしたチェックポイントの記録 (スロットの見出しに使う)。
   - `window.load_scene_page(Some(save))`: ロード。ゲームの外ならゲームの画面を見せ、その `on_load` にセーブを渡す
     (そこで `Game::load(window, save).unwrap().exec(scene)`)。ゲームの中なら、そのまま今のゲームをそのセーブに戻す。
 - バックログの画面も UI の Page で作り、`window.backlog()` を使う (下の「バックログ」)。
 - `CheckpointRecord` (`std::game::save`): チェックポイントの記録。セーブの見出しとバックログで同じ型を使う。
-  - `Normal { message }`: `>>` のページ。`message` はそのページの本文 (素の文字列。色などは落ちる)。
+  - `Normal { message }`: `>>`。`message` はそのチェックポイントまでの本文 (素の文字列。色などは落ちる)。
   - `Selection { message, selections, chosen }`: `#select`。`message` は直前の本文 (問いの文。無ければ None)、
     `selections` は選択肢ごとの文字 (`Selector::description`。文字で表せない選択肢は None)、
     `chosen` は選んだ番号 (0 から)。選択肢で待っているところのセーブでは None、バックログではいつも Some。
@@ -46,11 +46,11 @@
 - **基点は scene の先頭。** ドライバ (`game/driver.biwa`) は葉の scene を始めるたびに、ジャーナル (`game/journal.biwa`) に
   その scene の記録を作る: id と版、先頭の `Game[S]` の名前と状態を直列化したもの、ドライバのスタックの各段の位置、
   スタックの上の段を積んだ (`#-->` した) scene の記録。
-- scene の中では、チェックポイント (`>>` と `#select`) の数・選択の番号・各ページの記録 (`CheckpointRecord`。選択肢の文字と選んだ番号も) を記録する。
+- scene の中では、チェックポイント (`>>` と `#select`) の数・選択の番号・各チェックポイントの記録 (`CheckpointRecord`。選択肢の文字と選んだ番号も) を記録する。
 - バックログは、チェックポイントの記録とその scene の記録・チェックポイントの番号を、scene をまたいで並べたもの。
 - **セーブ** は今の scene の記録と、今のチェックポイントの番号と、根の scene (`exec` に渡したもの) の葉の id の列をファイルに書く
   (`saves/<id>.sav`。id は `A-Za-z0-9.-` 以外のバイトを `_` と 16 進 2 桁にしたもの)。形式の版は 4
-  (3 で見出しの文字列をチェックポイントの記録に替え、4 でページの記録を本文の文字列から `CheckpointRecord` に替えた。古い版のセーブは読めず、空きに見える)。
+  (3 で見出しの文字列をチェックポイントの記録に替え、4 でチェックポイントごとの記録を本文の文字列から `CheckpointRecord` に替えた。古い版のセーブは読めず、空きに見える)。
 - **ロード** は std の例外 (`$biwa.scene_load`) でドライバまで戻り、スタックを組み直す:
   1. 0 段目は根の scene の葉の列。
   2. 1 段目以降は `#-->` の行き先。その下の段の今の葉 (`#-->` した scene) を基点から早送りで再実行し、投げられた行き先を受け取る。
