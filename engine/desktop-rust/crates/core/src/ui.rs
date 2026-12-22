@@ -1075,7 +1075,8 @@ impl UiTree {
                 },
                 text: Some(LayoutText {
                     spans: vec![TextSpan {
-                        text: text.clone(),
+                        // 末尾の改行 1 つは空の行を作らない (CSS の `white-space: pre-wrap` と同じ。Web 版と揃える)。
+                        text: text.strip_suffix('\n').unwrap_or(text).to_string(),
                         style: text_style.clone(),
                     }],
                     line_height: paragraph.line_height,
@@ -1631,6 +1632,26 @@ mod tests {
         );
         t.set(5, property::JUSTIFY, [3, 0, 0, 0], [0, 0], 0.0)
             .unwrap();
+    }
+
+    #[test]
+    fn one_trailing_newline_of_box_text_makes_no_empty_line() {
+        let mut t = sample();
+        let span = |t: &UiTree| {
+            let (tree, slots) = t.layout_tree(Viewport::new(100.0, 100.0, 1.0));
+            let leaf = slots
+                .iter()
+                .position(|s| *s == LayoutSlot::Text(8))
+                .unwrap();
+            tree.nodes[leaf].text.as_ref().unwrap().spans[0]
+                .text
+                .clone()
+        };
+        set_str(&mut t, 8, property::TEXT, "a\nb\n");
+        assert_eq!(span(&t), "a\nb");
+        // 2 つなら 1 行空く。
+        set_str(&mut t, 8, property::TEXT, "a\n\n");
+        assert_eq!(span(&t), "a\n");
     }
 
     #[test]
