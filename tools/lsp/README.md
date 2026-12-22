@@ -24,7 +24,7 @@
 ## エディタ
 
 - VSCode: [editors/vscode](editors/vscode/README.md) (`editors/vscode/build-and-install-extension.sh`)
-- Neovim 0.11+: [editors/nvim](editors/nvim/README.md)
+- Neovim 0.11+ (Vim では syntax ファイルだけ): [editors/nvim](editors/nvim/README.md)
 
 ## エディタを通さずに診断を見る
 
