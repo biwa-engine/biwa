@@ -44,7 +44,16 @@ fn lower_literal_node(
             return None;
         }
     };
-    let span = token_span(mod_id, &tok);
+    lower_literal_token(mod_id, &tok, errors)
+}
+
+/// リテラルのトークン 1 つ (属性の値にも使う)。
+pub(crate) fn lower_literal_token(
+    mod_id: ModId,
+    tok: &crate::cursor::SyntaxToken,
+    errors: &mut Vec<LowerError>,
+) -> Option<Literal> {
+    let span = token_span(mod_id, tok);
 
     match tok.kind() {
         SyntaxKind::IntLiteral => match parse_int_literal_text(tok.text()) {
@@ -406,7 +415,7 @@ pub(crate) fn lower_if_expr(
     let final_else: biwac_ast::BlockExpr = loop {
         let cond_node = children.next_node()?;
         let cond = lower_expr(mod_id, interner, &cond_node, errors)?;
-        let then_node = children.eat_node(SyntaxKind::BlockExpr)?;
+        let then_node = children.eat_block()?;
         let then = lower_block_expr_mandatory(mod_id, interner, &then_node, errors)?;
         arms.push((cond, then));
 
@@ -420,7 +429,7 @@ pub(crate) fn lower_if_expr(
         if children.eat_token(SyntaxKind::KwIf).is_some() {
             continue;
         }
-        let else_node = children.eat_node(SyntaxKind::BlockExpr)?;
+        let else_node = children.eat_block()?;
         break lower_block_expr_mandatory(mod_id, interner, &else_node, errors)?;
     };
 
@@ -450,7 +459,7 @@ pub(crate) fn lower_if_expr(
 
 /// `MatchExpr` (`docs/enum-and-match.md`)。すべてのアームが値を返す。
 /// アーム本体は `{ .. }` (`BlockExpr`) か、`,` で終わる裸の式のどちらか。
-fn lower_match_expr(
+pub(crate) fn lower_match_expr(
     mod_id: ModId,
     interner: &mut IdentInterner,
     node: &SyntaxNode,
@@ -476,7 +485,10 @@ fn lower_match_expr(
         let Some(body_node) = arm_children.next_node() else {
             continue;
         };
-        let body = if body_node.kind() == SyntaxKind::BlockExpr {
+        let body = if matches!(
+            body_node.kind(),
+            SyntaxKind::BlockExpr | SyntaxKind::BlockStmt
+        ) {
             lower_block_expr_mandatory(mod_id, interner, &body_node, errors)
         } else {
             lower_expr(mod_id, interner, &body_node, errors).map(|e| {
@@ -581,12 +593,18 @@ pub(crate) fn lower_expr(
         SyntaxKind::UnaryExpr => lower_unary_expr(mod_id, interner, node, errors),
         SyntaxKind::CastExpr => lower_cast_expr(mod_id, interner, node, errors),
         SyntaxKind::PostfixExpr => lower_postfix_expr(mod_id, interner, node, errors),
-        SyntaxKind::IfExpr => lower_if_expr(mod_id, interner, node, errors)
+        // 文の位置で読んだ `if` / `{ .. }` / `match` も、最初のブロックが値で終われば式になる
+        // (`stmt::is_expr_shaped`)。中身の形は式のノードと同じ。
+        SyntaxKind::IfExpr | SyntaxKind::IfStmt => lower_if_expr(mod_id, interner, node, errors)
             .map(|e| Exprs::Primary(Primary::IfExpr(e))),
-        SyntaxKind::BlockExpr => lower_block_expr_mandatory(mod_id, interner, node, errors)
-            .map(|b| Exprs::Primary(Primary::Block(b))),
-        SyntaxKind::MatchExpr => lower_match_expr(mod_id, interner, node, errors)
-            .map(|m| Exprs::Primary(Primary::Match(m))),
+        SyntaxKind::BlockExpr | SyntaxKind::BlockStmt => {
+            lower_block_expr_mandatory(mod_id, interner, node, errors)
+                .map(|b| Exprs::Primary(Primary::Block(b)))
+        }
+        SyntaxKind::MatchExpr | SyntaxKind::MatchStmt => {
+            lower_match_expr(mod_id, interner, node, errors)
+                .map(|m| Exprs::Primary(Primary::Match(m)))
+        }
         SyntaxKind::ParenExpr => {
             let mut children = Children::of(node);
             children.eat_token(SyntaxKind::LParen);

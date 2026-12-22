@@ -292,8 +292,65 @@ fn resolved_kind_to_token_type(kind: biwa_lsp_resolve::ResolvedKind) -> TokenTyp
     }
 }
 
+/// `biwa-lsp --check <file>...`: エディタを通さずに、各ファイルの診断 (構文と名前解決・型) を出す。
+/// 診断が 1 つでもあれば終了コード 1。
+fn check(paths: &[String]) -> std::process::ExitCode {
+    let mut total = 0;
+    for path in paths {
+        let src = match std::fs::read_to_string(path) {
+            Ok(src) => biwac_base::normalize_newlines(src),
+            Err(e) => {
+                eprintln!("{path}: {e}");
+                total += 1;
+                continue;
+            }
+        };
+        let line_starts = build_line_index(&src);
+        let mut found: Vec<(usize, usize, String)> =
+            biwa_lsp_highlight::parse_for_diagnostics(&src)
+                .errors
+                .iter()
+                .map(|e| (e.start, e.end, e.message.clone()))
+                .collect();
+        let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+        match biwa_lsp_resolve::resolve_document(&abs, &src) {
+            Ok(resolution) => found.extend(
+                resolution
+                    .diagnostics
+                    .iter()
+                    .map(|d| (d.start, d.end, d.message.clone())),
+            ),
+            Err(reason) => println!("{path}: name resolution skipped: {reason}"),
+        }
+        for (start, end, message) in &found {
+            let d = to_lsp_diagnostic(&line_starts, &src, *start, *end, message);
+            println!(
+                "{path}:{}:{}: {}",
+                d.range.start.line + 1,
+                d.range.start.character + 1,
+                d.message
+            );
+        }
+        total += found.len();
+    }
+    if total == 0 {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--check") {
+        return check(&args[1..]);
+    }
+    serve();
+    std::process::ExitCode::SUCCESS
+}
+
 #[tokio::main]
-async fn main() {
+async fn serve() {
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
 

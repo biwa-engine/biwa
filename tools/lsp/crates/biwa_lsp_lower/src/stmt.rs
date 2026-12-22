@@ -23,11 +23,51 @@ fn is_stmt_kind(kind: SyntaxKind) -> bool {
             | SyntaxKind::ForStmt
             | SyntaxKind::BreakStmt
             | SyntaxKind::ContinueStmt
+            | SyntaxKind::ReturnStmt
             | SyntaxKind::MatchStmt
             | SyntaxKind::ExprStmt
             | SyntaxKind::AssignStmt
             | SyntaxKind::BlockStmt
     )
+}
+
+/// 次の子 (`if` / `match` / `{ .. }` の文ノード) が、実コンパイラなら式として読まれる形か。
+///
+/// 実コンパイラ (`consume_expression_or_statement`) では文の位置の `if`・`match`・`{ .. }` は、
+/// 最初のブロック (`if` の then、`match` の最初のアーム) が末尾式で終わるか
+/// (match なら裸の式か) で式か文かが決まる。式ならブロックの末尾式として扱う。
+fn is_expr_shaped(children: &Children) -> bool {
+    match children.peek() {
+        Some(rowan::NodeOrToken::Node(n)) => stmt_or_expr_shape(&n),
+        _ => false,
+    }
+}
+
+fn stmt_or_expr_shape(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        SyntaxKind::BlockStmt => block_has_tail(node),
+        SyntaxKind::IfStmt => node
+            .children()
+            .find(|c| c.kind() == SyntaxKind::BlockStmt)
+            .is_some_and(|b| block_has_tail(&b)),
+        SyntaxKind::MatchStmt => node
+            .children()
+            .find(|c| c.kind() == SyntaxKind::MatchArm)
+            .and_then(|arm| arm.children().find(|c| c.kind() != SyntaxKind::Pattern))
+            .is_some_and(|body| body.kind() != SyntaxKind::BlockStmt || block_has_tail(&body)),
+        _ => false,
+    }
+}
+
+/// `{ .. }` の最後の要素が (文ではなく) 式か。最後が `if` / `match` / `{ .. }` なら、それ自身が式の形か。
+fn block_has_tail(node: &SyntaxNode) -> bool {
+    node.children()
+        .last()
+        .is_some_and(|last| match last.kind() {
+            SyntaxKind::Error => false,
+            k if is_stmt_kind(k) => stmt_or_expr_shape(&last),
+            _ => true,
+        })
 }
 
 struct BlockBody {
@@ -39,11 +79,16 @@ struct BlockBody {
 /// `BlockStmt`/`BlockExpr` どちらの CST ノードも同じ形 (`{` 文* 末尾式? `}`) を
 /// しているので、ここで一括して読む。どちらとして確定させるか
 /// (末尾式が要るか、あってはいけないか) は呼び出し側 3 関数が決める。
+///
+/// `strict` は末尾式を持たない文のブロック (`if`/`while` の本体など。実コンパイラの
+/// `consume_block_statement`)。そこでは値を返す形の `match` も文 (式の文) になり、`;` は省ける。
+/// `if` / `{ .. }` は文として読む (値で終われば誤り)。
 fn lower_block_body(
     mod_id: ModId,
     interner: &mut IdentInterner,
     node: &SyntaxNode,
     errors: &mut Vec<LowerError>,
+    strict: bool,
 ) -> BlockBody {
     let span = node_span(mod_id, node);
     let mut children = Children::of(node);
@@ -55,7 +100,21 @@ fn lower_block_body(
     loop {
         match children.peek_kind() {
             None | Some(SyntaxKind::RBrace) => break,
-            Some(k) if is_stmt_kind(k) => {
+            Some(SyntaxKind::MatchStmt) if strict && is_expr_shaped(&children) => {
+                let Some(match_node) = children.next_node() else {
+                    break;
+                };
+                if let Some(m) =
+                    crate::expr::lower_match_expr(mod_id, interner, &match_node, errors)
+                {
+                    let span = node_span(mod_id, &match_node);
+                    stmts.push(Stmt::Expr(ExprStmt {
+                        expr: Exprs::Primary(biwac_ast::Primary::Match(m)),
+                        span,
+                    }));
+                }
+            }
+            Some(k) if is_stmt_kind(k) && (strict || !is_expr_shaped(&children)) => {
                 let Some(stmt_node) = children.next_node() else {
                     break;
                 };
@@ -99,7 +158,7 @@ pub(crate) fn lower_block_stmt_strict(
     node: &SyntaxNode,
     errors: &mut Vec<LowerError>,
 ) -> BlockStmt {
-    let body = lower_block_body(mod_id, interner, node, errors);
+    let body = lower_block_body(mod_id, interner, node, errors, true);
     if let Some(tail) = &body.tail {
         errors.push(LowerError::new(
             "a value-producing tail expression is not allowed here (only `fn`/`scene` bodies \
@@ -121,7 +180,7 @@ pub(crate) fn lower_fn_body(
     node: &SyntaxNode,
     errors: &mut Vec<LowerError>,
 ) -> (Vec<Stmt>, Option<Exprs>, Span) {
-    let body = lower_block_body(mod_id, interner, node, errors);
+    let body = lower_block_body(mod_id, interner, node, errors, false);
     (body.stmts, body.tail, body.span)
 }
 
@@ -132,7 +191,7 @@ pub(crate) fn lower_block_expr_mandatory(
     node: &SyntaxNode,
     errors: &mut Vec<LowerError>,
 ) -> Option<BlockExpr> {
-    let body = lower_block_body(mod_id, interner, node, errors);
+    let body = lower_block_body(mod_id, interner, node, errors, false);
     match body.tail {
         Some(tail) => Some(BlockExpr {
             stmts: body.stmts,
@@ -397,6 +456,16 @@ pub(crate) fn lower_stmt(
         SyntaxKind::ForStmt => lower_for_stmt(mod_id, interner, node, errors).map(Stmt::For),
         SyntaxKind::BreakStmt => Some(Stmt::Break(node_span(mod_id, node))),
         SyntaxKind::ContinueStmt => Some(Stmt::Continue(node_span(mod_id, node))),
+        SyntaxKind::ReturnStmt => {
+            let mut children = Children::of(node);
+            children.eat_token(SyntaxKind::KwReturn);
+            let expr_node = children.next_node()?;
+            let expr = lower_expr(mod_id, interner, &expr_node, errors)?;
+            Some(Stmt::Return(biwac_ast::ReturnStmt {
+                expr,
+                span: node_span(mod_id, node),
+            }))
+        }
         SyntaxKind::MatchStmt => lower_match_stmt(mod_id, interner, node, errors).map(Stmt::Match),
         SyntaxKind::ExprStmt => lower_expr_stmt(mod_id, interner, node, errors).map(Stmt::Expr),
         SyntaxKind::AssignStmt => {

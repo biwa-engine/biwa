@@ -118,6 +118,9 @@ pub enum SyntaxKind {
     RBracket,     // ]
     DoubleLBrace, // {{  (novel mode open)
     DoubleRBrace, // }}  (novel mode close, only valid at line-start)
+    /// native 実装 (`[[native(..)]]` の付いた fn・type・コード片) の `{{` と `}}` の間の生の中身。
+    /// 実コンパイラの `DslLiteral` と同じ範囲 (`{{` の直後から `}}` の直前まで)。
+    NativeBody,
 
     // ── novel mode tokens ────────────────────────────────────────────────────
     NovelText,   // プレーンなテキスト行
@@ -138,6 +141,12 @@ pub enum SyntaxKind {
     ModDecl,
     /// 可視性 `pub` / `pub(super)` / `pub(package)`。宣言ノードの先頭の子になる。
     Visibility,
+    /// 属性 `[[name]]` / `[[name = <値>]]` / `[[name(key = <値>, ..)]]`。宣言ノードの先頭の子になる。
+    Attribute,
+    /// 属性の引数 1 つ (`key` / `key = <値>`)。
+    AttrArg,
+    /// native のコード片 `[[native(..)]] {{ .. }}` (名前を持たない、ファイルの先頭に展開されるもの)。
+    NativeCodeDef,
     FunctionDef,
     MethodDef,
     StructDef,
@@ -191,6 +200,8 @@ pub enum SyntaxKind {
     BreakStmt,
     /// `continue;` (ノベルの `#continue` は `;` 無し)。
     ContinueStmt,
+    /// `return <式>;`。
+    ReturnStmt,
     /// trait の関連型の宣言 `type Name: Bound && Bound;`。
     TraitAssocTyDecl,
     /// trait impl の関連型の定義 `type Name = Type;`。

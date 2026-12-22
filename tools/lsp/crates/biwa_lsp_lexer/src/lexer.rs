@@ -837,7 +837,11 @@ pub fn lex(src: &str) -> Vec<Token> {
                 lex_code_segment(&src[start..end], start, &mut tokens);
             }
             Segment::Novel { start, end } => {
-                lex_novel_segment(&src[start..end], start, &mut tokens);
+                if opens_scene_body(&tokens) {
+                    lex_novel_segment(&src[start..end], start, &mut tokens);
+                } else {
+                    lex_native_segment(&src[start..end], start, &mut tokens);
+                }
             }
         }
     }
@@ -848,6 +852,64 @@ pub fn lex(src: &str) -> Vec<Token> {
         end: src.len(),
     });
     tokens
+}
+
+/// この `{{` が scene の本体か (そうでなければ native 実装の中身)。
+///
+/// 直前の宣言の区切り (`;`・`}`・`}}`) からここまでに `scene` があれば scene の本体である。
+/// native 実装 (`[[native(..)]] fn f() {{` / `type T = {{` / `{{`) の前には `scene` が来ない。
+fn opens_scene_body(tokens: &[Token]) -> bool {
+    tokens
+        .iter()
+        .rev()
+        .take_while(|t| {
+            !matches!(
+                t.kind,
+                SyntaxKind::Semi | SyntaxKind::RBrace | SyntaxKind::DoubleRBrace
+            )
+        })
+        .any(|t| t.kind == SyntaxKind::KwScene)
+}
+
+/// native 実装の `{{ .. }}`。中身は字句解析せず 1 つの `NativeBody` にする。
+/// `}}` の後ろ (同じ行の `;` など) はコードとして読む。
+fn lex_native_segment(src: &str, offset: usize, out: &mut Vec<Token>) {
+    out.push(Token {
+        kind: SyntaxKind::DoubleLBrace,
+        start: offset,
+        end: offset + 2,
+    });
+    // pre_scan は「行頭 (インデント後) が `}}` の行」までを区間にするので、最後のその `}}` を探す。
+    let close = src[2..]
+        .match_indices('\n')
+        .map(|(i, _)| i + 2 + 1)
+        .filter_map(|line| {
+            let indent = src[line..].len() - src[line..].trim_start_matches([' ', '\t']).len();
+            src[line + indent..]
+                .starts_with("}}")
+                .then_some(line + indent)
+        })
+        .next_back();
+    let Some(close) = close else {
+        // 閉じていない。残りを全部中身にする。
+        out.push(Token {
+            kind: SyntaxKind::NativeBody,
+            start: offset + 2,
+            end: offset + src.len(),
+        });
+        return;
+    };
+    out.push(Token {
+        kind: SyntaxKind::NativeBody,
+        start: offset + 2,
+        end: offset + close,
+    });
+    out.push(Token {
+        kind: SyntaxKind::DoubleRBrace,
+        start: offset + close,
+        end: offset + close + 2,
+    });
+    lex_code_segment(&src[close + 2..], offset + close + 2, out);
 }
 
 fn lex_code_segment(src: &str, offset: usize, out: &mut Vec<Token>) {

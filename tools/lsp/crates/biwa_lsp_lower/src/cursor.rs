@@ -110,6 +110,14 @@ impl Children {
         }
     }
 
+    /// 次の要素が `{ .. }` (`BlockExpr` か `BlockStmt`。中身の形は同じ) なら消費して返す。
+    pub(crate) fn eat_block(&mut self) -> Option<SyntaxNode> {
+        match self.peek_kind() {
+            Some(SyntaxKind::BlockExpr | SyntaxKind::BlockStmt) => self.next_node(),
+            _ => None,
+        }
+    }
+
     /// 残りの要素の kind を並べる (trivia は既に除いてある)。
     pub(crate) fn into_kinds(self) -> Vec<SyntaxKind> {
         self.items.map(|e| elem_kind(&e)).collect()

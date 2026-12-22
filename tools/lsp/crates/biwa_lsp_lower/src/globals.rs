@@ -2,9 +2,10 @@ use std::cell::OnceCell;
 
 use biwa_lsp_lexer::SyntaxKind;
 use biwac_ast::{
-    ArgDecl, ArgDeclList, Attrs, EnumDef, FnDef, Globals, ImplBlock, ImportDecl, MethodArgDeclList,
-    MethodDef, ModAst, ModDecl, NovelScene, StructDef, StructMemberDecl, TraitDef, TraitItemArgs,
-    TraitItemDecl, TypeAlias, TypeDef, VariantDecl, VariantFieldsDecl, Visibility,
+    ArgDecl, ArgDeclList, AttrArg, AttrBody, AttrValue, Attribute, Attrs, EnumDef, FnDef, Globals,
+    ImplBlock, ImportDecl, MethodArgDeclList, MethodDef, ModAst, ModDecl, NativeCode, NativeFnDef,
+    NativeMethodDef, NativeTypeAlias, NovelScene, StructDef, StructMemberDecl, TraitDef,
+    TraitItemArgs, TraitItemDecl, TypeAlias, TypeDef, VariantDecl, VariantFieldsDecl, Visibility,
     symbols::globals::{GenArgDeclItem, GenArgsDecl},
 };
 use biwac_base::{IdentInterner, ModId, ModPath};
@@ -15,6 +16,89 @@ use crate::error::LowerError;
 use crate::novel::lower_novel_stmts;
 use crate::path_ty::{lower_ident_path, lower_optional_return_type, lower_type_repr};
 use crate::stmt::lower_fn_body;
+
+/// 宣言の先頭の属性 (`Attribute` ノード) を読む。
+fn lower_attrs(
+    mod_id: ModId,
+    interner: &mut IdentInterner,
+    children: &mut Children,
+    errors: &mut Vec<LowerError>,
+) -> Attrs {
+    let mut attrs = Vec::new();
+    while let Some(node) = children.eat_node(SyntaxKind::Attribute) {
+        let mut c = Children::of(&node);
+        c.eat_token(SyntaxKind::LBracket);
+        c.eat_token(SyntaxKind::LBracket);
+        let Some(name_tok) = c.eat_token(SyntaxKind::Ident) else {
+            continue;
+        };
+        let name = intern_ident_token(mod_id, interner, &name_tok);
+        let body = if c.eat_token(SyntaxKind::Eq).is_some() {
+            match attr_value(mod_id, &mut c, errors) {
+                Some(v) => AttrBody::Value(v),
+                None => continue,
+            }
+        } else if c.eat_token(SyntaxKind::LParen).is_some() {
+            let mut args = Vec::new();
+            while let Some(arg) = c.eat_node(SyntaxKind::AttrArg) {
+                let mut a = Children::of(&arg);
+                let Some(key_tok) = a.eat_token(SyntaxKind::Ident) else {
+                    continue;
+                };
+                let key = intern_ident_token(mod_id, interner, &key_tok);
+                let val = if a.eat_token(SyntaxKind::Eq).is_some() {
+                    attr_value(mod_id, &mut a, errors)
+                } else {
+                    None
+                };
+                args.push(AttrArg {
+                    key,
+                    val,
+                    span: node_span(mod_id, &arg),
+                });
+                c.eat_token(SyntaxKind::Comma);
+            }
+            AttrBody::List(args)
+        } else {
+            AttrBody::Word
+        };
+        attrs.push(Attribute {
+            name,
+            body,
+            span: node_span(mod_id, &node),
+        });
+    }
+    Attrs::new(attrs)
+}
+
+fn attr_value(mod_id: ModId, c: &mut Children, errors: &mut Vec<LowerError>) -> Option<AttrValue> {
+    let tok = match c.next_elem()? {
+        rowan::NodeOrToken::Token(t) => t,
+        rowan::NodeOrToken::Node(_) => return None,
+    };
+    match crate::expr::lower_literal_token(mod_id, &tok, errors)? {
+        biwac_ast::Literal::Integer(l) => Some(AttrValue::Integer(l)),
+        biwac_ast::Literal::String(l) => Some(AttrValue::String(l)),
+        biwac_ast::Literal::Bool(l) => Some(AttrValue::Bool(l)),
+        _ => None,
+    }
+}
+
+/// native 実装の `{{ .. }}` (`DoubleLBrace NativeBody DoubleRBrace`) を読む。
+/// 中身と、その範囲 (実コンパイラの `DslLiteral` と同じ) を返す。
+fn lower_native_body(mod_id: ModId, children: &mut Children) -> Option<(String, Span)> {
+    children.eat_token(SyntaxKind::DoubleLBrace)?;
+    let body = children.eat_token(SyntaxKind::NativeBody);
+    children.eat_token(SyntaxKind::DoubleRBrace);
+    let body = body?;
+    Some((body.text().to_string(), token_span(mod_id, &body)))
+}
+
+/// 関数 (または関連関数) の定義。本体が `{{ .. }}` なら native 実装。
+enum FnOrNative<F, N> {
+    Code(F),
+    Native(N),
+}
 
 /// 宣言の先頭の `Visibility` ノードを読む。無ければ `Private`。
 ///
@@ -178,9 +262,10 @@ fn lower_fn_def(
     interner: &mut IdentInterner,
     node: &SyntaxNode,
     errors: &mut Vec<LowerError>,
-) -> Option<FnDef> {
+) -> Option<FnOrNative<FnDef, NativeFnDef>> {
     let span = node_span(mod_id, node);
     let mut children = Children::of(node);
+    let attrs = lower_attrs(mod_id, interner, &mut children, errors);
     let vis = lower_opt_visibility(mod_id, &mut children);
     children.eat_token(SyntaxKind::KwFn);
     let id_tok = children.eat_token(SyntaxKind::Ident)?;
@@ -194,10 +279,26 @@ fn lower_fn_def(
     let args = lower_plain_arg_decl_list(mod_id, interner, &args_node, errors);
     let rtype = lower_optional_return_type(mod_id, interner, &mut children, &args.span, errors)?;
 
+    if children.peek_kind() == Some(SyntaxKind::DoubleLBrace) {
+        let (native, native_span) = lower_native_body(mod_id, &mut children)?;
+        return Some(FnOrNative::Native(NativeFnDef {
+            vis,
+            id,
+            def_id: OnceCell::new(),
+            args,
+            rtype,
+            native,
+            native_span,
+            span,
+            attrs,
+            genargs,
+        }));
+    }
+
     let body_node = children.eat_node(SyntaxKind::BlockStmt)?;
     let (stmts, expr, _) = lower_fn_body(mod_id, interner, &body_node, errors);
 
-    Some(FnDef {
+    Some(FnOrNative::Code(FnDef {
         vis,
         id,
         def_id: OnceCell::new(),
@@ -206,9 +307,9 @@ fn lower_fn_def(
         expr,
         rtype,
         span,
-        attrs: Attrs::empty(),
+        attrs,
         genargs,
-    })
+    }))
 }
 
 fn lower_method_def(
@@ -216,9 +317,10 @@ fn lower_method_def(
     interner: &mut IdentInterner,
     node: &SyntaxNode,
     errors: &mut Vec<LowerError>,
-) -> Option<MethodDef> {
+) -> Option<FnOrNative<MethodDef, NativeMethodDef>> {
     let span = node_span(mod_id, node);
     let mut children = Children::of(node);
+    let attrs = lower_attrs(mod_id, interner, &mut children, errors);
     let vis = lower_opt_visibility(mod_id, &mut children);
     children.eat_token(SyntaxKind::KwFn);
     let id_tok = children.eat_token(SyntaxKind::Ident)?;
@@ -232,10 +334,26 @@ fn lower_method_def(
     let args = lower_method_arg_decl_list(mod_id, interner, &args_node, errors)?;
     let rtype = lower_optional_return_type(mod_id, interner, &mut children, &args.span, errors)?;
 
+    if children.peek_kind() == Some(SyntaxKind::DoubleLBrace) {
+        let (native, native_span) = lower_native_body(mod_id, &mut children)?;
+        return Some(FnOrNative::Native(NativeMethodDef {
+            vis,
+            def_id: OnceCell::new(),
+            id,
+            args,
+            rtype,
+            native,
+            native_span,
+            span,
+            attrs,
+            genargs,
+        }));
+    }
+
     let body_node = children.eat_node(SyntaxKind::BlockStmt)?;
     let (stmts, expr, _) = lower_fn_body(mod_id, interner, &body_node, errors);
 
-    Some(MethodDef {
+    Some(FnOrNative::Code(MethodDef {
         vis,
         def_id: OnceCell::new(),
         id,
@@ -244,9 +362,9 @@ fn lower_method_def(
         expr,
         rtype,
         span,
-        attrs: Attrs::empty(),
+        attrs,
         genargs,
-    })
+    }))
 }
 
 fn lower_struct_def(
@@ -256,6 +374,7 @@ fn lower_struct_def(
     errors: &mut Vec<LowerError>,
 ) -> Option<StructDef> {
     let mut children = Children::of(node);
+    let attrs = lower_attrs(mod_id, interner, &mut children, errors);
     let vis = lower_opt_visibility(mod_id, &mut children);
     children.eat_token(SyntaxKind::KwStruct);
     let id_tok = children.eat_token(SyntaxKind::Ident)?;
@@ -295,18 +414,19 @@ fn lower_struct_def(
         def_id: OnceCell::new(),
         members,
         genargs,
-        attrs: Attrs::empty(),
+        attrs,
     })
 }
 
-/// `type X = <type>;` / `type X[T] = <type>;`
+/// `type X = <type>;` / `type X[T] = <type>;` / native の型 `type X = {{ .. }};`
 fn lower_type_alias_def(
     mod_id: ModId,
     interner: &mut IdentInterner,
     node: &SyntaxNode,
     errors: &mut Vec<LowerError>,
-) -> Option<TypeAlias> {
+) -> Option<TypeDef> {
     let mut children = Children::of(node);
+    let attrs = lower_attrs(mod_id, interner, &mut children, errors);
     let vis = lower_opt_visibility(mod_id, &mut children);
     children.eat_token(SyntaxKind::KwType);
     let id_tok = children.eat_token(SyntaxKind::Ident)?;
@@ -317,18 +437,31 @@ fn lower_type_alias_def(
         .map(|n| lower_generics_arg_decl::<GenDefId>(mod_id, interner, &n, errors));
 
     children.eat_token(SyntaxKind::Eq);
+    if children.peek_kind() == Some(SyntaxKind::DoubleLBrace) {
+        let (native, native_span) = lower_native_body(mod_id, &mut children)?;
+        children.eat_token(SyntaxKind::Semi);
+        return Some(TypeDef::NativeTypeAlias(NativeTypeAlias {
+            vis,
+            ident,
+            def_id: OnceCell::new(),
+            genargs,
+            native,
+            native_span,
+            attrs,
+        }));
+    }
     let right_node = children.eat_node(SyntaxKind::TypeRepr)?;
     let right = lower_type_repr(mod_id, interner, &right_node, errors)?;
     children.eat_token(SyntaxKind::Semi);
 
-    Some(TypeAlias {
+    Some(TypeDef::TypeAlias(TypeAlias {
         vis,
         ident,
         def_id: OnceCell::new(),
         genargs,
         right,
-        attrs: Attrs::empty(),
-    })
+        attrs,
+    }))
 }
 
 // ── enum ─────────────────────────────────────────────────────────────────────
@@ -341,6 +474,7 @@ fn lower_enum_def(
     errors: &mut Vec<LowerError>,
 ) -> Option<EnumDef> {
     let mut children = Children::of(node);
+    let attrs = lower_attrs(mod_id, interner, &mut children, errors);
     let vis = lower_opt_visibility(mod_id, &mut children);
     children.eat_token(SyntaxKind::KwEnum);
     let id_tok = children.eat_token(SyntaxKind::Ident)?;
@@ -368,7 +502,7 @@ fn lower_enum_def(
         def_id: OnceCell::new(),
         variants,
         genargs,
-        attrs: Attrs::empty(),
+        attrs,
     })
 }
 
@@ -465,6 +599,7 @@ fn lower_trait_def(
 ) -> Option<TraitDef> {
     let span = node_span(mod_id, node);
     let mut children = Children::of(node);
+    let attrs = lower_attrs(mod_id, interner, &mut children, errors);
     let vis = lower_opt_visibility(mod_id, &mut children);
     children.eat_token(SyntaxKind::KwTrait);
     let id_tok = children.eat_token(SyntaxKind::Ident)?;
@@ -525,7 +660,7 @@ fn lower_trait_def(
         items,
         assoc_tys,
         genargs,
-        attrs: Attrs::empty(),
+        attrs,
         span,
     })
 }
@@ -542,6 +677,7 @@ fn lower_trait_item_decl(
     let span = node_span(mod_id, node);
     let mut children = Children::of(node);
     // trait の項目には可視性を書けない (エラーは biwa_lsp_parser が積んである)。
+    let attrs = lower_attrs(mod_id, interner, &mut children, errors);
     lower_opt_visibility(mod_id, &mut children);
     children.eat_token(SyntaxKind::KwFn);
     let id_tok = children.eat_token(SyntaxKind::Ident)?;
@@ -576,7 +712,7 @@ fn lower_trait_item_decl(
         args,
         rtype,
         genargs,
-        attrs: Attrs::empty(),
+        attrs,
         span,
     })
 }
@@ -641,6 +777,7 @@ fn lower_impl_block(
 ) -> Option<Globals> {
     let span = node_span(mod_id, node);
     let mut children = Children::of(node);
+    let _attrs = lower_attrs(mod_id, interner, &mut children, errors);
     lower_opt_visibility(mod_id, &mut children);
     children.eat_token(SyntaxKind::KwImpl);
 
@@ -664,6 +801,8 @@ fn lower_impl_block(
 
     let mut assoc_fns = Vec::new();
     let mut methods = Vec::new();
+    let mut native_assoc_fns = Vec::new();
+    let mut native_methods = Vec::new();
     let mut assoc_tys = Vec::new();
 
     loop {
@@ -671,14 +810,18 @@ fn lower_impl_block(
             None | Some(SyntaxKind::RBrace) => break,
             Some(SyntaxKind::FunctionDef) => {
                 let n = children.eat_node(SyntaxKind::FunctionDef)?;
-                if let Some(f) = lower_fn_def(mod_id, interner, &n, errors) {
-                    assoc_fns.push(f);
+                match lower_fn_def(mod_id, interner, &n, errors) {
+                    Some(FnOrNative::Code(f)) => assoc_fns.push(f),
+                    Some(FnOrNative::Native(f)) => native_assoc_fns.push(f),
+                    None => {}
                 }
             }
             Some(SyntaxKind::MethodDef) => {
                 let n = children.eat_node(SyntaxKind::MethodDef)?;
-                if let Some(m) = lower_method_def(mod_id, interner, &n, errors) {
-                    methods.push(m);
+                match lower_method_def(mod_id, interner, &n, errors) {
+                    Some(FnOrNative::Code(m)) => methods.push(m),
+                    Some(FnOrNative::Native(m)) => native_methods.push(m),
+                    None => {}
                 }
             }
             Some(SyntaxKind::ImplAssocTyDef) => {
@@ -711,9 +854,8 @@ fn lower_impl_block(
         impl_id: OnceCell::new(),
         assoc_fns,
         methods,
-        // `{{ .. }}` によるネイティブ実装は biwa-lsp-parser がまだ読まない。
-        native_assoc_fns: vec![],
-        native_methods: vec![],
+        native_assoc_fns,
+        native_methods,
         genargs_decl,
         self_typ,
         trait_typ,
@@ -730,6 +872,7 @@ fn lower_scene_def(
 ) -> Option<Globals> {
     let span = node_span(mod_id, node);
     let mut children = Children::of(node);
+    let attrs = lower_attrs(mod_id, interner, &mut children, errors);
     let vis = lower_opt_visibility(mod_id, &mut children);
     children.eat_token(SyntaxKind::KwScene);
     let id_tok = children.eat_token(SyntaxKind::Ident)?;
@@ -758,7 +901,7 @@ fn lower_scene_def(
             rtype: biwac_ast::RetTypRepr::Void(empty),
             stmts: Vec::new(),
             span,
-            attrs: Attrs::empty(),
+            attrs,
             chain: Some(parts),
         }));
     }
@@ -783,7 +926,7 @@ fn lower_scene_def(
         rtype,
         stmts,
         span,
-        attrs: Attrs::empty(),
+        attrs,
         chain: None,
     }))
 }
@@ -818,8 +961,10 @@ pub fn lower_module(
             }
             SyntaxKind::FunctionDef => {
                 let n = children.eat_node(SyntaxKind::FunctionDef).expect("peeked");
-                if let Some(f) = lower_fn_def(mod_id, interner, &n, &mut errors) {
-                    globals.push(Globals::FnDef(f));
+                match lower_fn_def(mod_id, interner, &n, &mut errors) {
+                    Some(FnOrNative::Code(f)) => globals.push(Globals::FnDef(f)),
+                    Some(FnOrNative::Native(f)) => globals.push(Globals::NativeFnDef(f)),
+                    None => {}
                 }
             }
             SyntaxKind::StructDef => {
@@ -843,7 +988,7 @@ pub fn lower_module(
             SyntaxKind::TypeAliasDef => {
                 let n = children.eat_node(SyntaxKind::TypeAliasDef).expect("peeked");
                 if let Some(t) = lower_type_alias_def(mod_id, interner, &n, &mut errors) {
-                    globals.push(Globals::TypeDef(TypeDef::TypeAlias(t)));
+                    globals.push(Globals::TypeDef(t));
                 }
             }
             SyntaxKind::ImplBlock => {
@@ -856,6 +1001,21 @@ pub fn lower_module(
                 let n = children.eat_node(SyntaxKind::SceneDef).expect("peeked");
                 if let Some(g) = lower_scene_def(mod_id, interner, &n, &mut errors) {
                     globals.push(g);
+                }
+            }
+            SyntaxKind::NativeCodeDef => {
+                let n = children
+                    .eat_node(SyntaxKind::NativeCodeDef)
+                    .expect("peeked");
+                let mut c = Children::of(&n);
+                let attrs = lower_attrs(mod_id, interner, &mut c, &mut errors);
+                lower_opt_visibility(mod_id, &mut c);
+                if let Some((native, native_span)) = lower_native_body(mod_id, &mut c) {
+                    globals.push(Globals::NativeCode(NativeCode {
+                        native,
+                        native_span,
+                        attrs,
+                    }));
                 }
             }
             _ => {

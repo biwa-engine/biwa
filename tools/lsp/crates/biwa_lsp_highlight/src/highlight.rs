@@ -174,6 +174,9 @@ fn token_type_for(kind: SyntaxKind, parent: Option<SyntaxKind>) -> Option<TokenT
             Some(SyntaxKind::PostfixExpr) => Some(TokenType::Property),
 
             Some(SyntaxKind::ImportDecl) => Some(TokenType::Namespace),
+            // 属性の名前 (`[[native(..)]]` の `native`) とキー (`arch`)。
+            Some(SyntaxKind::Attribute) => Some(TokenType::Keyword),
+            Some(SyntaxKind::AttrArg) => Some(TokenType::Property),
 
             _ => Some(TokenType::Variable),
         },
