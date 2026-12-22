@@ -87,7 +87,7 @@ std が動かす (`ui::dispatch`)。キーの割り当ては `KeyBindings` で�
 - マウスのボタンを押すと外れる。画面が変わる (Page の遷移) と外れる。要素が消えると外れる。
 - 修飾キーとの組み合わせは `Trigger::KeyWith(InputKey, Modifiers)` で書く (`Modifiers::none().shift()` など)。
   `Trigger::Key(k)` は修飾キーを押していないときだけ当たる。押されている修飾キーは std が KeyDown / KeyUp から覚える。
-- バックログを開く・前へ・次への既定から ↑↓ を外した (ホイールと PageUp・PageDown のまま)。
+- バックログを開く・前へ・次への既定から ↑↓ を外した (後に、バックログの入力の割り当てごと無くした。バックログはゲームが UI で作る。`save-data.md`)。
 
 ## syscall とイベント (ABI 10)
 
