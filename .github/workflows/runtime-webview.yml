@@ -12,6 +12,11 @@ on:
   workflow_dispatch:
   # release.yml から呼ぶ (CLI と同じコミットの runtime を揃えるため)。
   workflow_call:
+    inputs:
+      hosts:
+        description: ビルドする OS (JSON の配列。windows-x86_64 / macos-universal / linux-x86_64)
+        type: string
+        default: '["windows-x86_64","macos-universal","linux-x86_64"]'
   push:
     # タグの push (版の release) では走らせない。release.yml が workflow_call で呼ぶ。
     branches: ["**"]
@@ -22,21 +27,16 @@ on:
 
 jobs:
   build:
+    # 既定は 3 OS すべて。release.yml の nightly では選んだ OS だけ (inputs.hosts)。push と手での実行では inputs は空。
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - id: webview-windows-x86_64
-            os: windows-latest
-            file: biwa-runtime.exe
-          - id: webview-macos-universal
-            os: macos-latest
-            file: biwa-runtime
-          # glibc の古い版でも動くように、なるべく古い runner でビルドする。
-          - id: webview-linux-x86_64
-            os: ubuntu-22.04
-            file: biwa-runtime
-    runs-on: ${{ matrix.os }}
+        host: ${{ fromJSON(inputs.hosts || '["windows-x86_64","macos-universal","linux-x86_64"]') }}
+    # glibc の古い版でも動くように、Linux はなるべく古い runner でビルドする。
+    runs-on: ${{ matrix.host == 'windows-x86_64' && 'windows-latest' || matrix.host == 'macos-universal' && 'macos-latest' || 'ubuntu-22.04' }}
+    env:
+      ID: webview-${{ matrix.host }}
+      FILE: ${{ matrix.host == 'windows-x86_64' && 'biwa-runtime.exe' || 'biwa-runtime' }}
     defaults:
       run:
         working-directory: engine/desktop-tauri/src-tauri
@@ -68,7 +68,7 @@ jobs:
         run: |
           cargo build --release
           mkdir -p out
-          cp target/release/${{ matrix.file }} out/
+          cp "target/release/$FILE" out/
 
       # Apple Silicon と Intel の両方で動く universal バイナリにする。
       # 署名は `biwa build` が .app を組み立てたあとに付け直すので、ここではしない。
@@ -86,6 +86,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: biwa-runtime-${{ matrix.id }}
-          path: engine/desktop-tauri/src-tauri/out/${{ matrix.file }}
+          name: biwa-runtime-${{ env.ID }}
+          path: engine/desktop-tauri/src-tauri/out/${{ env.FILE }}
           if-no-files-found: error

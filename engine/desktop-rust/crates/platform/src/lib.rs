@@ -57,6 +57,15 @@ impl WindowSize {
 
 
 
+/// ホイールの量の単位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelUnit {
+    /// ノッチ (行)。マウスのホイール。端数もありうる (細かく刻むホイール)。
+    Lines,
+    /// 論理ピクセル。トラックパッドなど。
+    Pixels,
+}
+
 /// アプリに届くイベント。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -66,8 +75,8 @@ pub enum Event {
     Pointer { button: i32, down: bool, x: f32, y: f32 },
     /// キー。`code` は物理的なキーの名前 (W3C の `KeyboardEvent.code` と同じ。`KeyA`・`Enter` など)。
     Key { code: String, down: bool, repeat: bool },
-    /// ホイール (ノッチ数。下・右が正)。
-    Wheel { dy: i32, dx: i32 },
+    /// ホイール。下・右が正。
+    Wheel { dy: f32, dx: f32, unit: WheelUnit },
     /// ポインタが動いた。位置は論理ピクセル (ウィンドウの左上が原点)。
     PointerMove { x: f32, y: f32 },
     /// ポインタがウィンドウの外に出た。
@@ -188,7 +197,7 @@ pub fn run<A: App>(options: WindowOptions, make_app: impl FnOnce(Waker) -> A) ->
     event_loop.set_control_flow(ControlFlow::Wait);
     let app = make_app(Waker(event_loop.create_proxy()));
     let mut handler =
-        Handler { options, app, window: None, cursor: (0.0, 0.0), wheel: (0.0, 0.0), modifiers: Modifiers::default(), error: None };
+        Handler { options, app, window: None, cursor: (0.0, 0.0), modifiers: Modifiers::default(), error: None };
     event_loop
         .run_app(&mut handler)
         .map_err(|e| PlatformError(format!("the event loop failed: {e}")))?;
@@ -201,8 +210,6 @@ struct Handler<A> {
     window: Option<Arc<Window>>,
     /// マウスの位置 (物理ピクセル)。
     cursor: (f64, f64),
-    /// ホイールの 1 ノッチに満たない端数 (横, 縦)。
-    wheel: (f64, f64),
     modifiers: Modifiers,
     error: Option<PlatformError>,
 }
@@ -302,20 +309,17 @@ impl<A: App> ApplicationHandler for Handler<A> {
             }
             WindowEvent::CursorLeft { .. } => Event::PointerLeft,
             WindowEvent::MouseWheel { delta, .. } => {
-                // 1 ノッチ (1 行) に正規化する。下・右が正。ピクセルで来るもの (トラックパッド) は 100 px を 1 ノッチとし、端数は溜める。
-                let (dx, dy) = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(x, y) => (f64::from(x), f64::from(y)),
-                    winit::event::MouseScrollDelta::PixelDelta(p) => (p.x / 100.0, p.y / 100.0),
-                };
-                self.wheel.0 -= dx;
-                self.wheel.1 -= dy;
-                let (nx, ny) = (self.wheel.0.trunc(), self.wheel.1.trunc());
-                self.wheel.0 -= nx;
-                self.wheel.1 -= ny;
-                if nx == 0.0 && ny == 0.0 {
-                    return;
+                // 下・右を正にする (winit は上・左が正)。ピクセルは論理ピクセルにする。
+                // ノッチにまとめるのはアプリの側 (スクロールする要素はピクセルのまま動かす)。
+                match delta {
+                    winit::event::MouseScrollDelta::LineDelta(x, y) => {
+                        Event::Wheel { dy: -y, dx: -x, unit: WheelUnit::Lines }
+                    }
+                    winit::event::MouseScrollDelta::PixelDelta(p) => {
+                        let scale = self.window.as_ref().map_or(1.0, |w| w.size().scale);
+                        Event::Wheel { dy: (-p.y / scale) as f32, dx: (-p.x / scale) as f32, unit: WheelUnit::Pixels }
+                    }
                 }
-                Event::Wheel { dy: ny as i32, dx: nx as i32 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let button = match button {
