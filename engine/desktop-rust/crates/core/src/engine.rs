@@ -120,6 +120,8 @@ pub struct Engine {
     frame_count: u64,
     /// スクロールの位置が変わった (描き直す)。
     scroll_moved: bool,
+    /// std に渡す前の、1 ノッチに満たないホイールの量 (縦・横)。
+    wheel_rest: (f32, f32),
     /// 描いている間の切り取りの重なり (物理ピクセル。内側ほど後ろ)。
     clip_stack: Vec<Rect>,
     /// 描いている間の、論理ピクセル 1 つが物理ピクセルいくつか。
@@ -135,8 +137,10 @@ pub struct Engine {
 /// スクロールする要素 1 つの状態。
 #[derive(Debug, Clone, Copy, Default)]
 struct ScrollState {
-    /// 上端からスクロールした量 (論理ピクセル)。
+    /// 上端からスクロールした量 (論理ピクセル。描く位置)。
     offset: f32,
+    /// 行き先。ホイールのノッチは行き先を動かし、`offset` は時間をかけてここへ近づく。
+    target: f32,
     /// スクロールできる量 (最後に描いたとき)。
     range: f32,
     /// 最後に描いた [`Engine::frame_count`]。前のフレームで描いていなければ、見えるようになったところ。
@@ -147,12 +151,26 @@ struct ScrollState {
 
 impl ScrollState {
     fn at_end(&self) -> bool {
-        self.offset >= self.range - 0.5
+        self.target >= self.range - 0.5
+    }
+
+    /// 行き先へ `delta_ms` 分だけ近づける (指数的に詰め、0.5 論理ピクセルより近ければ着く)。
+    fn ease(&mut self, delta_ms: f32) {
+        let gap = self.target - self.offset;
+        if gap.abs() < 0.5 {
+            self.offset = self.target;
+        } else {
+            self.offset += gap * (1.0 - (-delta_ms / SCROLL_EASE_MS).exp());
+        }
     }
 }
 
 /// ホイールの 1 ノッチでスクロールする量 (論理ピクセル)。
 const WHEEL_STEP: f32 = 48.0;
+/// ピクセルで来るホイール (トラックパッド) を std に渡すとき、何論理ピクセルを 1 ノッチとするか。
+const PIXELS_PER_NOTCH: f32 = 100.0;
+/// ノッチでスクロールするときの、行き先へ近づく速さ (時定数 [ms])。約 3 倍の時間でほぼ着く。
+const SCROLL_EASE_MS: f32 = 40.0;
 /// スクロールバーの太さと、padding box の端からの間 (論理ピクセル)。
 const SCROLLBAR_WIDTH: f32 = 4.0;
 const SCROLLBAR_GAP: f32 = 2.0;
@@ -568,27 +586,65 @@ impl Engine {
         }
     }
 
-    /// ホイール (ノッチ数。下・右が正)。
+    /// ホイール (ノッチ数。下・右が正)。[`Self::wheel_lines`] と同じ。
+    pub fn wheel(&mut self, dy: i32, dx: i32) {
+        self.wheel_lines(dy as f32, dx as f32);
+    }
+
+    /// ノッチ (行) で来るホイール (マウス。下・右が正。端数もありうる)。
     ///
     /// ポインタの下にスクロールできる要素 (`overflow: scroll` で中身がはみ出しているもの) があれば、
-    /// いちばん内側のものをスクロールし、std には渡さない (ABI 11)。無ければイベントとして std に渡す。
-    pub fn wheel(&mut self, dy: i32, dx: i32) {
-        if dy == 0 && dx == 0 {
-            return;
-        }
-        if dy != 0
+    /// いちばん内側のものをスクロールし、std には渡さない (ABI 11)。スクロールは 1 ノッチ [`WHEEL_STEP`] で、
+    /// 一度に飛ばず数フレームかけて動く。無ければ、まとまったノッチ数をイベントとして std に渡す。
+    pub fn wheel_lines(&mut self, dy: f32, dx: f32) {
+        if dy != 0.0
             && let Some(id) = self.scroll_target()
         {
-            if let Some(st) = self.scrolls.get_mut(&id) {
-                let next = (st.offset + dy as f32 * WHEEL_STEP).clamp(0.0, st.range);
-                if next != st.offset {
-                    st.offset = next;
-                    self.scroll_moved = true;
-                }
-            }
+            self.scroll_by(id, dy * WHEEL_STEP, true);
             return;
         }
-        self.push_event(Event::new(event::kind::WHEEL, dy, dx));
+        self.wheel_notches(dy, dx);
+    }
+
+    /// ピクセル (論理ピクセル) で来るホイール (トラックパッド。下・右が正)。
+    ///
+    /// スクロールできる要素は来た量だけそのまま動かす (指の動きにすでに慣性などが乗っている)。
+    /// std には [`PIXELS_PER_NOTCH`] を 1 ノッチとして渡す。
+    pub fn wheel_pixels(&mut self, dy: f32, dx: f32) {
+        if dy != 0.0
+            && let Some(id) = self.scroll_target()
+        {
+            self.scroll_by(id, dy, false);
+            return;
+        }
+        self.wheel_notches(dy / PIXELS_PER_NOTCH, dx / PIXELS_PER_NOTCH);
+    }
+
+    /// スクロールの行き先を動かす。`smooth` でなければ描く位置もすぐ動かす。
+    fn scroll_by(&mut self, id: UiId, delta: f32, smooth: bool) {
+        let Some(st) = self.scrolls.get_mut(&id) else {
+            return;
+        };
+        let next = (st.target + delta).clamp(0.0, st.range);
+        if next != st.target || (!smooth && next != st.offset) {
+            st.target = next;
+            if !smooth {
+                st.offset = next;
+            }
+            self.scroll_moved = true;
+        }
+    }
+
+    /// ノッチ数を溜め、まとまった分を std に渡す。
+    fn wheel_notches(&mut self, dy: f32, dx: f32) {
+        self.wheel_rest.0 += dy;
+        self.wheel_rest.1 += dx;
+        let (ny, nx) = (self.wheel_rest.0.trunc(), self.wheel_rest.1.trunc());
+        self.wheel_rest.0 -= ny;
+        self.wheel_rest.1 -= nx;
+        if ny != 0.0 || nx != 0.0 {
+            self.push_event(Event::new(event::kind::WHEEL, ny as i32, nx as i32));
+        }
     }
 
     /// ポインタの下の、スクロールできるいちばん内側の要素。
@@ -803,6 +859,9 @@ impl Engine {
     /// 時計を進める (実時間 [ms])。UI の遷移の時計と、エンジン時計。
     pub fn update(&mut self, delta_ms: f32) {
         self.ui.tick(f64::from(delta_ms));
+        for st in self.scrolls.values_mut() {
+            st.ease(delta_ms);
+        }
         self.advance(delta_ms);
     }
 
@@ -845,6 +904,7 @@ impl Engine {
             || self.layout.as_ref().is_some_and(|l| l.generation != self.ui.generation())
             || (self.layout.is_some() && self.drawn_paint != self.ui.paint_generation())
             || self.scroll_moved
+            || self.scrolls.values().any(|st| st.offset != st.target)
     }
 
     /// sync 印の演出・音で、終わっていないものがあるか。
@@ -1143,10 +1203,16 @@ impl Engine {
         let frame = self.frame_count;
         let st = self.scrolls.entry(id).or_default();
         let shown_now = st.drawn == 0 || st.drawn + 1 != frame;
+        if shown_now {
+            // 隠れている間に動き終わらなかった分は捨てる。
+            st.offset = st.target;
+        }
         if anchor == ScrollAnchor::End && (shown_now || (st.at_end() && st.range != range)) {
             st.offset = range;
+            st.target = range;
         }
         st.offset = st.offset.clamp(0.0, range);
+        st.target = st.target.clamp(0.0, range);
         st.range = range;
         st.drawn = frame;
         st.area = area;
@@ -2235,15 +2301,23 @@ mod tests {
         e.wheel(-1, 0);
         assert_eq!(e.scrolls[&5].offset, 0.0);
         e.wheel(1, 0);
-        assert_eq!(e.scrolls[&5].offset, WHEEL_STEP);
+        // 行き先だけが動き、描く位置は時間をかけて近づく。
+        assert_eq!(e.scrolls[&5].target, WHEEL_STEP);
+        assert_eq!(e.scrolls[&5].offset, 0.0);
         assert!(e.is_animating());
+        e.update(SCROLL_EASE_MS);
+        let mid = e.scrolls[&5].offset;
+        assert!(0.0 < mid && mid < WHEEL_STEP, "{mid}");
+        e.update(1000.0);
+        assert_eq!(e.scrolls[&5].offset, WHEEL_STEP);
         draw_scroll(&mut e);
+        assert!(!e.is_animating());
         // 子は上へずれ、当たり判定は切り取りの中だけ。
         let child = e.hits.iter().find(|(id, _)| *id == 6).unwrap().1;
         assert_eq!(child, Rect::new(50.0, 0.0, 50.0, 100.0));
         // 範囲を超えない。
         e.wheel(10, 0);
-        assert_eq!(e.scrolls[&5].offset, 200.0);
+        assert_eq!(e.scrolls[&5].target, 200.0);
         // ホイールのイベントは std に渡していない。外で回せば渡す。
         assert!(e.queue.iter().all(|ev| ev.kind != event::kind::WHEEL));
         e.pointer_move(25.0, 50.0);
@@ -2258,6 +2332,7 @@ mod tests {
         assert_eq!(e.scrolls[&5].offset, 200.0);
         e.pointer_move(75.0, 50.0);
         e.wheel(-2, 0);
+        e.update(1000.0);
         draw_scroll(&mut e);
         assert_eq!(e.scrolls[&5].offset, 200.0 - 2.0 * WHEEL_STEP);
         // 隠して見せ直すと、いちばん下に戻る。
@@ -2266,6 +2341,33 @@ mod tests {
         set(&mut e, 5, 18, 0);
         draw_scroll(&mut e);
         assert_eq!(e.scrolls[&5].offset, 200.0);
+    }
+
+    #[test]
+    fn pixel_wheel_moves_a_scroll_box_at_once_and_reaches_std_in_notches() {
+        let mut e = scroll_engine(0);
+        draw_scroll(&mut e);
+        e.pointer_move(75.0, 50.0);
+        e.wheel_pixels(7.5, 0.0);
+        assert_eq!(e.scrolls[&5].offset, 7.5);
+        assert_eq!(e.scrolls[&5].target, 7.5);
+        // ノッチの途中でピクセルが来ても、行き先から続けて動く。
+        e.wheel(1, 0);
+        e.wheel_pixels(-2.5, 0.0);
+        assert_eq!(e.scrolls[&5].offset, 5.0 + WHEEL_STEP);
+        assert!(e.queue.iter().all(|ev| ev.kind != event::kind::WHEEL));
+        // 外では PIXELS_PER_NOTCH ごとに 1 ノッチとして std に渡す。
+        e.pointer_move(25.0, 50.0);
+        e.wheel_pixels(60.0, 0.0);
+        assert!(e.queue.iter().all(|ev| ev.kind != event::kind::WHEEL));
+        e.wheel_pixels(60.0, 0.0);
+        assert_eq!(
+            e.queue
+                .iter()
+                .filter(|ev| ev.kind == event::kind::WHEEL)
+                .count(),
+            1
+        );
     }
 
     #[test]

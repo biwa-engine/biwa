@@ -24,7 +24,7 @@ use biwa_player_audio_decode::SoundLoader;
 use biwa_player_audio_kira::AudioOutput;
 use biwa_player_image::ImageLoader;
 use biwa_player_layout::TaffyLayouter;
-use biwa_player_platform::{App, Event, Flow, Waker, Window, WindowOptions, WindowSize};
+use biwa_player_platform::{App, Event, Flow, Waker, WheelUnit, Window, WindowOptions, WindowSize};
 use biwa_player_render::{FrameStatus, Renderer};
 use biwa_player_text::TextSystem;
 use biwa_player_vm::{CallReply, Collector, Vm, VmEvent, VmOptions};
@@ -480,8 +480,15 @@ impl App for Player {
                     self.after_input();
                 }
             }
-            Event::Wheel { dy, dx } => {
-                self.engine.wheel(dy, dx);
+            Event::Wheel { dy, dx, unit } => {
+                match unit {
+                    WheelUnit::Lines => self.engine.wheel_lines(dy, dx),
+                    WheelUnit::Pixels => {
+                        // ウィンドウの論理ピクセルをゲームの画面の論理ピクセルにする (中身が指に付いてくるように)。
+                        let k = self.size.map_or(1.0, |size| size.scale as f32 / Letterbox::new(self.screen, size).scale);
+                        self.engine.wheel_pixels(dy * k, dx * k);
+                    }
+                }
                 self.after_input();
             }
             Event::FocusLost => {
