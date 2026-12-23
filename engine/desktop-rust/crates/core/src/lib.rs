@@ -14,6 +14,7 @@
 //! - [`font`]: フォントの候補の列 (`text_font`)
 //! - [`draw`]: 描画の指示
 
+pub mod animation;
 pub mod automation;
 pub mod canvas;
 pub mod message;
@@ -22,6 +23,7 @@ pub mod engine;
 pub mod geometry;
 pub mod image;
 pub mod event;
+pub mod expr;
 pub mod font;
 pub mod sound;
 pub mod layout;

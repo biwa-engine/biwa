@@ -10,14 +10,15 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-use crate::canvas::Canvas;
-use crate::message::{Fragment, MessageContent, SizeUnit};
-use crate::draw::{DrawItem, DrawList, RoundedMask};
+use crate::canvas::{Canvas, Placement};
+use crate::draw::{Blend, DrawItem, DrawList, IDENTITY, RoundedMask, TransitionKind};
 use crate::event::{self, CallValue, Event};
+use crate::expr::{Expr, Op};
 use crate::font::{FontStack, SharedFontStack};
 use crate::geometry::{Color, Rect, Viewport};
 use crate::image::{ImageHandle, ImageRequest, normalize_asset_path};
 use crate::layout::{LayoutBox, LayoutTree, Layouter, Overflow};
+use crate::message::{Fragment, MessageContent, SizeUnit};
 use crate::sound::{AudioCommand, Mixer, SoundHandle, SoundRequest};
 use crate::syscall::{Syscall, UiId};
 use crate::text::{
@@ -114,6 +115,8 @@ pub struct Engine {
     image_sizes: HashMap<ImageHandle, (u32, u32)>,
     /// まだ渡していない読み込みの依頼。
     image_requests: Vec<ImageRequest>,
+    /// 組んでいる途中のアニメーションの式 (`sys_canvas_animation_*_expression`)。
+    expressions: HashMap<u32, Vec<Op>>,
     /// スクロールする要素 (`overflow: scroll`) の状態 (ABI 11)。
     scrolls: HashMap<UiId, ScrollState>,
     /// [`Self::frame`] を呼んだ回数 (スクロールする要素が見えるようになったことを見分ける)。
@@ -252,6 +255,7 @@ impl Engine {
             Syscall::CreateObject {
                 id,
                 canvas,
+                parent,
                 path,
                 layer,
                 x,
@@ -261,40 +265,134 @@ impl Engine {
                 alpha,
                 theta,
             } => {
-                if self.ui.kind(canvas) != Some(ElementKind::Canvas) {
-                    return Err(UiError(format!("ui element {canvas} is not a Canvas")));
-                }
+                self.check_canvas(canvas)?;
                 let image = register_image(&mut self.images, &mut self.image_requests, &path)
                     .map_err(UiError)?;
-                let values = [
-                    f64::from(x),
-                    f64::from(y),
-                    f64::from(width),
-                    f64::from(height),
-                    f64::from(alpha),
-                    f64::from(theta),
-                ];
                 let natural = self.image_sizes.get(&image).copied();
                 self.canvas
-                    .create(id, canvas, image, layer, values, natural)
+                    .create_image(
+                        id,
+                        canvas,
+                        (parent != 0).then_some(parent),
+                        image,
+                        layer,
+                        placement(x, y, width, height, alpha, theta),
+                        natural,
+                    )
                     .map_err(UiError)?;
+            }
+            Syscall::CreateColor {
+                id,
+                canvas,
+                parent,
+                layer,
+                x,
+                y,
+                width,
+                height,
+                alpha,
+                theta,
+                rgb,
+            } => {
+                self.check_canvas(canvas)?;
+                let color = Color::rgba((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255);
+                self.canvas
+                    .create_color(
+                        id,
+                        canvas,
+                        (parent != 0).then_some(parent),
+                        color,
+                        layer,
+                        placement(x, y, width, height, alpha, theta),
+                    )
+                    .map_err(UiError)?;
+            }
+            Syscall::CreateGroup {
+                id,
+                canvas,
+                parent,
+                layer,
+                x,
+                y,
+                alpha,
+                theta,
+            } => {
+                self.check_canvas(canvas)?;
+                self.canvas
+                    .create_group(
+                        id,
+                        canvas,
+                        (parent != 0).then_some(parent),
+                        layer,
+                        placement(x, y, 0.0, 0.0, alpha, theta),
+                    )
+                    .map_err(UiError)?;
+            }
+            Syscall::SetBlend { id, blend } => {
+                let blend = Blend::from_raw(blend)
+                    .ok_or_else(|| UiError(format!("unknown blend mode: {blend}")))?;
+                self.canvas.set_blend(id, blend).map_err(UiError)?;
             }
             Syscall::DeleteObject { id, after } => {
                 self.canvas.remove(id, after, self.now).map_err(UiError)?
             }
             Syscall::ClearCanvas { canvas } => self.canvas.clear(canvas),
-            Syscall::AddTransition {
+            Syscall::CreateExpression { expr } => {
+                self.expressions.insert(expr, Vec::new());
+            }
+            Syscall::PushExpression { expr, op, value } => {
+                let op = Op::from_raw(op, value)
+                    .ok_or_else(|| UiError(format!("unknown expression op: {op}")))?;
+                self.expressions
+                    .get_mut(&expr)
+                    .ok_or_else(|| UiError(format!("no such expression: {expr}")))?
+                    .push(op);
+            }
+            Syscall::AttachAnimation {
+                handle,
                 id,
                 param,
-                kind,
-                val_i,
-                val_f,
+                composite,
+                expr,
                 after,
                 duration,
-            } => self
-                .canvas
-                .add_transition(id, param, kind, val_i, val_f, after, duration)
-                .map_err(UiError)?,
+                flags,
+            } => {
+                let ops = self
+                    .expressions
+                    .remove(&expr)
+                    .ok_or_else(|| UiError(format!("no such expression: {expr}")))?;
+                let expr = Expr::new(ops).map_err(UiError)?;
+                self.canvas
+                    .attach(handle, id, param, composite, expr, after, duration, flags)
+                    .map_err(UiError)?;
+            }
+            Syscall::DetachAnimation { handle } => self.canvas.detach(handle, self.now),
+            Syscall::FreezeCanvas { canvas } => {
+                self.check_canvas(canvas)?;
+                self.canvas.freeze(canvas);
+            }
+            Syscall::AddCanvasTransition {
+                canvas,
+                kind,
+                rule,
+                param,
+                duration,
+            } => {
+                self.check_canvas(canvas)?;
+                let kind = TransitionKind::from_raw(kind)
+                    .ok_or_else(|| UiError(format!("unknown canvas transition: {kind}")))?;
+                let rule = if rule.is_empty() {
+                    None
+                } else {
+                    Some(
+                        register_image(&mut self.images, &mut self.image_requests, &rule)
+                            .map_err(UiError)?,
+                    )
+                };
+                self.canvas
+                    .add_transition(canvas, kind, rule, param, duration);
+            }
             Syscall::StartTransitions { sync } => {
                 self.canvas.start(sync != 0, self.now);
                 self.sound.start(sync != 0, self.now);
@@ -897,7 +995,7 @@ impl Engine {
                 ..
             })
         ) || self.contents.values().any(MessageContent::is_revealing)
-            || self.canvas.is_animating(self.now)
+            || self.canvas.is_animating()
             || self.sound.is_animating(self.now)
             || self.ui.is_animating()
             // 描いた後に状態が変わった (木が変わってポインタの下の要素が変わったなど)。描き直す。
@@ -1098,7 +1196,7 @@ impl Engine {
                     ElementKind::Canvas => {
                         // canvas の外にはみ出した分は描かない。
                         self.push_clip(frame, out);
-                        self.canvas.draw(id, frame, out);
+                        self.canvas.draw(id, frame, self.now, out);
                         self.pop_clip(out);
                     }
                     ElementKind::MessageArea => self.draw_message_area(
@@ -1268,8 +1366,9 @@ impl Engine {
             center_y: area.y + area.height / 2.0,
             width: w as f32 * scale,
             height: h as f32 * scale,
-            rotation: 0.0,
+            transform: IDENTITY,
             alpha: 1.0,
+            blend: Blend::Normal,
             // 角丸の箱なら、角の外も描かない。
             mask: radius
                 .iter()
@@ -1410,6 +1509,14 @@ impl Engine {
         }
     }
 
+    fn check_canvas(&self, canvas: UiId) -> Result<(), UiError> {
+        if self.ui.kind(canvas) == Some(ElementKind::Canvas) {
+            Ok(())
+        } else {
+            Err(UiError(format!("ui element {canvas} is not a Canvas")))
+        }
+    }
+
     fn content_mut(&mut self, ui: UiId) -> Result<&mut MessageContent, UiError> {
         self.contents
             .get_mut(&ui)
@@ -1507,6 +1614,11 @@ fn scaled(rect: Rect, scale: f32) -> Rect {
         rect.width * scale,
         rect.height * scale,
     )
+}
+
+/// canvas のオブジェクトを作るときの値 (x, y, w, h, alpha, theta)。
+fn placement(x: f32, y: f32, width: f32, height: f32, alpha: f32, theta: f32) -> Placement {
+    [x, y, width, height, alpha, theta].map(f64::from)
 }
 
 #[cfg(test)]
@@ -1807,31 +1919,13 @@ mod tests {
         create_object(&mut e, 10, "a.png");
         e.apply(Syscall::SetSkip { on: true }).unwrap();
         // 早送りの間の発火 (sync 印でもそうでなくても) は、その場で終端まで進む。
-        e.apply(Syscall::AddTransition {
-            id: 10,
-            param: 0,
-            kind: 1,
-            val_i: 0,
-            val_f: 20.0,
-            after: 0,
-            duration: 1000,
-        })
-        .unwrap();
+        animate_to(&mut e, 10, 0, 20.0, 0, 1000);
         e.apply(Syscall::StartTransitions { sync: 0 }).unwrap();
         assert!(
             !e.is_animating(),
             "a free transition fired while skipping must be finished at once"
         );
-        e.apply(Syscall::AddTransition {
-            id: 10,
-            param: 1,
-            kind: 1,
-            val_i: 0,
-            val_f: 20.0,
-            after: 500,
-            duration: 1000,
-        })
-        .unwrap();
+        animate_to(&mut e, 10, 1, 20.0, 500, 1000);
         e.apply(Syscall::StartTransitions { sync: 1 }).unwrap();
         assert_eq!(e.begin_call(&Syscall::HasSynced), CallStatus::Done);
         assert_eq!(
@@ -1888,8 +1982,29 @@ mod tests {
             y: 0.0,
             width: 10.0,
             height: 10.0,
-            alpha: 255,
+            alpha: 255.0,
             theta: 0.0,
+            parent: 0,
+        })
+        .unwrap();
+    }
+
+    /// `(id, param)` を `duration` かけて `target` へ動かすアニメーションを積む (式は `mix(from, target, progress)`)。
+    fn animate_to(e: &mut Engine, id: u32, param: i32, target: f32, after: i32, duration: i32) {
+        e.apply(Syscall::CreateExpression { expr: 1 }).unwrap();
+        for (op, value) in [(3, 0.0), (0, target), (2, 0.0), (31, 0.0)] {
+            e.apply(Syscall::PushExpression { expr: 1, op, value })
+                .unwrap();
+        }
+        e.apply(Syscall::AttachAnimation {
+            handle: id * 100 + param as u32,
+            id,
+            param,
+            composite: 0,
+            expr: 1,
+            after,
+            duration,
+            flags: 1,
         })
         .unwrap();
     }
@@ -1927,8 +2042,9 @@ mod tests {
                 y: 0.0,
                 width: 1.0,
                 height: 1.0,
-                alpha: 255,
+                alpha: 255.0,
                 theta: 0.0,
+                parent: 0,
             })
             .is_err()
         };
@@ -1940,16 +2056,7 @@ mod tests {
     fn sync_is_queried_completed_and_its_end_is_notified() {
         let mut e = engine_with_scene();
         create_object(&mut e, 10, "a.png");
-        e.apply(Syscall::AddTransition {
-            id: 10,
-            param: 0,
-            kind: 1,
-            val_i: 0,
-            val_f: 20.0,
-            after: 0,
-            duration: 1000,
-        })
-        .unwrap();
+        animate_to(&mut e, 10, 0, 20.0, 0, 1000);
         e.apply(Syscall::StartTransitions { sync: 1 }).unwrap();
         assert_eq!(e.begin_call(&Syscall::HasSynced), CallStatus::Done);
         assert_eq!(int(&mut e), 1);
@@ -1967,16 +2074,7 @@ mod tests {
             Event::new(event::kind::NOTIFY, event::notify::SYNC_FINISHED, 0)
         );
 
-        e.apply(Syscall::AddTransition {
-            id: 10,
-            param: 0,
-            kind: 1,
-            val_i: 0,
-            val_f: 0.0,
-            after: 0,
-            duration: 1000,
-        })
-        .unwrap();
+        animate_to(&mut e, 10, 0, 0.0, 0, 1000);
         e.apply(Syscall::StartTransitions { sync: 1 }).unwrap();
         assert_eq!(e.begin_call(&Syscall::CompleteSynced), CallStatus::Done);
         assert_eq!(int(&mut e), 1);

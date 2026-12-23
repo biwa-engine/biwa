@@ -78,7 +78,7 @@ bg.x_then()
   .animate_free();               // テキストとは無関係に走らせる
 
 bg.alpha_then()
-  .sleep_then(ms(300))           // 300ms 置いてから
+  .nothing_then(ms(300))         // 300ms 何もしない
   .linear_then(0, ms(1200))      // 1.2 秒かけて透明に
   .animate();                    // テキストと同期する演出として発火
 ```
@@ -99,7 +99,7 @@ bg.alpha_then()
 | `sin_then(振幅, 周期, 続ける時間)`                                | 揺らして、時間が来たら止める                 |
 | `sin_forever(振幅, 周期)`                                         | 次に同じパラメータを駆動するまで揺らし続ける |
 | `stop_then()`                                                     | その時点で止める                             |
-| `sleep_then(時間)`                                                | 次の遷移までの間を空ける                     |
+| `nothing_then(時間)`                                              | 何もしない時間を置く (揺れは止まらない)       |
 | `animate()` / `animate_free()`                                    | 発火 (同期 / 独立)                           |
 
 ### 複数のパラメータを一斉に動かす — `and()`
@@ -422,3 +422,48 @@ let f = Flagged { on = TRUE };          // 条件式を抜ければ元どおり
 条件に構造体リテラルをそのまま書くと、`{` 以降がブロックとして読まれた結果
 `Expected \`;\`, but found \`,\`` のような位置ずれしたエラーになる。
 専用の診断は用意していない。
+
+## 式のアニメーション・グループ・転換 (ABI 12)
+
+設計と runtime の取り決めは `media-object-model.md`。
+
+```biwa
+// グループ: 中身の位置はグループからの相対。グループを動かせば中身が全部動く (画面の揺れ)。
+#let world = g.canvas().group(0, cx(0.0), cy(0.0))
+#let pic = world.show(Image::new("chara.png"), 1, cx(0.0), cy(-50.0), Cw::Auto, ch(85.0), Alpha::opaque()).
+    set_anchor(0.0, -50.0)     // 足元を軸にする (位置はこの点を指す)
+
+// 式のアニメーション: 縦の拡大率に 1 + 0.008 sin(2π t / 1600) を掛け続ける (呼吸)。
+#let breath = pic.animate_free_with(CanvasAnimation::new(
+    CanvasParam::ScaleY, Composite::Multiply,
+    Expr::num(1.0).add(Expr::num(0.008).mul(Expr::time().div(Expr::num(1600.0)).mul(Expr::tau()).sin())),
+    Lasting::Forever))
+#breath.get(0).unwrap().stop()   // 名指しで止める
+
+// 単色の面と合成方法
+#g.canvas().fill(Color::orange(), 4, cx(0.0), cy(0.0), cw(100.0), ch(100.0), Alpha::alpha(150)).set_blend(Blend::Multiply)
+
+// 転換: 今の画面を写し取り、次に画面を見せる点 (次の本文・#select・間と待ち) の前に、それまでに置いたものへ替わる。
+#g.transition_canvas(CanvasTransition::Crossfade(ms(800)))
+```
+
+| | |
+| --- | --- |
+| `Expr` (`std::game::animation`) | 式。`num`・`tau`・`time` (ms)・`progress` (0〜1)・`start_value`・`add`..`clamp`・`mix`・`sin`..`floor`・`ease_*`・`*_wave` |
+| `CanvasAnimation::new(param, composite, expr, lasting)` / `.delayed(d)` | 1 つのパラメータを式で動かす。`Composite` は `Replace` / `Add` / `Multiply`、`Lasting` は `For(d)` / `Forever` |
+| `CanvasObject::animate_with(..)` / `animate_free_with(..)` | 一斉に始める (presentations か、物語の進行と無関係か)。ハンドルの列を返す |
+| `CanvasAnimationHandle::stop()` | すぐ止める |
+| `CanvasHandle::group` / `fill`、`CanvasObject::show` / `fill` / `group` | グループと単色の面。`CanvasObject` の版はグループの中に置く |
+| `CanvasObject::set_blend(Blend)` / `set_anchor(x, y)` | 合成方法・軸 |
+| `Game::transition_canvas(CanvasTransition)` | `Crossfade(d)`・`Wipe(WipeDirection, d)`・`Rule(Image, ぼかし, d)` |
+
+## 間と待ち
+
+どちらも止めるのは**物語の進行** (scene の文の実行) だけで、presentations と UI は動き続ける。checkpoint ではないので
+バックログやセーブには出ず、ロードの早送りと既読を飛ばす間は止まらない。
+
+| | |
+| --- | --- |
+| `Game::pause_story_for(d)` | `d` (エンジン時計) 止める。「進む」で切り上げられる |
+| `Game::pause_story_until_presentations_end()` | presentations (`animate()`・転換・`se_play_and_pause_story` の SE) が終わるまで止める。「進む」で畳む |
+| `Game::se_play_and_pause_story(sound)` | SE を鳴らし、鳴り終わるまで止める (旧 `se_play_and_wait`) |
