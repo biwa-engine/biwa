@@ -2,7 +2,8 @@
 #
 # 2 通りの起動のしかたがある:
 #   - 手で実行 (workflow_dispatch) → nightly。ツールチェインの名前もタグも `nightly-<commit>`
-#     (コミットは先頭 12 文字。prerelease)。
+#     (コミットは先頭 12 文字。prerelease)。ビルドする OS をチェックボックスで選べる (macOS の runner が
+#     空かないときに外すなど)。外した OS は、その資産 (アーカイブ・CLI) も、ツールチェインの中の runtime も無い。
 #   - タグ `v<major>.<minor>.<patch>` の push → 版。ツールチェインの名前は `<major>.<minor>.<patch>`。
 # `biwa toolchain install` / `biwa update` / `biwa self update` と install スクリプトは、この release を見る
 # (`cli/src/manage/releases.rs`)。方針は ~/memo/biwa-toolchain-install-update.md と docs/desktop-build.md。
@@ -21,6 +22,19 @@ name: release
 
 on:
   workflow_dispatch:
+    inputs:
+      linux:
+        description: Linux (x86_64)
+        type: boolean
+        default: true
+      windows:
+        description: Windows (x86_64)
+        type: boolean
+        default: true
+      macos:
+        description: macOS (universal)
+        type: boolean
+        default: true
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
@@ -34,8 +48,15 @@ jobs:
       commit: ${{ steps.meta.outputs.commit }}
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      # ビルドする OS (JSON の配列と、空白で区切ったもの)。
+      hosts: ${{ steps.meta.outputs.hosts }}
+      host_list: ${{ steps.meta.outputs.host_list }}
     steps:
       - id: meta
+        env:
+          WINDOWS: ${{ inputs.windows }}
+          MACOS: ${{ inputs.macos }}
+          LINUX: ${{ inputs.linux }}
         run: |
           set -euo pipefail
           commit="${GITHUB_SHA::12}"
@@ -50,20 +71,41 @@ jobs:
             tag="$name"
             prerelease=true
           fi
+          # 版はいつも 3 OS すべて。nightly を手で実行したときだけ選べる (タグの push では inputs は空)。
+          hosts=()
+          if [ "$prerelease" = true ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            if [ "$WINDOWS" = true ]; then hosts+=(windows-x86_64); fi
+            if [ "$MACOS" = true ]; then hosts+=(macos-universal); fi
+            if [ "$LINUX" = true ]; then hosts+=(linux-x86_64); fi
+          else
+            hosts=(windows-x86_64 macos-universal linux-x86_64)
+          fi
+          if [ "${#hosts[@]}" -eq 0 ]; then
+            echo "::error::select at least one OS"
+            exit 1
+          fi
           {
+            echo "hosts=$(printf '%s\n' "${hosts[@]}" | jq -R . | jq -cs .)"
+            echo "host_list=${hosts[*]}"
             echo "name=$name"
             echo "tag=$tag"
             echo "commit=$commit"
             echo "version=$version"
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
-          echo "toolchain: $name (tag $tag)"
+          echo "toolchain: $name (tag $tag), hosts: ${hosts[*]}"
 
   runtime-native:
+    needs: meta
     uses: ./.github/workflows/runtime-native.yml
+    with:
+      hosts: ${{ needs.meta.outputs.hosts }}
 
   runtime-webview:
+    needs: meta
     uses: ./.github/workflows/runtime-webview.yml
+    with:
+      hosts: ${{ needs.meta.outputs.hosts }}
 
   runtime-web:
     uses: ./.github/workflows/runtime-web.yml
@@ -73,18 +115,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - host: windows-x86_64
-            os: windows-latest
-            file: biwa.exe
-          - host: macos-universal
-            os: macos-latest
-            file: biwa
-          # glibc の古い版でも動くように、なるべく古い runner でビルドする。
-          - host: linux-x86_64
-            os: ubuntu-22.04
-            file: biwa
-    runs-on: ${{ matrix.os }}
+        host: ${{ fromJSON(needs.meta.outputs.hosts) }}
+    # glibc の古い版でも動くように、Linux はなるべく古い runner でビルドする。
+    runs-on: ${{ matrix.host == 'windows-x86_64' && 'windows-latest' || matrix.host == 'macos-universal' && 'macos-latest' || 'ubuntu-22.04' }}
     defaults:
       run:
         working-directory: cli
@@ -92,6 +125,7 @@ jobs:
     env:
       # 版の release ならツールチェインの名前を版にする (cli/build.rs)。nightly では空 (名前はコミット)。
       BIWA_RELEASE_VERSION: ${{ needs.meta.outputs.version }}
+      FILE: ${{ matrix.host == 'windows-x86_64' && 'biwa.exe' || 'biwa' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -118,8 +152,8 @@ jobs:
         run: |
           cargo build --release
           mkdir -p out
-          cp target/release/${{ matrix.file }} out/
-          ./out/${{ matrix.file }} --version
+          cp "target/release/$FILE" out/
+          "./out/$FILE" --version
 
       # Apple Silicon と Intel の両方で動く universal バイナリにする。
       - name: Build (macOS universal)
@@ -137,7 +171,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: biwa-cli-${{ matrix.host }}
-          path: cli/out/${{ matrix.file }}
+          path: cli/out/${{ env.FILE }}
           if-no-files-found: error
 
   bundle:
@@ -146,6 +180,7 @@ jobs:
     env:
       NAME: ${{ needs.meta.outputs.name }}
       COMMIT: ${{ needs.meta.outputs.commit }}
+      HOSTS: ${{ needs.meta.outputs.host_list }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -154,10 +189,11 @@ jobs:
       - name: Assemble
         run: |
           set -euo pipefail
-          runtimes="native-windows-x86_64 native-macos-universal native-linux-x86_64
-                    webview-windows-x86_64 webview-macos-universal webview-linux-x86_64"
+          # ビルドした OS の runtime だけを入れる (nightly で外した OS の分は無い)。
+          runtimes=""
+          for host in $HOSTS; do runtimes="$runtimes native-$host webview-$host"; done
           mkdir -p out
-          for host in windows-x86_64 macos-universal linux-x86_64; do
+          for host in $HOSTS; do
             root="stage/$host"
             tc="$root/toolchains/$NAME"
             exe=biwa
@@ -187,7 +223,9 @@ jobs:
           done
           (cd out && sha256sum * > SHA256SUMS)
           # Linux の CLI が同じツールチェインを名乗るか確かめる (`0.1.0 (<commit>)` / `nightly-<commit>`)。
-          ./stage/linux-x86_64/toolchains/$NAME/bin/biwa --version | tee /dev/stderr | grep -qF "$COMMIT"
+          if [ -e "stage/linux-x86_64/toolchains/$NAME/bin/biwa" ]; then
+            ./stage/linux-x86_64/toolchains/$NAME/bin/biwa --version | tee /dev/stderr | grep -qF "$COMMIT"
+          fi
           ls -la out
           cat out/SHA256SUMS
 
@@ -209,6 +247,7 @@ jobs:
       NAME: ${{ needs.meta.outputs.name }}
       TAG: ${{ needs.meta.outputs.tag }}
       PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+      HOSTS: ${{ needs.meta.outputs.host_list }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -222,6 +261,9 @@ jobs:
             title="Biwa nightly $NAME"
             notes="Nightly toolchain built from $GITHUB_SHA. Install it with \`biwa toolchain install $NAME\` (or \`biwa toolchain install nightly\` for the newest nightly)."
             flags=(--prerelease --target "$GITHUB_SHA")
+            if [ "$HOSTS" != "windows-x86_64 macos-universal linux-x86_64" ]; then
+              notes="$notes Built only for: $HOSTS (the toolchain has no runtimes for the other platforms)."
+            fi
           else
             title="Biwa $NAME"
             notes="Install it with \`biwa toolchain install $NAME\`, or update with \`biwa update\`."

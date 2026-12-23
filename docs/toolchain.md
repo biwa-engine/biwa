@@ -114,6 +114,9 @@ curl / irm で取ったファイルには macOS の quarantine が付かない�
 ## 配布 (`.github/workflows/release.yml`)
 
 - 手で実行 (workflow_dispatch) → nightly。タグ `nightly-<commit>` の prerelease を作る (ツールチェインの名前もこれ)。
+  ビルドする OS (Linux・Windows・macOS) をチェックボックスで選べる (既定はすべて。macOS の runner が空かないときなどに外す)。
+  外した OS は、その資産も、ツールチェインの中のその OS 向けの runtime も無い (その OS 向けの `biwa build` はできない)。
+  版の release はいつもすべての OS。
 - タグ `v<major>.<minor>.<patch>` の push → 版の release。CLI は環境変数 `BIWA_RELEASE_VERSION` で版を名乗る (`cli/build.rs`)。
 - 資産 (`<host>` は `windows-x86_64` / `macos-universal` / `linux-x86_64`):
   - `biwa-<name>-<host>.{tar.gz,zip}`: `<home>` にそのまま展開できる形 (`bin/biwa` と `toolchains/<name>/…`)
