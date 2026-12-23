@@ -60,6 +60,14 @@ import std::game::ui::UiHandle;
 import std::game::ui::vw;
 import std::game::ui::vh;
 import std::game::canvas::Cw;
+import std::game::canvas::CanvasTransition;
+import std::game::canvas::WipeDirection;
+import std::game::canvas::CanvasAnimation;
+import std::game::canvas::CanvasParam;
+import std::game::canvas::Composite;
+import std::game::canvas::Lasting;
+import std::game::canvas::Blend;
+import std::game::animation::Expr;
 import std::game::canvas::Ch;
 import std::game::canvas::Cx::cx;
 import std::game::canvas::Cy::cy;
@@ -1002,17 +1010,21 @@ scene prologue(g: MyGame) -> MyGame {{
         "はい、そうです" => {
             「はい、そうです」を選んだね。 >>
             いいね。じゃあ、ついて来てね。 >>
+            // 画面の転換を予約する。今の画面を写し取り、次の本文の前に、それまでに置いたものへ溶けるように替わる。
+            #g.transition_canvas(CanvasTransition::Crossfade(ms(800)))
             #--> explain_details
         }
         "多分そう、部分的にそう" => {
             「多分そう、部分的にそう」を選んだね。 >>
             そこまで言うなら仕方ないなあ。
             こっちに来てね。 >>
+            #g.transition_canvas(CanvasTransition::Crossfade(ms(800)))
             #--> explain_details
         }
         "いいえ、違います" => {
             「いいえ、違います」を選んだね。 >>
             残念、終わるね。 >>
+            #g.transition_canvas(CanvasTransition::Wipe(WipeDirection::RightToLeft, ms(1000)))
         }
     }
 
@@ -1020,8 +1032,55 @@ scene prologue(g: MyGame) -> MyGame {{
 }}
 
 scene explain_details(g: MyGame) -> MyGame {{
-    // TODO: 後で足す
-    詳細を説明するシーン。 >>
+    // canvas のグループ・軸・式のアニメーション・単色の面・合成方法を見せる。
+    // 背景と立ち絵を 1 つのグループ (world) に入れる。グループを揺らせば画面全体が揺れる。
+    #let world = g.canvas().group(0, cx(0.0), cy(0.0))
+    #world.show(
+        Image::new("images/background/background-countryside.jpg"),
+        0, cx(0.0), cy(0.0), Cw::Auto, ch(100.0), Alpha::opaque())
+    // 立ち絵は足元 (下端の中央) を軸にし、その点を画面の下端に置く。
+    #let pic = world.show(
+        Image::new("images/character/biwa/josei_20_a.png"),
+        1, cx(0.0), cy(-50.0), Cw::Auto, ch(85.0), Alpha::opaque()).
+        set_anchor(0.0, -50.0)
+    // 呼吸: 縦の拡大率に 1 + 0.008 sin(2π t / 1600) を掛け続ける (足元が軸なので足は浮かない)。
+    #let breath = pic.animate_free_with(CanvasAnimation::new(
+        CanvasParam::ScaleY,
+        Composite::Multiply,
+        Expr::num(1.0).add(Expr::num(0.008).mul(Expr::time().div(Expr::num(1600.0)).mul(Expr::tau()).sin())),
+        Lasting::Forever))
+    詳しい説明の scene へ溶けるように移りました (`transition_canvas`)。
+    立ち絵はずっと息をしています (縦の拡大率に掛ける式のアニメーション)。 >>
+
+    // 呼吸 (Multiply) は残したまま、位置 (Replace) だけを動かす。
+    #pic.and().x_easeout_and(cx(22.0)).animate_for(ms(1200))
+    呼吸を続けたまま、右へ動きます。 >>
+
+    // 画面全体の揺れ: グループの x に、減衰する揺れを足す (Add)。
+    #world.animate_with(CanvasAnimation::new(
+        CanvasParam::X,
+        Composite::Add,
+        Expr::num(1.6).
+            mul(Expr::time().div(Expr::num(70.0)).mul(Expr::tau()).sin()).
+            mul(Expr::num(1.0).sub(Expr::progress())),
+        Lasting::For(ms(700))))
+    // 白い面で一瞬光る。
+    #let flash = g.canvas().fill(Color::white(), 5, cx(0.0), cy(0.0), cw(100.0), ch(100.0), Alpha::transparent())
+    #flash.alpha_then().linear_then(Alpha::alpha(220), ms(80)).linear_then(Alpha::transparent(), ms(500)).animate()
+    #g.pause_story_until_presentations_end()
+    揺れと光は、終わってから本文が出ます (`pause_story_until_presentations_end`)。 >>
+
+    // 夕方の色: 橙の面を乗算 (multiply) で重ねる。
+    #let tint = g.canvas().fill(Color::orange(), 4, cx(0.0), cy(0.0), cw(100.0), ch(100.0), Alpha::transparent()).
+        set_blend(Blend::Multiply)
+    #tint.alpha_then().linear_then(Alpha::alpha(150), ms(1500)).animate()
+    #g.pause_story_for(ms(600))
+    …………夕方になりました (乗算の面。少し間を置いてから本文が出ます)。 >>
+
+    // 呼吸を名指しで止める。
+    #breath.get(0).unwrap().stop()
+    呼吸を止めました。 >>
+    #g.transition_canvas(CanvasTransition::Wipe(WipeDirection::LeftToRight, ms(1000)))
     #endscene g
 }}
 
@@ -1050,7 +1109,7 @@ scene ending(g: MyGame) -> MyGame {{
     // コメントです
     #biwa.smile() // ここもコメント
     // チャイムが鳴り終わるまで待つ (クリックで飛ばせる)。BGM は 3 秒かけて夕方の曲へ替わる。
-    #g.se_play_and_wait(Sound::file("sounds/se/chime.wav"))
+    #g.se_play_and_pause_story(Sound::file("sounds/se/chime.wav"))
     #g.bgm_change(Sound::new("sounds/bgm/free_Tr2.mp3", Volume::db(-4.0), SoundPosition::center(), SoundLoopRange::whole()), ms(3000))
     Biwa Engine はまだ開発の途上ですが、今のところこんな感じに動作します。
     シナリオ記述言語からほとんどすべてを制御でき、自由度の高さとそれなりに良さそうな開発体験になりそうだと思っていただけたでしょうか。
@@ -1062,7 +1121,7 @@ scene ending(g: MyGame) -> MyGame {{
         animate()
     #bg.
         alpha_then().
-        sleep_then(ms(300)).
+        nothing_then(ms(300)).
         linear_then(Alpha::transparent(), ms(1200)).
         animate()
     #biwa.disappear(ms(1200))
