@@ -15,7 +15,7 @@ pub type UiId = u32;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Syscall {
     /// Message Window に content を積む。描画は始まらない。
-    ContentPushText {
+    MessagePushText {
         ui: UiId,
         text: String,
         /// 秒間何文字出るか。0 以下なら送らずに一度に出す。
@@ -33,11 +33,11 @@ pub enum Syscall {
         font: String,
     },
     /// 積まれた content を出し始める。
-    ContentFlush {
+    MessageFlush {
         ui: UiId,
     },
     /// 枠を空にする。
-    ContentClear {
+    MessageClear {
         ui: UiId,
     },
     /// イベント ([`crate::event`]) が来るまで止まり、それを返す。`mask` (`1 << kind` の和) に入るものだけを返す
@@ -267,12 +267,12 @@ impl Syscall {
     /// ログに出す短い名前 (std の import 名)。
     pub fn name(&self) -> &'static str {
         match self {
-            Self::ContentPushText { .. } => "sys_content_push_text",
-            Self::ContentFlush { .. } => "sys_content_flush",
-            Self::ContentClear { .. } => "sys_content_clear",
+            Self::MessagePushText { .. } => "sys_message_push_text",
+            Self::MessageFlush { .. } => "sys_message_flush",
+            Self::MessageClear { .. } => "sys_message_clear",
             Self::WaitEvent { .. } => "sys_timeline_wait_event",
-            Self::RevealAll { .. } => "sys_content_reveal_all",
-            Self::IsRevealing { .. } => "sys_content_is_revealing",
+            Self::RevealAll { .. } => "sys_message_reveal_all",
+            Self::IsRevealing { .. } => "sys_message_is_revealing",
             Self::CompleteSynced => "sys_timeline_complete_synced",
             Self::HasSynced => "sys_timeline_has_synced",
             Self::SetSkip { .. } => "sys_timeline_set_skip",

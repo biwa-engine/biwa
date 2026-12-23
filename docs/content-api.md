@@ -57,10 +57,10 @@ scene 本文
         │
         │ ④ syscall
         ▼
-  sys_content_push_text(text, speed, size_unit, size_value, weight, color)
-  sys_content_flush()
+  sys_message_push_text(text, speed, size_unit, size_value, weight, color)
+  sys_message_flush()
   sys_timeline_wait_click()
-  sys_content_clear()
+  sys_message_clear()
 ```
 
 ① と ② がコンパイラ、③ が std、④ がエンジンである。
@@ -258,7 +258,7 @@ lang item の検証はジェネリック引数を 2 つ要求する。
 
 ```
 // text を 1 つ積む。まだ描画しない。
-sys_content_push_text(
+sys_message_push_text(
   text: String,
   speed: f32,       // 秒間何文字出るか
   size_unit: u32,   // 0 = vw, 1 = vh
@@ -273,16 +273,16 @@ sys_content_push_text(
 // 算術で詰めると `a` が i32 の符号を跨ぐためである (段 3 の項を参照)。
 
 // 将来
-sys_content_push_image(path: String, size_unit: u32, size_value: f32);
+sys_message_push_image(path: String, size_unit: u32, size_value: f32);
 
 // 積んだものをまとめて出し始める。
-sys_content_flush();
+sys_message_flush();
 
 // 枠を空にする。
 //
 // エンジンは自分の判断でクリアしない。いつ消えるかを決めるのは std である
 // (決めたこと 2)。
-sys_content_clear();
+sys_message_clear();
 
 // クリックを待つ (既存)。
 sys_timeline_wait_click();
@@ -329,7 +329,7 @@ TypeScript 側は `Sys` の番号を足して `BiwaSyscall` の記述子を返�
 flush()  → 文字送り開始
 click    → 文字送り中なら全部出して終わり (resolve しない)
 click    → resolve する
-         → std が sys_content_clear() を呼ぶ
+         → std が sys_message_clear() を呼ぶ
 ```
 
 エンジンは「いつ消えるか」を決めない。決めるのは std である。
@@ -385,14 +385,14 @@ std に依存するすべてのパッケージも建たない。
 ```biwa
 [[lang="content_flush_and_wait"]]
 fn content_flush_and_wait[S](game: Game[S]) {
-  game.window.message_window.flush();   // sys_content_flush()
+  game.window.message_window.flush();   // sys_message_flush()
   game.window.wait();                   // sys_timeline_wait_click()
-  game.window.message_window.clear();   // sys_content_clear()
+  game.window.message_window.clear();   // sys_message_clear()
 }
 ```
 
 いまの `waitForClick` はクリックが来たときに自分で枠をクリアしているが、
-**それをやめて `sys_content_clear()` に切り出す**。
+**それをやめて `sys_message_clear()` に切り出す**。
 
 こうしておくと、将来「待つがクリアしない」API を足したくなったときに、
 変更がコンパイラと std に閉じる。エンジンには何も足さなくてよい。
@@ -502,7 +502,7 @@ wasm では `Game` が WasmGC の struct でホストから組めないので、
 
 ## 装飾をどう運ぶか (今回は見送り)
 
-元の案では `sys_content_push_text` に `flags: u32` を持たせ、
+元の案では `sys_message_push_text` に `flags: u32` を持たせ、
 italic や影付けをビットで表していた。**今回は `flags` も入れない。**
 
 理由は、装飾が 2 種類に割れて、`flags` が効くのは片方だけだからである。
@@ -525,11 +525,11 @@ italic や影付けをビットで表していた。**今回は `flags` も入�
 - **ワイヤは `flags`、Biwa 側は `Vec[TextDecoration]`**。
   真偽値はビットに畳み、引数を持つものは syscall の引数を足して運ぶ。
   Biwa 側の enum は std に閉じているので増やすのが安い
-- **属性を別の syscall で積む** (`sys_content_set_attr(kind, a, b, c)` を
+- **属性を別の syscall で積む** (`sys_message_set_attr(kind, a, b, c)` を
   push の前に並べる)。引数を持つ装飾まで一様に扱えるが、
   「次の push に効く」という状態を持つ約束になり、syscall が増える
 - **content をハンドルとして組み立てる**
-  (`h = sys_content_new_text(..)`, `sys_content_set_shadow(h, ..)`, `sys_content_push(h)`)。
+  (`h = sys_message_new_text(..)`, `sys_message_set_shadow(h, ..)`, `sys_message_push(h)`)。
   もっとも拡張に強いが、ハンドルの寿命の管理が要る
 
 ## 段階分け (案)
@@ -718,7 +718,7 @@ fn content_push[C: Into[Content], S](game: Game[S], content: C) {
 こうすると **Window API は設定という概念を持たない**。
 `Window` はサードパーティも叩く低レベル層なので、
 そこに `Config` を通すと「設定を見る層」が 2 つになる。
-`Content` (相対値) を知るのは `std::game::content` だけ、
+`Content` (相対値) を知るのは `std::game::message` だけ、
 `Window` から下は絶対値だけ、という切り分けにした。
 
 ### 色は 4 引数で渡す
@@ -789,7 +789,7 @@ clear()  → 枠を空にする
 「待つが消さない」API を将来足すときに、
 変更がコンパイラと std に閉じるようにするための切り分けである (決めたこと 2)。
 
-wasm 経路では `sys_content_flush` を `FLUSH_AFTER_CAST` に入れる必要は無い。
+wasm 経路では `sys_message_flush` を `FLUSH_AFTER_CAST` に入れる必要は無い。
 直後の `sys_timeline_wait_click` が `call` で、`call` は溜めてある cast を必ず先に流すからである。
 flush だけして待たない API が出てきたら足すこと。
 
@@ -904,7 +904,7 @@ renderer.app.ticker.add((ticker) => {
 
 段 3 で `TextContent` が色・大きさ・太さ・速度を持ち、
 段 4 でそれがエンジンまで通った。装飾 API はその上に乗るだけで、
-**足したのは `std::game::content` の関数だけ**である。
+**足したのは `std::game::message` の関数だけ**である。
 lang item も syscall も増えていない。
 
 ```biwa
@@ -970,7 +970,7 @@ fn scale_size(content: Content, mul: Float) -> Content {
 
 ### `italic` はまだ出せない
 
-`sys_content_push_text` は italic を運んでいない。
+`sys_message_push_text` は italic を運んでいない。
 真偽値の装飾だけを `flags` で先に通すこともできるが、
 縁取りや影のような**引数を持つ装飾**がすぐ来るので、
 そこをまとめて決めるまで見送っている
@@ -990,7 +990,7 @@ fn scale_size(content: Content, mul: Float) -> Content {
 `fonted` を付けない部分は MessageArea (とその祖先、Window まで) の `text_font` を受け継ぐ
 (`ui-api.md` のフォント)。入れ子にすると色・太さと同じく外側が勝つ。
 
-使う側が `import std::game::content::red;` のように取り込む。
+使う側が `import std::game::message::red;` のように取り込む。
 埋め込み式は普通の式なので、名前解決も普通に働く。
 
 装飾ではないが、同じモジュールに `endl()` (改行 1 つだけの content) がある。

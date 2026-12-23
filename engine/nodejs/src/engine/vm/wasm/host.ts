@@ -7,9 +7,9 @@
 import { setSkip } from "../../api/skip";
 import { completeSynced, hasSynced, isRevealing, revealAll, waitEvent } from "../../api/event";
 import {
-  clearContent,
-  flushContent,
-  pushContentText,
+  clearMessage,
+  flushMessage,
+  pushMessageText,
 } from "../../api/message";
 import {
   addTransition,
@@ -74,7 +74,7 @@ type SyscallHandler = (...args: never[]) => unknown;
  */
 function createHandlers(): Record<string, SyscallHandler> {
   return {
-    sys_content_push_text: (
+    sys_message_push_text: (
       uiId: number,
       text: string,
       speed: number,
@@ -87,7 +87,7 @@ function createHandlers(): Record<string, SyscallHandler> {
       a: number,
       font: string,
     ) =>
-      pushContentText(
+      pushMessageText(
         uiId,
         text,
         speed,
@@ -101,15 +101,15 @@ function createHandlers(): Record<string, SyscallHandler> {
         font,
       ),
 
-    sys_content_flush: (uiId: number) => flushContent(uiId),
+    sys_message_flush: (uiId: number) => flushMessage(uiId),
 
-    sys_content_clear: (uiId: number) => clearContent(uiId),
+    sys_message_clear: (uiId: number) => clearMessage(uiId),
 
     sys_timeline_wait_event: (timeoutMs: number, mask: number) => waitEvent(timeoutMs, mask),
     sys_timeline_complete_synced: () => completeSynced(),
     sys_timeline_has_synced: () => hasSynced(),
-    sys_content_reveal_all: (uiId: number) => revealAll(uiId),
-    sys_content_is_revealing: (uiId: number) => isRevealing(uiId),
+    sys_message_reveal_all: (uiId: number) => revealAll(uiId),
+    sys_message_is_revealing: (uiId: number) => isRevealing(uiId),
     sys_timeline_set_skip: (on: number) => setSkip(on !== 0),
 
     sys_canvas_object_create: (

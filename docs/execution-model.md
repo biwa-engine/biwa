@@ -305,7 +305,7 @@ wasm では scene も普通の関数として出力される。generator は Typ
 エンジン API は**ホスト関数の import**になる。
 
 ```wat
-(import "biwa:engine" "sys_content_flush" (func $sys_content_flush))
+(import "biwa:engine" "sys_message_flush" (func $sys_message_flush))
 (import "biwa:engine" "sys_timeline_wait_click"          (func $sys_timeline_wait_click))
 ```
 
@@ -350,7 +350,7 @@ E の後半 (JSPI) を採らなかった理由:
 
 | 名前空間      | 名前                         | 区分         | 実行される場所                         |
 | ------------- | ---------------------------- | ------------ | -------------------------------------- |
-| `biwa:engine` | `sys_content_push_text` ほか | 積んで返る   | Main (文字列は Worker で UTF-8 を復号) |
+| `biwa:engine` | `sys_message_push_text` ほか | 積んで返る   | Main (文字列は Worker で UTF-8 を復号) |
 | `biwa:engine` | `sys_timeline_wait_click`    | **中断する** | Main                                   |
 | `biwa:engine` | `sys_canvas_object_create`   | 積んで返る   | Main (id の採番のみ Worker)            |
 
@@ -385,7 +385,7 @@ src/engine/vm/wasm/
 ```
 
 syscall の実装 (`api/message.ts` / `api/image.ts`) は TypeScript 経路と共有している。
-違うのは輸送路だけで、`pushContentText` も `waitForClick` も両方から呼ばれる。
+違うのは輸送路だけで、`pushMessageText` も `waitForClick` も両方から呼ばれる。
 
 かつては `biwa dev --target <wasm|typescript>` で切り替わった。いまの `biwa` は wasm だけを扱い、
 TypeScript (deprecated) を読み込む経路は無い (2026-11-07)。

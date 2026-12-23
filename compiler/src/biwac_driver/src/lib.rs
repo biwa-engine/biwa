@@ -1498,7 +1498,7 @@ mod tests {
         );
         // ホスト関数の import 名は std のソースが決めている。
         assert!(
-            wat.contains("(import \"biwa:engine\" \"sys_content_push_text\""),
+            wat.contains("(import \"biwa:engine\" \"sys_message_push_text\""),
             "{wat}"
         );
         // 単相化されているので、同じ struct の複数の実体が別々の型になる。

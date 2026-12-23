@@ -54,17 +54,17 @@ export type SyscallKind =
 export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   // Content API の 3 つは第一引数が出力先の MessageArea の ui_id。
   /** Message Window に content を積む。描画は始まらない。 */
-  sys_content_push_text: "cast",
+  sys_message_push_text: "cast",
   /** 積まれた content を出し始める。 */
-  sys_content_flush: "cast",
+  sys_message_flush: "cast",
   /** 枠を空にする。時機を決めるのは std であってエンジンではない。 */
-  sys_content_clear: "cast",
+  sys_message_clear: "cast",
   /** クリックが来るまで止まる。 */
   sys_timeline_wait_event: "call",
   sys_timeline_complete_synced: "call",
   sys_timeline_has_synced: "call",
-  sys_content_reveal_all: "call",
-  sys_content_is_revealing: "call",
+  sys_message_reveal_all: "call",
+  sys_message_is_revealing: "call",
   sys_timeline_set_skip: "cast",
 
   /** canvas にオブジェクトを置く。id を返すが、止まらない。 */
@@ -171,7 +171,7 @@ export const ALLOC_SPACE: Record<string, string> = {
  */
 export const STRING_ARGS: Record<string, readonly number[]> = {
   // text と font。
-  sys_content_push_text: [1, 11],
+  sys_message_push_text: [1, 11],
   sys_canvas_object_create: [1],
   sys_sound_object_create: [0],
   sys_sound_preload: [0],
@@ -201,6 +201,6 @@ export const FLUSH_AFTER_CAST: ReadonlySet<string> = new Set([
   "sys_timeline_fire",
 ]);
 
-// NOTE: `sys_content_flush` はここに要らない。直後に `sys_timeline_wait_event` が来て、
+// NOTE: `sys_message_flush` はここに要らない。直後に `sys_timeline_wait_event` が来て、
 // `call` は必ず溜めてある cast を先に流すためである (`bridge.ts`)。
 // 「flush はするが待たない」API を std が持ったら、ここに足すこと。

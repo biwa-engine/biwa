@@ -16,7 +16,7 @@
 
 pub mod automation;
 pub mod canvas;
-pub mod content;
+pub mod message;
 pub mod draw;
 pub mod engine;
 pub mod geometry;

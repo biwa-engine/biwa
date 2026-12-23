@@ -584,7 +584,7 @@ fn define_sound(linker: &mut Linker<HostState>) -> Result<()> {
 fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
     linker.func_wrap(
         ENGINE,
-        "sys_content_push_text",
+        "sys_message_push_text",
         |mut caller: Caller<'_, HostState>,
          ui: i32,
          text_ptr: i32,
@@ -603,7 +603,7 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
             traced(&mut caller, |caller| {
                 let text = read_str(caller, text_ptr, text_len)?;
                 let font = read_str(caller, font_ptr, font_len)?;
-                caller.data_mut().cast(Syscall::ContentPushText {
+                caller.data_mut().cast(Syscall::MessagePushText {
                     ui: ui as u32,
                     text,
                     speed,
@@ -622,25 +622,25 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
     )?;
     linker.func_wrap(
         ENGINE,
-        "sys_content_flush",
+        "sys_message_flush",
         |mut caller: Caller<'_, HostState>, ui: i32| {
             traced(&mut caller, |c| {
-                c.data_mut().cast(Syscall::ContentFlush { ui: ui as u32 })
+                c.data_mut().cast(Syscall::MessageFlush { ui: ui as u32 })
             });
         },
     )?;
     linker.func_wrap(
         ENGINE,
-        "sys_content_clear",
+        "sys_message_clear",
         |mut caller: Caller<'_, HostState>, ui: i32| {
             traced(&mut caller, |c| {
-                c.data_mut().cast(Syscall::ContentClear { ui: ui as u32 })
+                c.data_mut().cast(Syscall::MessageClear { ui: ui as u32 })
             });
         },
     )?;
     linker.func_wrap(
         ENGINE,
-        "sys_content_reveal_all",
+        "sys_message_reveal_all",
         |mut caller: Caller<'_, HostState>, ui: i32| -> Result<i32> {
             traced(&mut caller, |c| {
                 c.data_mut().call_int(Syscall::RevealAll { ui: ui as u32 })
@@ -649,7 +649,7 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
     )?;
     linker.func_wrap(
         ENGINE,
-        "sys_content_is_revealing",
+        "sys_message_is_revealing",
         |mut caller: Caller<'_, HostState>, ui: i32| -> Result<i32> {
             traced(&mut caller, |c| {
                 c.data_mut()

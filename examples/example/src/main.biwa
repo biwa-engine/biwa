@@ -6,7 +6,7 @@ import std::game::Game;
 import std::game::config::Config;
 import std::game::config::DeveloperConfig;
 import std::game::Character;
-import std::game::content::ContentSpeed;
+import std::game::message::ContentSpeed;
 import std::game::sound::Sound;
 import std::game::sound::Volume;
 import std::game::sound::SoundPosition;
@@ -67,19 +67,19 @@ import std::game::canvas::Cw::cw;
 import std::game::canvas::Ch::ch;
 
 // 装飾 API。埋め込み式で使うので、 import する。
-import std::game::content::red;
-import std::game::content::green;
-import std::game::content::silver;
-import std::game::content::aqua;
-import std::game::content::gray;
-import std::game::content::white;
-import std::game::content::yellow;
-import std::game::content::orange;
-import std::game::content::bold;
-import std::game::content::big;
-import std::game::content::slow;
-import std::game::content::fonted;
-import std::game::content::endl;
+import std::game::message::red;
+import std::game::message::green;
+import std::game::message::silver;
+import std::game::message::aqua;
+import std::game::message::gray;
+import std::game::message::white;
+import std::game::message::yellow;
+import std::game::message::orange;
+import std::game::message::bold;
+import std::game::message::big;
+import std::game::message::slow;
+import std::game::message::fonted;
+import std::game::message::endl;
 
 [[serialize]]
 struct MyGameState {}

@@ -47,7 +47,7 @@ API によっては完了までブロックし、API によっては処理を積
 エンジン API はホスト関数の import になる。
 
 ```wat
-(import "biwa:engine" "sys_content_flush" (func $sys_content_flush))
+(import "biwa:engine" "sys_message_flush" (func $sys_message_flush))
 (import "biwa:engine" "sys_timeline_wait_click"          (func $sys_timeline_wait_click))
 ```
 
@@ -75,7 +75,7 @@ src/engine/api/
 
 | import                                          | 区分         | 実行される場所                    |
 | ----------------------------------------------- | ------------ | --------------------------------- |
-| `biwa:engine` `sys_content_push_text` ほか      | 積んで返る   | Main                              |
+| `biwa:engine` `sys_message_push_text` ほか      | 積んで返る   | Main                              |
 | `biwa:engine` `sys_timeline_wait_click`                        | **中断する** | Main                              |
 | `biwa:engine` `sys_canvas_object_create`               | 積んで返る   | Main (id の採番のみ Worker)       |
 | `biwa:engine` `sys_canvas_object_add_transition` ほか         | 積んで返る   | Main                              |
@@ -160,7 +160,7 @@ src/
 ## Message Window と Content API
 
 scene の生テキストと `$` の埋め込み式は、std の `Content` を経て
-`sys_content_push_text` としてエンジンに届く。
+`sys_message_push_text` としてエンジンに届く。
 設計と決めごとは [`docs/content-api.md`](../../docs/content-api.md) にある。
 
 - 出力先は UI Element `MessageArea` で、Content API の syscall は第一引数の
@@ -169,7 +169,7 @@ scene の生テキストと `$` の埋め込み式は、std の `Content` を経
 - 届く値は**すべて解決済みの絶対値**である。速度・大きさ・色の設定は
   `Game` が持ち、std が潰してから渡す。**エンジンは設定を知らない**
 - `push` は積むだけで何も起きない。`flush` で初めて文字送りが始まる
-- **枠をクリアするのはエンジンの判断ではない。** `sys_content_clear` が来たときだけ消す。
+- **枠をクリアするのはエンジンの判断ではない。** `sys_message_clear` が来たときだけ消す。
   いまは std の `content_flush_and_wait()` がクリック待ちから戻った直後に呼ぶ
 - 断片は最初から全文を DOM に入れ、まだ出ていない分を `visibility: hidden` で隠す。
   `textContent` を伸ばす形にすると、折り返しが変わって既に出ている行までずれる

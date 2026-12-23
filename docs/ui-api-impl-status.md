@@ -115,7 +115,7 @@ fn sys_ui_push_child(parent: u32, child: u32);                 // cast
   - 数値系: `Width=0, Height=1, MarginLeft/Right/Top/Bottom=2..5, PaddingLeft/Right/Top/Bottom=6..9, BackgroundColor=10, Column=11`
   - 文字列系: `PageId=100, OnClickLink=101`
   - `Width`/`Height`/`Margin*`/`Padding*` は `val_u1`=単位(`Unit.Vw/Vh/Percent`)・`val_f`=値 の組で運ぶ。`val_i1`/`val_i2` は今のところ使う property が無いが (符号付きの位置指定などを見越して) syscall のシグネチャには残してある。
-  - `BackgroundColor` は `val_u1..val_u4` に r/g/b/a (0〜255) をそのまま積む。1 語にパックしないのは `sys_content_push_text` の color 引数と同じ理由 (biwa にビット演算が無く、算術で詰めると `a` が符号を跨ぐ)。
+  - `BackgroundColor` は `val_u1..val_u4` に r/g/b/a (0〜255) をそのまま積む。1 語にパックしないのは `sys_message_push_text` の color 引数と同じ理由 (biwa にビット演算が無く、算術で詰めると `a` が符号を跨ぐ)。
 - **`PageId` / `OnClickLink` の追加**: md のProperty表には無いが、Page の識別と Link の遷移先指定に必須なため、文字列系 property として実装した (structural な property として扱う)。
 - **Window の直接マウント**: Window は誰の子にもならない (mdにもpush先が無い) ため、`sys_ui_create` の時点で UI 用 DOM 層のルートに直接マウントする。複数 Window を作った場合は両方ルートにマウントされ重なって表示される (非対応というより「未定義動作」に近い扱いで、Phase1 では単一 Window を前提とする)。
 - **Page の初期表示**: 「最初に Window (実際には Window 直下) へ push された Page」が自動的に表示され、以降は Link の `on_click_link` が一致する `page_id` を持つ Page だけを表示する (他は `display: none`)。切替に演出は無い (即切り替え)。md には `scene_page_id` による scene 起動が書かれているが、[スコープ確定](#0-スコープ確定)の通り Phase1 では未実装。
@@ -756,7 +756,7 @@ TS 側の追従は後回しにしてよい (TS の経路が壊れる場合も明
   引数は素の `Uint` にして **0 を「無し」** とする (ui_id は 1 から振られるので 0 は空いている)。
   Page に `canvas` / `message_area` が設定されていない場合を表すのに使う。
 - `Game::new(window: GameWindow, name, characters, states, config)`。
-- Content API の syscall (`sys_content_push_text` / `flush` / `clear`) の第一引数を ui_id にし、
+- Content API の syscall (`sys_message_push_text` / `flush` / `clear`) の第一引数を ui_id にし、
   `content.biwa` は `game.window.message_area` から ui_id を取って呼ぶ。
   `message_area` が `None` のときの扱い (panic か無視か) はここで決める。
   `sys_wait` はクリック待ちであり出力先を持たないので変えない。
@@ -772,7 +772,7 @@ TS 側の追従は後回しにしてよい (TS の経路が壊れる場合も明
 - ホスト向けラッパー `game_window_new_for_host(canvas_id, message_area_id)`
   (`[[host_export="__biwa_std_game_window_new"]]`) は 0 を `None` に読み替える (`ui_id_or_none`)。
 - `Game::new(window, name, characters, states, config)`。
-- Content syscall (`sys_content_push_text` / `flush` / `clear`) の第一引数を ui_id に
+- Content syscall (`sys_message_push_text` / `flush` / `clear`) の第一引数を ui_id に
   (TS / wasm の native と wasm の import 宣言)。
 - **`message_area` が `None` のとき**: `content.biwa` の `message_area_of()` が
   `Option::unwrap` で止める (`abort` → wasm では trap)。出力先の無いテキストを黙って捨てるより、

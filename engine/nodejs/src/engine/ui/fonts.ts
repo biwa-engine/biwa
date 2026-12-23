@@ -1,5 +1,5 @@
 /**
- * フォントの候補の列 (`text_font` property と `sys_content_push_text` の `font`) と、同梱したフォントの読み込み。
+ * フォントの候補の列 (`text_font` property と `sys_message_push_text` の `font`) と、同梱したフォントの読み込み。
  *
  * 値は std (`library/std/src/game/runtime/font.biwa`) が作る文字列で、CSS の font-family の文字列ではない。
  *

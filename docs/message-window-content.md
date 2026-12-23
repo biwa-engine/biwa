@@ -39,9 +39,9 @@ fn foo(g: MyGame) -> MyGame {
 }
 ```
 
-このAPIは `std::game::content` で実装が進められている。
+このAPIは `std::game::message` で実装が進められている。
 
-1 〜 3 のそれぞれのように、pushされるべき値は`std::game::content::Content` 型に変換可能である必要がある。
+1 〜 3 のそれぞれのように、pushされるべき値は`std::game::message::Content` 型に変換可能である必要がある。
 特に、生のノベルテキスト文字列は`std::string::String`でよいが、
 埋め込み式によって返る値は`$(player.hp)`のように数値の可能性もあれば、
 `$blue(bold(italic("琵琶")))`のように Content API を経由してすでに`Content`型になっている場合もある。
@@ -90,7 +90,7 @@ fn red[C: Into[Content]](content: C) -> Content {
 (当初の案。いまの形は `content-api.md` の「エンジンの syscall」。`font` はフォントの候補の列になった)
 
 ```
-fn sys_content_push_text(
+fn sys_message_push_text(
   message: String,
   font: String,
   size: u32, // 文字の高さ?
@@ -100,9 +100,9 @@ fn sys_content_push_text(
   flags: u32, // その他フラグ? 斜体か、影を付けるかなど?
 );
 
-fn sys_content_push_image(path: String);
+fn sys_message_push_image(path: String);
 
-fn sys_content_flush();
+fn sys_message_flush();
 
 fn sys_timeline_wait_click(); // 既存
 ```

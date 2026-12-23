@@ -125,7 +125,7 @@ export function waitEvent(timeoutMs: number, mask: number): Promise<WaitedEvent>
   });
 }
 
-/** syscall `sys_content_reveal_all` の実装。 */
+/** syscall `sys_message_reveal_all` の実装。 */
 export function revealAll(uiId: number): number {
   const box = engine().ui.messageArea(uiId);
   const was = box?.skip() ?? false;
@@ -133,7 +133,7 @@ export function revealAll(uiId: number): number {
   return was ? 1 : 0;
 }
 
-/** syscall `sys_content_is_revealing` の実装。 */
+/** syscall `sys_message_is_revealing` の実装。 */
 export function isRevealing(uiId: number): number {
   return engine().ui.isRevealing(uiId) ? 1 : 0;
 }
@@ -154,7 +154,7 @@ export function hasSynced(): number {
   return engine().objects.anySync() ? 1 : 0;
 }
 
-/** MessageArea に出し始めた (`sys_content_flush`)。文字送りが終わったら Notify を出す。 */
+/** MessageArea に出し始めた (`sys_message_flush`)。文字送りが終わったら Notify を出す。 */
 export function revealStarted(uiId: number): void {
   revealing.add(uiId);
   checkFinished();

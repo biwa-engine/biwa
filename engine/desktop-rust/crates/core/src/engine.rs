@@ -11,7 +11,7 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use crate::canvas::Canvas;
-use crate::content::{Fragment, MessageContent, SizeUnit};
+use crate::message::{Fragment, MessageContent, SizeUnit};
 use crate::draw::{DrawItem, DrawList, RoundedMask};
 use crate::event::{self, CallValue, Event};
 use crate::font::{FontStack, SharedFontStack};
@@ -197,7 +197,7 @@ impl Engine {
 
     fn apply_inner(&mut self, syscall: Syscall) -> Result<(), UiError> {
         match syscall {
-            Syscall::ContentPushText {
+            Syscall::MessagePushText {
                 ui,
                 text,
                 speed,
@@ -223,7 +223,7 @@ impl Engine {
                     font,
                 });
             }
-            Syscall::ContentFlush { ui } => {
+            Syscall::MessageFlush { ui } => {
                 let skip = self.skip;
                 let content = self.content_mut(ui)?;
                 content.flush();
@@ -247,7 +247,7 @@ impl Engine {
                     self.fast_forward();
                 }
             }
-            Syscall::ContentClear { ui } => self.content_mut(ui)?.clear(),
+            Syscall::MessageClear { ui } => self.content_mut(ui)?.clear(),
 
             Syscall::CreateObject {
                 id,
@@ -1595,7 +1595,7 @@ mod tests {
     }
 
     fn push(e: &mut Engine, text: &str, speed: f32) {
-        e.apply(Syscall::ContentPushText {
+        e.apply(Syscall::MessagePushText {
             ui: 4,
             text: text.into(),
             speed,
@@ -1623,7 +1623,7 @@ mod tests {
     fn reveals_glyphs_over_time() {
         let mut e = engine_with_scene();
         push(&mut e, "abcd", 10.0);
-        e.apply(Syscall::ContentFlush { ui: 4 }).unwrap();
+        e.apply(Syscall::MessageFlush { ui: 4 }).unwrap();
         assert_eq!(glyph_count(&mut e), 0);
         e.update(250.0);
         assert_eq!(glyph_count(&mut e), 2);
@@ -1648,7 +1648,7 @@ mod tests {
         })
         .unwrap();
         push(&mut e, "ab", 0.0);
-        e.apply(Syscall::ContentFlush { ui: 4 }).unwrap();
+        e.apply(Syscall::MessageFlush { ui: 4 }).unwrap();
         e.update(0.0);
         let list = e.frame(Viewport::new(1280.0, 720.0, 2.0), &mut Mono, &mut Full);
         // canvas (切り取りの範囲だけ) の上に、背景が先 (下)、文字が後 (上)。HiDPI では物理ピクセルに直っている。
@@ -1850,7 +1850,7 @@ mod tests {
     fn reveal_is_completed_on_request_and_its_end_is_notified() {
         let mut e = engine_with_scene();
         push(&mut e, "abcd", 1.0);
-        e.apply(Syscall::ContentFlush { ui: 4 }).unwrap();
+        e.apply(Syscall::MessageFlush { ui: 4 }).unwrap();
         assert_eq!(
             e.begin_call(&Syscall::IsRevealing { ui: 4 }),
             CallStatus::Done
@@ -2407,7 +2407,7 @@ mod tests {
     #[test]
     fn content_to_non_message_area_is_an_error() {
         let mut e = engine_with_scene();
-        assert!(e.apply(Syscall::ContentFlush { ui: 3 }).is_err());
+        assert!(e.apply(Syscall::MessageFlush { ui: 3 }).is_err());
     }
 
     #[test]

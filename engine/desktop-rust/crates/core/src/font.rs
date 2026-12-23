@@ -1,4 +1,4 @@
-//! フォントの候補の列 (`text_font` property と `sys_content_push_text` の `font`)。
+//! フォントの候補の列 (`text_font` property と `sys_message_push_text` の `font`)。
 //!
 //! std (`library/std/src/game/runtime/font.biwa`) が作る文字列を解析する。CSS の font-family の文字列ではない。
 //!
