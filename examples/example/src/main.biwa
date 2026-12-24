@@ -1,6 +1,12 @@
 import std::string::String;
 import std::collections::Vec;
+import std::collections::Vec::vec;
 import std::convert::Into;
+import std::fmt::format;
+import std::ops::Eq;
+import std::option::Option;
+import std::option::Option::Some;
+import std::option::Option::None;
 import std::time::Duration::ms;
 import std::game::Game;
 import std::game::config::Config;
@@ -18,7 +24,6 @@ import std::game::color::Alpha;
 import std::game::font::Font;
 import std::game::font::FontFamily;
 import std::game::ui::UiElement;
-import std::collections::Vec::vec;
 import std::game::ui::Window;
 import std::game::ui::Page;
 import std::game::ui::ScenePage;
@@ -39,13 +44,6 @@ import std::game::ui::UiStyle;
 import std::game::ui::UiState;
 import std::game::ui::UiTransition;
 import std::game::ui::UiEasing;
-import std::game::save::SaveData;
-import std::game::save::CheckpointRecord;
-import std::fmt::format;
-import std::ops::Eq;
-import std::option::Option;
-import std::option::Option::Some;
-import std::option::Option::None;
 import std::game::ui::percent;
 import std::game::ui::Checkbox;
 import std::game::ui::RadioGroup;
@@ -59,6 +57,8 @@ import std::game::ui::ScrollAnchor;
 import std::game::ui::UiHandle;
 import std::game::ui::vw;
 import std::game::ui::vh;
+import std::game::save::SaveData;
+import std::game::save::CheckpointRecord;
 import std::game::canvas::Cw;
 import std::game::canvas::CanvasTransition;
 import std::game::canvas::WipeDirection;
@@ -73,6 +73,8 @@ import std::game::canvas::Cx::cx;
 import std::game::canvas::Cy::cy;
 import std::game::canvas::Cw::cw;
 import std::game::canvas::Ch::ch;
+import std::game::canvas::Ox::ox;
+import std::game::canvas::Oy::oy;
 
 // 装飾 API。埋め込み式で使うので、 import する。
 import std::game::message::red;
@@ -1042,7 +1044,7 @@ scene explain_details(g: MyGame) -> MyGame {{
     #let pic = world.show(
         Image::new("images/character/biwa/josei_20_a.png"),
         1, cx(0.0), cy(-50.0), Cw::Auto, ch(85.0), Alpha::opaque()).
-        set_anchor(0.0, -50.0)
+        set_anchor(ox(0.0), oy(-50.0))
     // 呼吸: 縦と横の拡大率に 1 + 0.005 sin(2π t / 4000) を掛け続ける (足元が軸なので足は浮かない)。
     #let breathing = Expr::num(1.0).add(Expr::num(0.005).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(4000.0)))))
     #let breath = pic.animate_free_with(
