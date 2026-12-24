@@ -85,8 +85,8 @@ struct CanvasObject {
     canvas: UiId,
     parent: Option<UiId>,
     kind: Kind,
-    layer: i32,
-    /// 作られた順。同じ層の中の前後になる。
+    z_index: i32,
+    /// 作られた順。同じ z_index の中の前後になる。
     order: u64,
     blend: Blend,
     /// 消える予定の時刻。
@@ -197,11 +197,11 @@ impl Canvas {
         canvas: UiId,
         parent: Option<UiId>,
         image: ImageHandle,
-        layer: i32,
+        z_index: i32,
         values: Placement,
         natural: Option<(u32, u32)>,
     ) -> Result<(), String> {
-        self.insert(id, canvas, parent, Kind::Image { image, natural, auto_size_resolved: false }, layer, values)
+        self.insert(id, canvas, parent, Kind::Image { image, natural, auto_size_resolved: false }, z_index, values)
     }
 
     /// 単色の面を置く。
@@ -211,10 +211,10 @@ impl Canvas {
         canvas: UiId,
         parent: Option<UiId>,
         color: Color,
-        layer: i32,
+        z_index: i32,
         values: Placement,
     ) -> Result<(), String> {
-        self.insert(id, canvas, parent, Kind::Color(color), layer, values)
+        self.insert(id, canvas, parent, Kind::Color(color), z_index, values)
     }
 
     /// グループを置く (`w` / `h` は使わない)。
@@ -223,10 +223,10 @@ impl Canvas {
         id: UiId,
         canvas: UiId,
         parent: Option<UiId>,
-        layer: i32,
+        z_index: i32,
         values: Placement,
     ) -> Result<(), String> {
-        self.insert(id, canvas, parent, Kind::Group, layer, values)
+        self.insert(id, canvas, parent, Kind::Group, z_index, values)
     }
 
     fn insert(
@@ -235,7 +235,7 @@ impl Canvas {
         canvas: UiId,
         parent: Option<UiId>,
         kind: Kind,
-        layer: i32,
+        z_index: i32,
         values: Placement,
     ) -> Result<(), String> {
         if self.objects.contains_key(&id) {
@@ -250,7 +250,7 @@ impl Canvas {
         }
         let order = self.next_order;
         self.next_order += 1;
-        self.objects.insert(id, CanvasObject { canvas, parent, kind, layer, order, blend: Blend::Normal, delete_at: None });
+        self.objects.insert(id, CanvasObject { canvas, parent, kind, z_index, order, blend: Blend::Normal, delete_at: None });
         for (param, value) in values.into_iter().enumerate() {
             self.params.define(id, param as u8, value);
         }
@@ -521,7 +521,7 @@ impl Canvas {
     }
 }
 
-/// `canvas` の木を描く。上の層 (グループの外) から、層と作った順に並べる。
+/// `canvas` の木を描く。兄弟を (z_index, 作った順) に並べ、グループの中身はグループの位置にまとめて描く。
 fn draw_tree(objects: &BTreeMap<UiId, CanvasObject>, values: &dyn Values, canvas: UiId, area: Rect, out: &mut Vec<DrawItem>) {
     let unit = (f64::from(area.width) / 100.0, f64::from(area.height) / 100.0);
     let origin = Affine::translate(
@@ -545,7 +545,7 @@ fn draw_children(
 ) {
     let mut ids: Vec<UiId> =
         objects.iter().filter(|(_, o)| o.canvas == canvas && o.parent == parent).map(|(id, _)| *id).collect();
-    ids.sort_by_key(|id| (objects[id].layer, objects[id].order));
+    ids.sort_by_key(|id| (objects[id].z_index, objects[id].order));
     for id in ids {
         let object = &objects[&id];
         let v = |p: Param| values.value(id, p);
@@ -754,7 +754,7 @@ mod tests {
     }
 
     #[test]
-    fn not_drawn_until_loaded_and_sorted_by_layer() {
+    fn not_drawn_until_loaded_and_sorted_by_z_index() {
         let mut c = Canvas::default();
         c.create_image(1, 100, None, ImageHandle(1), 2, [0.0, 0.0, 10.0, 10.0, 255.0, 0.0], None).unwrap();
         c.create_image(2, 100, None, ImageHandle(2), 0, [0.0, 0.0, 10.0, 10.0, 255.0, 0.0], Some((1, 1))).unwrap();

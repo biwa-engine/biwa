@@ -39,7 +39,7 @@ export interface TransitionView {
 export class CanvasSurface {
   private readonly app = new Application();
   private readonly element: HTMLElement;
-  private readonly layers = new Map<number, Container>();
+  private readonly roots = new Map<number, Container>();
   private readonly observer: ResizeObserver;
   /** `init` が終わって描けるようになったか。 */
   private ready = false;
@@ -109,19 +109,19 @@ export class CanvasSurface {
   }
 
   /**
-   * レイヤーを引く。無ければ作る。
+   * canvas の直下のオブジェクトを入れる Container を引く。無ければ作る。
    *
-   * `create_object` の layer index はこの描画先の中での前後である。
-   * 意味づけ (背景・立ち絵・前景) は std の仕事なので、ここには持たない。
+   * `z_index` (同じ親の中での前後) ごとに 1 つあり、z_index の順に重なる。同じ z_index の中は置いた順。
+   * グループの中の前後はグループの Container の `zIndex` で決まる (`CanvasObjects.insert`)。
    */
-  layer(index: number): Container {
-    const found = this.layers.get(index);
+  root(zIndex: number): Container {
+    const found = this.roots.get(zIndex);
     if (found !== undefined) return found;
 
     const container = new Container();
-    container.zIndex = index;
+    container.zIndex = zIndex;
     this.app.stage.addChild(container);
-    this.layers.set(index, container);
+    this.roots.set(zIndex, container);
     return container;
   }
 
@@ -159,7 +159,7 @@ export class CanvasSurface {
   private renderLayersTo(target: RenderTexture): void {
     const overlayVisible = this.overlay.visible;
     this.overlay.visible = false;
-    for (const layer of this.layers.values()) layer.visible = true;
+    for (const root of this.roots.values()) root.visible = true;
     this.app.renderer.render({ container: this.app.stage, target, clear: true });
     this.overlay.visible = overlayVisible;
   }
@@ -182,14 +182,14 @@ export class CanvasSurface {
       this.showOverlay(this.frozen, []);
     } else {
       this.overlay.visible = false;
-      for (const layer of this.layers.values()) layer.visible = true;
+      for (const root of this.roots.values()) root.visible = true;
     }
     this.app.render();
   }
 
   /** 層を隠し、`texture` を canvas いっぱいに出す。 */
   private showOverlay(texture: Texture, filters: TransitionFilter[]): void {
-    for (const layer of this.layers.values()) layer.visible = false;
+    for (const root of this.roots.values()) root.visible = false;
     this.overlay.texture = texture;
     this.overlay.position.set(-this.widthPx / 2, -this.heightPx / 2);
     this.overlay.width = this.widthPx;

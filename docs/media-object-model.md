@@ -21,14 +21,19 @@ ABI 11 までは、1 つのパラメータに活性な遷移の区間が 1 つ�
 
 | 種類 | syscall | 中身 |
 | --- | --- | --- |
-| 画像 | `sys_canvas_object_create(canvas, path, parent, layer, x, y, w, h, alpha, theta) -> id` | 非同期に読む。読めるまで描かない |
-| 単色の面 | `sys_canvas_color_create(canvas, parent, layer, x, y, w, h, alpha, theta, rgb) -> id` | 暗転・フラッシュ・色を重ねる |
-| グループ | `sys_canvas_group_create(canvas, parent, layer, x, y, alpha, theta) -> id` | 入れ物。w / h は使わない |
+| 画像 | `sys_canvas_object_create(canvas, path, parent, z_index, x, y, w, h, alpha, theta) -> id` | 非同期に読む。読めるまで描かない |
+| 単色の面 | `sys_canvas_color_create(canvas, parent, z_index, x, y, w, h, alpha, theta, rgb) -> id` | 暗転・フラッシュ・色を重ねる |
+| グループ | `sys_canvas_group_create(canvas, parent, z_index, x, y, alpha, theta) -> id` | 入れ物。w / h は使わない |
 
 - `parent` はグループの id (0 なら canvas の直下)。グループは自分の位置・回転・拡大率・不透明度を中身に掛ける
   (中身の位置はグループの位置からの相対)。グループの軸はグループの位置そのもの。
   グループの不透明度は中身の 1 つずつに掛ける (重なった所はそれぞれ透ける。テクスチャに描いてから掛けるのは後の課題)。
-- `layer` は同じ親の中の前後 (小さいほど奥)。同じ layer の中は作った順。
+- `z_index` (i32) は同じ親の中の前後 (小さいほど奥。負でもよい)。同じ z_index の中は作った順。
+  比べるのは兄弟の間だけで、グループの中身はグループの番にまとめて描く (CSS の z-index と同じ。全体で固定の段ではない)。
+  全体の描く順は、兄弟を (z_index, 作った順) に並べて木を深さ優先でたどった順になる。
+  グループの中のものをグループの外のものの間に挟むことはできない (グループ単位の効果を後で足せるように、中身を連続させる)。
+- std では id を `CanvasObjectId`、親を `Option[CanvasObjectId]`、前後を `ZIndex` で持ち、生の値は `game::runtime` の中だけで扱う。
+  グループは `CanvasGroup` という別の型で、中身を置くメソッドはグループだけが持つ。
 - `sys_canvas_object_set_blend(id, blend)`: 0 normal・1 add (光)・2 multiply (影)・3 screen。normal の中身は親の合成方法を受け継ぐ。
   乗算済みアルファの上での式は `crates/render/src/lib.rs` の `blend_state`。ネイティブは線形の色で合成し、
   Web (Pixi) は sRGB の値のまま合成するので、半透明の multiply などは色の出方が少し違う。

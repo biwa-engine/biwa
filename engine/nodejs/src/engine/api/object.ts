@@ -24,7 +24,7 @@ export function createObject(
   canvasId: number,
   path: string,
   parent: number,
-  layer: number,
+  zIndex: number,
   x: number,
   y: number,
   w: number,
@@ -32,7 +32,7 @@ export function createObject(
   alpha: number,
   theta: number,
 ): void {
-  engine().objects.createImage(id, canvasId, parent, path, layer, [x, y, w, h, alpha, theta]);
+  engine().objects.createImage(id, canvasId, parent, path, zIndex, [x, y, w, h, alpha, theta]);
 }
 
 /** 単色の面を置く。`rgb` は 0xRRGGBB。 */
@@ -40,7 +40,7 @@ export function createColor(
   id: number,
   canvasId: number,
   parent: number,
-  layer: number,
+  zIndex: number,
   x: number,
   y: number,
   w: number,
@@ -49,7 +49,7 @@ export function createColor(
   theta: number,
   rgb: number,
 ): void {
-  engine().objects.createColor(id, canvasId, parent, layer, [x, y, w, h, alpha, theta], rgb);
+  engine().objects.createColor(id, canvasId, parent, zIndex, [x, y, w, h, alpha, theta], rgb);
 }
 
 /** グループ (オブジェクトの入れ物) を置く。 */
@@ -57,13 +57,13 @@ export function createGroup(
   id: number,
   canvasId: number,
   parent: number,
-  layer: number,
+  zIndex: number,
   x: number,
   y: number,
   alpha: number,
   theta: number,
 ): void {
-  engine().objects.createGroup(id, canvasId, parent, layer, [x, y, 0, 0, alpha, theta]);
+  engine().objects.createGroup(id, canvasId, parent, zIndex, [x, y, 0, 0, alpha, theta]);
 }
 
 /** 合成方法 (0 normal・1 add・2 multiply・3 screen)。 */

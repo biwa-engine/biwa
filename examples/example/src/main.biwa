@@ -75,6 +75,7 @@ import std::game::canvas::Cw::cw;
 import std::game::canvas::Ch::ch;
 import std::game::canvas::Ox::ox;
 import std::game::canvas::Oy::oy;
+import std::game::canvas::ZIndex::z_index;
 
 // 装飾 API。埋め込み式で使うので、 import する。
 import std::game::message::red;
@@ -935,7 +936,7 @@ scene prologue(g: MyGame) -> MyGame {{
     // 今はstdの低レベルAPIを直で叩いているがいずれ抽象化される予定
     #let bg = g.canvas().show(
         Image::new("images/background/background-countryside.jpg"),
-        0,
+        z_index(0),
         cx(0.0),
         cy(0.0),
         Cw::Auto,
@@ -972,7 +973,7 @@ scene prologue(g: MyGame) -> MyGame {{
     // 琵琶が右から現れる (足音は右寄りから聞こえる)
     #g.se_play(Sound::new("sounds/se/steps.wav", Volume::db(0.0), SoundPosition::at(0.6, 0.0), SoundLoopRange::whole()))
     #biwa.
-        appear(1, cx(55.0), cy(0.0), Cw::Auto, ch(80.0), Alpha::transparent()).
+        appear(z_index(1), cx(55.0), cy(0.0), Cw::Auto, ch(80.0), Alpha::transparent()).
         and().
         x_easeout_and(cx(20.0)).
         be_visible_and().
@@ -1036,14 +1037,14 @@ scene prologue(g: MyGame) -> MyGame {{
 scene explain_details(g: MyGame) -> MyGame {{
     // canvas のグループ・軸・式のアニメーション・単色の面・合成方法を見せる。
     // 背景と立ち絵を 1 つのグループ (world) に入れる。グループを揺らせば画面全体が揺れる。
-    #let world = g.canvas().group(0, cx(0.0), cy(0.0))
+    #let world = g.canvas().group(z_index(0), cx(0.0), cy(0.0))
     #world.show(
         Image::new("images/background/background-countryside.jpg"),
-        0, cx(0.0), cy(0.0), Cw::Auto, ch(100.0), Alpha::opaque())
+        z_index(0), cx(0.0), cy(0.0), Cw::Auto, ch(100.0), Alpha::opaque())
     // 立ち絵は足元 (下端の中央) を軸にし、その点を画面の下端に置く。
     #let pic = world.show(
         Image::new("images/character/biwa/josei_20_a.png"),
-        1, cx(0.0), cy(-50.0), Cw::Auto, ch(85.0), Alpha::opaque()).
+        z_index(1), cx(0.0), cy(-50.0), Cw::Auto, ch(85.0), Alpha::opaque()).
         set_anchor(ox(0.0), oy(-50.0))
     // 呼吸: 縦と横の拡大率に 1 + 0.005 sin(2π t / 4000) を掛け続ける (足元が軸なので足は浮かない)。
     #let breathing = Expr::num(1.0).add(Expr::num(0.005).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(4000.0)))))
@@ -1066,21 +1067,20 @@ scene explain_details(g: MyGame) -> MyGame {{
             mul(Expr::num(1.0).sub(Expr::progress())),
         Lasting::For(ms(700))))
     // 白い面で一瞬光る。
-    #let flash = g.canvas().fill(Color::white(), 5, cx(0.0), cy(0.0), cw(100.0), ch(100.0), Alpha::transparent())
+    #let flash = g.canvas().fill(Color::white(), z_index(5), cx(0.0), cy(0.0), cw(100.0), ch(100.0), Alpha::transparent())
     #flash.alpha_then().linear_then(Alpha::alpha(220), ms(80)).linear_then(Alpha::transparent(), ms(500)).animate()
     #g.pause_story_until_presentations_end()
     揺れと光は、終わってから本文が出ます (`pause_story_until_presentations_end`)。 >>
 
     // 夕方の色: 橙の面を乗算 (multiply) で重ねる。
-    #let tint = g.canvas().fill(Color::orange(), 4, cx(0.0), cy(0.0), cw(100.0), ch(100.0), Alpha::transparent()).
+    #let tint = g.canvas().fill(Color::orange(), z_index(4), cx(0.0), cy(0.0), cw(100.0), ch(100.0), Alpha::transparent()).
         set_blend(Blend::Multiply)
     #tint.alpha_then().linear_then(Alpha::alpha(150), ms(1500)).animate()
     #g.pause_story_for(ms(600))
     …………夕方になりました (乗算の面。少し間を置いてから本文が出ます)。 >>
 
-    // 呼吸を名指しで止める。
-    #breath.get(0).unwrap().stop()
-    #breath.get(1).unwrap().stop()
+    // 呼吸 (縦と横の 2 つ) をまとめて止める。
+    #breath.stop()
     呼吸を止めました。 >>
     #g.transition_canvas(CanvasTransition::Wipe(WipeDirection::LeftToRight, ms(1000)))
     #endscene g
@@ -1096,12 +1096,12 @@ scene ending(g: MyGame) -> MyGame {{
         BiwaCharacterProps {},
         biwa_normal,
         biwa_normal)
-    #biwa.appear(1, cx(-20.0), cy(0.0), Cw::Auto, ch(80.0), Alpha::opaque())
+    #biwa.appear(z_index(1), cx(-20.0), cy(0.0), Cw::Auto, ch(80.0), Alpha::opaque())
     // 背景描画
     // 今はstdの低レベルAPIを直で叩いているがいずれ抽象化される予定
     #let bg = g.canvas().show(
         Image::new("images/background/background-countryside.jpg"),
-        0,
+        z_index(0),
         cx(0.0),
         cy(0.0),
         Cw::Auto,

@@ -149,13 +149,13 @@ export class CanvasObjects {
     canvasId: number,
     parent: number,
     path: string,
-    layer: number,
+    zIndex: number,
     values: readonly number[],
   ): void {
     const sprite = new Sprite(Texture.EMPTY);
     // 読み込みが終わるまで出さない。Texture.EMPTY はサイズ 0 なので、この間に大きさを書くと scale が壊れる。
     sprite.visible = false;
-    const object = this.insert(id, "image", canvasId, parent, sprite, layer, values);
+    const object = this.insert(id, "image", canvasId, parent, sprite, zIndex, values);
     if (object === null) return;
 
     let url: string;
@@ -183,18 +183,18 @@ export class CanvasObjects {
   }
 
   /** 単色の面を置く。`rgb` は 0xRRGGBB。 */
-  createColor(id: number, canvasId: number, parent: number, layer: number, values: readonly number[], rgb: number): void {
+  createColor(id: number, canvasId: number, parent: number, zIndex: number, values: readonly number[], rgb: number): void {
     const sprite = new Sprite(Texture.WHITE);
     sprite.tint = rgb & 0xffffff;
-    const object = this.insert(id, "color", canvasId, parent, sprite, layer, values);
+    const object = this.insert(id, "color", canvasId, parent, sprite, zIndex, values);
     if (object !== null) object.natural = { w: Texture.WHITE.width, h: Texture.WHITE.height };
   }
 
   /** グループ (オブジェクトの入れ物) を置く。 */
-  createGroup(id: number, canvasId: number, parent: number, layer: number, values: readonly number[]): void {
+  createGroup(id: number, canvasId: number, parent: number, zIndex: number, values: readonly number[]): void {
     const container = new Container();
     container.sortableChildren = true;
-    this.insert(id, "group", canvasId, parent, container, layer, values);
+    this.insert(id, "group", canvasId, parent, container, zIndex, values);
   }
 
   private insert(
@@ -203,7 +203,7 @@ export class CanvasObjects {
     canvasId: number,
     parentId: number,
     node: Container,
-    layer: number,
+    zIndex: number,
     values: readonly number[],
   ): CanvasObject | null {
     if (this.objects.has(id)) {
@@ -229,9 +229,9 @@ export class CanvasObjects {
     this.params.define(object.key, Param.ScaleY, 1);
     this.objects.set(id, object);
     if (parent === null) {
-      surface.layer(layer).addChild(node);
+      surface.root(zIndex).addChild(node);
     } else {
-      node.zIndex = layer;
+      node.zIndex = zIndex;
       parent.node.addChild(node);
     }
     return object;
