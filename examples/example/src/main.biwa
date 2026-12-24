@@ -1043,14 +1043,13 @@ scene explain_details(g: MyGame) -> MyGame {{
         Image::new("images/character/biwa/josei_20_a.png"),
         1, cx(0.0), cy(-50.0), Cw::Auto, ch(85.0), Alpha::opaque()).
         set_anchor(0.0, -50.0)
-    // 呼吸: 縦の拡大率に 1 + 0.005 sin(2π t / 4000) を掛け続ける (足元が軸なので足は浮かない)。
-    #let breath = pic.animate_free_with(CanvasAnimation::new(
-        CanvasParam::ScaleY,
-        Composite::Multiply,
-        Expr::num(1.0).add(Expr::num(0.005).mul(Expr::time().div(Expr::num(4000.0)).mul(Expr::tau()).sin())),
-        Lasting::Forever))
+    // 呼吸: 縦と横の拡大率に 1 + 0.005 sin(2π t / 4000) を掛け続ける (足元が軸なので足は浮かない)。
+    #let breathing = Expr::num(1.0).add(Expr::num(0.005).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(4000.0)))))
+    #let breath = pic.animate_free_with(
+        CanvasAnimation::new(CanvasParam::ScaleY, Composite::Multiply, breathing, Lasting::Forever),
+        CanvasAnimation::new(CanvasParam::ScaleX, Composite::Multiply, breathing, Lasting::Forever))
     詳しい説明の scene へ溶けるように移りました (`transition_canvas`)。
-    立ち絵はずっと息をしています (縦の拡大率に掛ける式のアニメーション)。 >>
+    立ち絵はずっと息をしています (縦と横の拡大率に掛ける式のアニメーション)。 >>
 
     // 呼吸 (Multiply) は残したまま、位置 (Replace) だけを動かす。
     #pic.and().x_easeout_and(cx(22.0)).animate_for(ms(1200))
@@ -1061,7 +1060,7 @@ scene explain_details(g: MyGame) -> MyGame {{
         CanvasParam::X,
         Composite::Add,
         Expr::num(1.6).
-            mul(Expr::time().div(Expr::num(70.0)).mul(Expr::tau()).sin()).
+            mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(70.0)))).
             mul(Expr::num(1.0).sub(Expr::progress())),
         Lasting::For(ms(700))))
     // 白い面で一瞬光る。
@@ -1079,6 +1078,7 @@ scene explain_details(g: MyGame) -> MyGame {{
 
     // 呼吸を名指しで止める。
     #breath.get(0).unwrap().stop()
+    #breath.get(1).unwrap().stop()
     呼吸を止めました。 >>
     #g.transition_canvas(CanvasTransition::Wipe(WipeDirection::LeftToRight, ms(1000)))
     #endscene g

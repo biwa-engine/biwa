@@ -59,7 +59,8 @@ ABI 11 までは、1 つのパラメータに活性な遷移の区間が 1 つ�
 - **add / multiply**: replace の結果に掛け、足す。値は `replace の結果 × Π multiply + Σ add`。互いに独立で、
   時間を決めたものは終わると消える (寄与も消える)。呼吸・揺れのように、移動を差し替えても残したいもの。
 
-アニメーションの中身は**式**である。std が後置記法 (スタック機械の命令の列) で 1 つずつ渡す。
+アニメーションの中身は**式**である。std の `Expr` (`std::game::animation`) は組んでいる間は木で、
+runtime に渡すとき (`std::game::runtime::animation`) に初めて後置記法 (スタック機械の命令の列) にほどき、1 つずつ渡す。
 
 ```
 e = sys_canvas_animation_create_expression()            // 式の番号 (vm が採番)
@@ -76,7 +77,7 @@ sys_canvas_animation_detach(h)                          // すぐ止める
   時間を決めたものが全部終わるまで待たれ、「進む」で終わりまで飛ばされる (ずっと続くものは待たれない)。
 - 式を 1 本のバイト列で渡さないのは、ABI の番号で照合されない 2 つ目の取り決め (形式) を作らないためと、`--trace` に出すため。
   式は発火のときに 1 度組むだけなので、syscall の数は問題にならない (Web は発火で 1 通にまとめて送る)。
-- 組みかけの式は std の 1 つの関数の中に閉じる (`runtime::canvas::submit_expression`)。積み方の誤りは attach で名指しのエラー。
+- 組みかけの式は std の 1 つの関数の中に閉じる (`runtime::animation::submit_expression`)。積み方の誤りは attach で名指しのエラー。
 
 ### 式の命令
 

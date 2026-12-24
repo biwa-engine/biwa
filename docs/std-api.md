@@ -433,11 +433,11 @@ let f = Flagged { on = TRUE };          // 条件式を抜ければ元どおり
 #let pic = world.show(Image::new("chara.png"), 1, cx(0.0), cy(-50.0), Cw::Auto, ch(85.0), Alpha::opaque()).
     set_anchor(0.0, -50.0)     // 足元を軸にする (位置はこの点を指す)
 
-// 式のアニメーション: 縦の拡大率に 1 + 0.008 sin(2π t / 1600) を掛け続ける (呼吸)。
-#let breath = pic.animate_free_with(CanvasAnimation::new(
-    CanvasParam::ScaleY, Composite::Multiply,
-    Expr::num(1.0).add(Expr::num(0.008).mul(Expr::time().div(Expr::num(1600.0)).mul(Expr::tau()).sin())),
-    Lasting::Forever))
+// 式のアニメーション: 縦と横の拡大率に 1 + 0.005 sin(2π t / 4000) を掛け続ける (呼吸)。
+#let breathing = Expr::num(1.0).add(Expr::num(0.005).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(4000.0)))))
+#let breath = pic.animate_free_with(
+    CanvasAnimation::new(CanvasParam::ScaleY, Composite::Multiply, breathing, Lasting::Forever),
+    CanvasAnimation::new(CanvasParam::ScaleX, Composite::Multiply, breathing, Lasting::Forever))
 #breath.get(0).unwrap().stop()   // 名指しで止める
 
 // 単色の面と合成方法
@@ -449,7 +449,7 @@ let f = Flagged { on = TRUE };          // 条件式を抜ければ元どおり
 
 | | |
 | --- | --- |
-| `Expr` (`std::game::animation`) | 式。`num`・`tau`・`time` (ms)・`progress` (0〜1)・`start_value`・`add`..`clamp`・`mix`・`sin`..`floor`・`ease_*`・`*_wave` |
+| `Expr` (`std::game::animation`) | 式 (中身は木)。値と変数 `num`・`tau`・`time` (ms)・`progress` (0〜1)・`start_value`。演算子にあたるメソッド `a.add(b)`・`sub`・`mul`・`div`・`rem`・`neg` (いずれ `+` などにする)。関数 `Expr::sin(x)`・`cos`・`abs`・`exp`・`ln`・`sqrt`・`floor`・`pow`・`min`・`max`・`clamp`・`mix`・`ease_*`・`*_wave` |
 | `CanvasAnimation::new(param, composite, expr, lasting)` / `.delayed(d)` | 1 つのパラメータを式で動かす。`Composite` は `Replace` / `Add` / `Multiply`、`Lasting` は `For(d)` / `Forever` |
 | `CanvasObject::animate_with(..)` / `animate_free_with(..)` | 一斉に始める (presentations か、物語の進行と無関係か)。ハンドルの列を返す |
 | `CanvasAnimationHandle::stop()` | すぐ止める |
