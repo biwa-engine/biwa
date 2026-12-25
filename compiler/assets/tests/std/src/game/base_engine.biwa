@@ -15,11 +15,11 @@
 // 完了までブロックするか積んで即座に返るかはエンジンの都合である。
 [[native(arch="wasm")]]
 {{
-  (import "biwa:engine" "sys_content_push_text"
-    (func $sys_content_push_text
+  (import "biwa:engine" "sys_message_push_text"
+    (func $sys_message_push_text
       (param i32 i32 f32 i32 f32 i32 i32 i32 i32 i32)))
-  (import "biwa:engine" "sys_content_flush" (func $sys_content_flush))
-  (import "biwa:engine" "sys_content_clear" (func $sys_content_clear))
+  (import "biwa:engine" "sys_message_flush" (func $sys_message_flush))
+  (import "biwa:engine" "sys_message_clear" (func $sys_message_clear))
   (import "biwa:engine" "sys_wait" (func $sys_wait))
   (import "biwa:engine" "sys_create_object"
     (func $sys_create_object
@@ -174,7 +174,7 @@ pub fn sleep(ms: Uint) {{
 //   1 語に詰めないのは、biwa にビット演算が無く、
 //   算術で詰めると `a` が i32 の符号を跨ぐためである
 [[native(arch="wasm")]]
-fn sys_content_push_text_raw(
+fn sys_message_push_text_raw(
   text_ptr: Uint, text_len: Uint, speed: Float,
   size_unit: Uint, size_value: Float,
   weight: Uint,
@@ -190,23 +190,23 @@ fn sys_content_push_text_raw(
   local.get 7
   local.get 8
   local.get 9
-  call $sys_content_push_text
+  call $sys_message_push_text
 }}
 
-pub fn sys_content_push_text(
+pub fn sys_message_push_text(
   text: String, speed: Float,
   size_unit: Uint, size_value: Float,
   weight: Uint,
   r: Uint, g: Uint, b: Uint, a: Uint,
 ) {
-  sys_content_push_text_raw(text.host_ptr(), text.host_len(), speed, size_unit, size_value, weight, r, g, b, a);
+  sys_message_push_text_raw(text.host_ptr(), text.host_len(), speed, size_unit, size_value, weight, r, g, b, a);
   package::string::host_release();
 }
 
 // 積まれた content をまとめて出し始める。
 [[native(arch="wasm")]]
-pub fn sys_content_flush() {{
-  call $sys_content_flush
+pub fn sys_message_flush() {{
+  call $sys_message_flush
 }}
 
 // 枠を空にする。
@@ -215,8 +215,8 @@ pub fn sys_content_flush() {{
 // (決めたこと 2)。待っても消したくない API を将来足すときに、
 // 変更がエンジンまで波及しないようにするための切り分けである。
 [[native(arch="wasm")]]
-pub fn sys_content_clear() {{
-  call $sys_content_clear
+pub fn sys_message_clear() {{
+  call $sys_message_clear
 }}
 
 // クリックが来るまで待つ。

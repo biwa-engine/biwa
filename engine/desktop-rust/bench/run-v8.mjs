@@ -4,7 +4,7 @@
 //
 // エンジン (描画・クリック待ち) は持たない。止まる syscall はすぐ返し、
 // 止まらない syscall は捨てる。文字列を取る syscall は `engine/nodejs/src/engine/vm/wasm/worker.ts` と同じく
-// 線形メモリの `(ptr, byte_len)` をその場で読む (`--print-text` なら `sys_content_push_text` の文字列を 1 行ずつ出す)。
+// 線形メモリの `(ptr, byte_len)` をその場で読む (`--print-text` なら `sys_message_push_text` の文字列を 1 行ずつ出す)。
 // 測るのは `biwa-runtime --headless` の統計と同じもの (wasm の実行時間・ホスト呼び出しの間隔)。
 
 import { readFileSync } from "node:fs";
@@ -44,12 +44,12 @@ const str = (ptr, len) => {
 
 let pendingKeyUp = false;
 const engine = {
-  sys_content_push_text: (ui, ptr, len) => {
+  sys_message_push_text: (ui, ptr, len) => {
     const text = str(ptr, len);
     if (printText) console.log(JSON.stringify(text));
   },
-  sys_content_flush: () => {},
-  sys_content_clear: () => {},
+  sys_message_flush: () => {},
+  sys_message_clear: () => {},
   // 入力待ちは、プレイヤーの操作を待つなら Enter を押したことにし、それ以外 (sleep など) はすぐ時間切れにする。
   // (kind, a, b, x, y) の 5 つを返す。Enter は押して離すので、次の待ちには KeyUp を返す。
   sys_timeline_wait_event: (_timeout, mask) => {
@@ -59,8 +59,8 @@ const engine = {
   },
   sys_timeline_complete_synced: () => 0,
   sys_timeline_has_synced: () => 0,
-  sys_content_reveal_all: () => 0,
-  sys_content_is_revealing: () => 0,
+  sys_message_reveal_all: () => 0,
+  sys_message_is_revealing: () => 0,
   sys_timeline_set_skip: () => {},
   sys_canvas_object_create: (canvas, ptr, len) => (str(ptr, len), nextId++),
   sys_canvas_object_delete: () => {},
