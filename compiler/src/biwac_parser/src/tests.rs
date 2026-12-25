@@ -1062,3 +1062,99 @@ mod loops_and_assoc_types {
         assert_eq!(i.assoc_tys.len(), 2);
     }
 }
+
+/// `else if` は `else { if .. }` に読み替える。
+mod else_if {
+    use biwac_ast::{Exprs, FnDef, Globals, Primary, Stmt};
+    use biwac_base::{IdentInterner, ModId, ModPath};
+
+    fn parse_fn(src: &str) -> Result<FnDef, String> {
+        let mod_id = ModId::new_in_self(0);
+        let mut interner = IdentInterner::new();
+
+        let tokens = biwac_lexer::lex(&mut interner, mod_id, src).unwrap();
+        let module = crate::Parser::new(mod_id, ModPath::Main, tokens, &mut interner)
+            .try_parse()
+            .map_err(|e| format!("{e:#?}"))?;
+
+        match module.globals.into_iter().next().unwrap() {
+            Globals::FnDef(f) => Ok(f),
+            g => panic!("not a function: {g:#?}"),
+        }
+    }
+
+    #[test]
+    fn statement_chain_nests_in_else() {
+        let f = parse_fn(
+            r#"
+fn foo(x: Int) {
+    if x == 0 {
+        a();
+    } else if x == 1 {
+        b();
+    } else if x == 2 {
+        c();
+    } else {
+        d();
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        let Stmt::If(first) = f.stmts.first().unwrap() else {
+            panic!("not an if: {:#?}", f.stmts);
+        };
+        // else { if x == 1 { .. } else { if x == 2 { .. } else { d(); } } }
+        let els = first.els.as_ref().unwrap();
+        let [Stmt::If(second)] = els.stmts.as_slice() else {
+            panic!("else should hold one if: {els:#?}");
+        };
+        let els = second.els.as_ref().unwrap();
+        let [Stmt::If(third)] = els.stmts.as_slice() else {
+            panic!("else should hold one if: {els:#?}");
+        };
+        let last = third.els.as_ref().unwrap();
+        assert_eq!(1, last.stmts.len());
+        assert!(!matches!(last.stmts[0], Stmt::If(_)));
+    }
+
+    #[test]
+    fn statement_chain_without_final_else() {
+        let f = parse_fn("fn foo(x: Int) { if x == 0 { a(); } else if x == 1 { b(); } }").unwrap();
+        let Stmt::If(first) = f.stmts.first().unwrap() else {
+            panic!("not an if: {:#?}", f.stmts);
+        };
+        let [Stmt::If(second)] = first.els.as_ref().unwrap().stmts.as_slice() else {
+            panic!("else should hold one if");
+        };
+        assert!(second.els.is_none());
+    }
+
+    #[test]
+    fn expression_chain_nests_in_else() {
+        let f = parse_fn(
+            "fn foo(x: Int) -> Int { if x == 0 { 10 } else if x == 1 { 20 } else { 30 } }",
+        )
+        .unwrap();
+        let Some(Exprs::Primary(Primary::IfExpr(first))) = &f.expr else {
+            panic!("not an if expression: {:#?}", f.expr);
+        };
+        assert!(first.els.stmts.is_empty());
+        let Exprs::Primary(Primary::IfExpr(second)) = first.els.expr.as_ref() else {
+            panic!("else should be an if expression: {:#?}", first.els);
+        };
+        assert!(!matches!(
+            second.els.expr.as_ref(),
+            Exprs::Primary(Primary::IfExpr(_))
+        ));
+    }
+
+    /// 式の形の `else if` の連鎖は `else` で終わらなければならない。
+    #[test]
+    fn expression_chain_needs_final_else() {
+        assert!(
+            parse_fn("fn foo(x: Int) -> Int { if x == 0 { 10 } else if x == 1 { 20 } }").is_err()
+        );
+    }
+}
