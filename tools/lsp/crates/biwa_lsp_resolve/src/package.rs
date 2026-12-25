@@ -29,6 +29,8 @@ impl SourceParser for LspSourceParser {
         modpath: ModPath,
         src: &'src str,
         interner: &mut IdentInterner,
+        // 地の文のインデントは診断に関わらないので見ない。
+        _format: &biwac_base::FormatSettings,
     ) -> Result<biwac_ast::ModAst, Box<dyn BiwacError + 'src>> {
         let parsed = biwa_lsp_parser::parse(src);
         let (ast, _lower_errors) =
@@ -132,8 +134,14 @@ pub(crate) fn substitute_module(
     let mod_id = find_mod_id(&pkg.root_module, target_modpath)?;
 
     // `LspSourceParser` は常に `Ok` を返すので `.unwrap()` してよい。
-    let mut ast =
-        LspSourceParser::parse(mod_id, target_modpath.clone(), doc_src, interner).unwrap();
+    let mut ast = LspSourceParser::parse(
+        mod_id,
+        target_modpath.clone(),
+        doc_src,
+        interner,
+        &biwac_base::FormatSettings::default(),
+    )
+    .unwrap();
     if doc_src.contains("[[serialize]]")
         && let Some(generated) = biwac_serialize::generate(&ast, interner, std_path)
     {
@@ -141,7 +149,14 @@ pub(crate) fn substitute_module(
         if std::env::var_os("BIWA_DUMP_GENERATED").is_some() {
             eprintln!("{generated}");
         }
-        ast = LspSourceParser::parse(mod_id, target_modpath.clone(), &src, interner).unwrap();
+        ast = LspSourceParser::parse(
+            mod_id,
+            target_modpath.clone(),
+            &src,
+            interner,
+            &biwac_base::FormatSettings::default(),
+        )
+        .unwrap();
     }
 
     replace_ast(&mut pkg.root_module, mod_id, ast);

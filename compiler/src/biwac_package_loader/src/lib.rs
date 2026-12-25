@@ -17,8 +17,8 @@ pub use source_parser::{BiwacSourceParser, SourceParser};
 use biwac_ast::{Globals, ModAst, ModDecl};
 use biwac_base::{
     BIWA_BINARY_PACKAGE_ROOT_MODULE_NAME, BIWA_EXTENSION, BIWA_LIBRARY_PACKAGE_ROOT_MODULE_NAME,
-    ErrorContext, ErrorHolder, IdentInterner, InternedIdent, MetadataHolder, ModId, ModPath,
-    ModSource, PackageId, PackageKind, SourceHolder,
+    ErrorContext, ErrorHolder, FormatSettings, IdentInterner, InternedIdent, MetadataHolder, ModId,
+    ModPath, ModSource, PackageId, PackageKind, SourceHolder,
 };
 
 #[derive(Debug)]
@@ -212,8 +212,12 @@ impl Pkg {
 
         read_module_files(srcs, &module_tree);
         // `[[serialize]]` の型の impl を生成して、モジュールのソースの末尾に足す (`docs/serialize.md`)。
-        let std_path = if metadata.metadata.name.value() == "std" { "package" } else { "std" };
-        append_generated_impls(srcs, interner, std_path);
+        let std_path = if metadata.metadata.name.value() == "std" {
+            "package"
+        } else {
+            "std"
+        };
+        append_generated_impls(srcs, interner, std_path, &metadata.metadata.format);
 
         // モジュール木の形の誤り。`tolerant` なら失敗にせず返す。
         let mut structural: Vec<PkgLoadError<'static>> = orphan_files
@@ -224,8 +228,15 @@ impl Pkg {
             })
             .collect();
 
-        let root_module =
-            load_module::<P>(interner, srcs, module_tree, &srcpath, true, &mut structural);
+        let root_module = load_module::<P>(
+            interner,
+            srcs,
+            module_tree,
+            &srcpath,
+            true,
+            &mut structural,
+            &metadata.metadata.format,
+        );
 
         match root_module {
             Ok(root_module) if tolerant || structural.is_empty() => Ok((
@@ -264,7 +275,12 @@ fn display_path(srcpath: &Path, path: &Path) -> String {
 /// ここでは判定のためだけに構文解析する (失敗したら何もしない。誤りは本来の構文解析が報告する)。
 /// 足したコードは本来の構文解析でモジュールの一部になる。生成したコードの位置は元のソースの後ろなので、
 /// 元のソースの span は変わらない。
-fn append_generated_impls(srcs: &mut SourceHolder, interner: &mut IdentInterner, std_path: &str) {
+fn append_generated_impls(
+    srcs: &mut SourceHolder,
+    interner: &mut IdentInterner,
+    std_path: &str,
+    format: &FormatSettings,
+) {
     let ids: Vec<ModId> = srcs
         .mods
         .iter()
@@ -273,7 +289,9 @@ fn append_generated_impls(srcs: &mut SourceHolder, interner: &mut IdentInterner,
         .collect();
     for id in ids {
         let module = &srcs.mods[&id];
-        let Ok(ast) = BiwacSourceParser::parse(id, module.modu.clone(), &module.src, interner) else {
+        let Ok(ast) =
+            BiwacSourceParser::parse(id, module.modu.clone(), &module.src, interner, format)
+        else {
             continue;
         };
         if let Some(generated) = biwac_serialize::generate(&ast, interner, std_path) {
@@ -329,12 +347,14 @@ fn load_module<'a, P: SourceParser>(
     srcpath: &Path,
     is_root: bool,
     structural: &mut Vec<PkgLoadError<'static>>,
+    format: &FormatSettings,
 ) -> Result<LoadedModule, Vec<PkgLoadError<'a>>> {
     let ast = match P::parse(
         module_tree.mod_id,
         module_tree.mod_path.clone(),
         &srcs.mods.get(&module_tree.mod_id).unwrap().src,
         interner,
+        format,
     ) {
         Ok(ast) => ast,
         Err(e) => {
@@ -404,7 +424,7 @@ fn load_module<'a, P: SourceParser>(
     let mut errs = Vec::new();
     let mut children = HashMap::new();
     for (name, child) in to_load {
-        match load_module::<P>(interner, srcs, child, srcpath, false, structural) {
+        match load_module::<P>(interner, srcs, child, srcpath, false, structural, format) {
             Ok(module) => {
                 children.insert(name, module);
             }

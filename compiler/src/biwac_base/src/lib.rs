@@ -15,8 +15,8 @@ pub use ident::{IdentInterner, InternedIdent};
 pub use module::ModPath;
 pub use newline::{is_newline_normalized, normalize_newlines};
 pub use package::{
-    DependedPackage, MetadataHolder, PackageId, PackageKind, PackageMetadata, PackageName,
-    PackageNameError, PackageVersion, PackageVersionError,
+    DependedPackage, FormatSettings, MetadataHolder, PackageId, PackageKind, PackageMetadata,
+    PackageName, PackageNameError, PackageVersion, PackageVersionError,
 };
 pub use src::{ModId, ModSource, SourceHolder};
 pub use target::{Target, describe_targets};

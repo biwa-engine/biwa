@@ -10,6 +10,7 @@ impl<'src, 'i> Parser<'src, 'i> {
     pub fn try_parse(self) -> Result<ModAst, ParseError<'src>> {
         let mut stream =
             TokenStream::new(self.mod_id, self.tokens.iter().peekable(), self.interner);
+        stream.novel_indent_width = self.novel_indent_width;
 
         let mut globals = vec![];
 

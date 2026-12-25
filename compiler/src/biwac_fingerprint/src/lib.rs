@@ -189,6 +189,8 @@ pub fn manifest_hash(metadata: &PackageMetadata) -> Hash64 {
     h.write_usize(metadata.version.minor());
     h.write_usize(metadata.version.patch());
     h.write_u8(metadata.no_std as u8);
+    // scene の地の文のインデントの読み方が変わるので、ビルド結果に影響する。
+    h.write_usize(metadata.format.indent_width);
 
     // dependencies の記載順で再ビルドさせないようソートする。
     let mut deps: Vec<String> = metadata

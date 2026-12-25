@@ -24,6 +24,28 @@ impl PackageKind {
     }
 }
 
+/// `biwa-package.json` の `"format"`。formatter (biwafmt) とコンパイラが同じ値を見る。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormatSettings {
+    /// インデント 1 段の空白の数 (`"indent_width"`)。
+    ///
+    /// scene の地の文は、行頭からこの数 × 深さまでの空白をインデントとして読み飛ばす
+    /// (それより多い空白は本文になる)。
+    pub indent_width: usize,
+}
+
+impl FormatSettings {
+    pub const DEFAULT_INDENT_WIDTH: usize = 4;
+}
+
+impl Default for FormatSettings {
+    fn default() -> Self {
+        Self {
+            indent_width: Self::DEFAULT_INDENT_WIDTH,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct PackageMetadata {
     pub name: PackageName,
@@ -37,6 +59,9 @@ pub struct PackageMetadata {
     /// 真のパッケージは lang item の提供元となるため、
     /// ビルド時に全 lang item が揃っていることを検証する。
     pub no_std: bool,
+
+    /// `"format"`。省略時は既定値。
+    pub format: FormatSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

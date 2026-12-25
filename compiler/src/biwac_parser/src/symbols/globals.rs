@@ -750,6 +750,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
                             str,
                             t.span.clone(),
                             self.interner,
+                            self.novel_indent_width,
                         )
                         .parse()
                         .map_err(ParseError::NovelParseError)?;

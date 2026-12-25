@@ -162,18 +162,18 @@ pub enum NCodeTkKindName {
     MarkDoubleColon,     // ::
 }
 
-const BIWAC_NOVEL_INDENT_STEP_DEPTH: usize = 4;
-
 #[derive(Debug)]
 pub struct NovelSourceStream<'src> {
     span: Span,
     // 現在のネストの深さ
     // ネストの深さから理想的なフォーマットでのインデントが決定される
     // 理想的なフォーマットでのインデント位置は、
-    // ネストするたびに空白文字 ' ' 4?文字分下がることになっている
+    // ネストするたびに空白文字 ' ' indent_width 文字分下がることになっている
     // この位置からのさらなるインデントは、
     // 生ノベルテキストの場合はノベルテキスト自体だとして、表示に反映される
     nest_depth: usize,
+    /// インデント 1 段の空白の数 (`biwa-package.json` の `format.indent_width`)。
+    indent_width: usize,
     peeked: Option<NCodeTokenOption<NCodeToken>>,
 
     src: &'src str,
@@ -230,10 +230,17 @@ impl<T> NCodeTokenOption<T> {
 }
 
 impl<'src> NovelSourceStream<'src> {
-    pub fn new(src: &'src str, span: Span, interner: &'src mut IdentInterner) -> Self {
+    /// `indent_width` はインデント 1 段の空白の数 (`biwa-package.json` の `format.indent_width`)。
+    pub fn new(
+        src: &'src str,
+        span: Span,
+        interner: &'src mut IdentInterner,
+        indent_width: usize,
+    ) -> Self {
         Self {
             span,
             nest_depth: 1, // scene の中であるため1階層分ネスト
+            indent_width,
             peeked: None,
 
             src,
@@ -320,7 +327,7 @@ impl<'src> NovelSourceStream<'src> {
     }
 
     pub(crate) fn indent_depth(&self) -> usize {
-        self.nest_depth * BIWAC_NOVEL_INDENT_STEP_DEPTH
+        self.nest_depth * self.indent_width
     }
 
     pub(crate) fn indent_enter(&mut self) {

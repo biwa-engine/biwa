@@ -7,7 +7,9 @@ use std::{
     str::FromStr,
 };
 
-use biwac_base::{DependedPackage, MetadataHolder, PackageMetadata, PackageName, PackageVersion};
+use biwac_base::{
+    DependedPackage, FormatSettings, MetadataHolder, PackageMetadata, PackageName, PackageVersion,
+};
 use serde::Deserialize;
 
 pub use error::PkgMetadataLoadError;
@@ -34,9 +36,21 @@ pub fn try_load_package_metadata(
 
         let no_std = m.no_std;
 
+        if m.format.indent_width == 0 {
+            return Err(PkgMetadataLoadError::InvalidFormat {
+                err_msg: "`format.indent_width` must be 1 or more".to_string(),
+                line: 0,
+                column: 0,
+            });
+        }
+        let format = FormatSettings {
+            indent_width: m.format.indent_width,
+        };
+
         Ok(MetadataHolder {
             metadata: PackageMetadata {
                 no_std,
+                format,
                 name: PackageName::from_str(&m.name)
                     .map_err(PkgMetadataLoadError::PackageNameError)?,
                 version: PackageVersion::from_str(m.version.as_str())
@@ -76,6 +90,28 @@ struct PkgMetadata {
     /// 省略時は false。std のみが真になる想定。
     #[serde(default)]
     no_std: bool,
+
+    /// formatter とコンパイラの設定。省略時は既定値。
+    #[serde(default)]
+    format: FormatSection,
+}
+
+#[derive(Debug, Deserialize)]
+struct FormatSection {
+    #[serde(default = "default_indent_width")]
+    indent_width: usize,
+}
+
+impl Default for FormatSection {
+    fn default() -> Self {
+        Self {
+            indent_width: default_indent_width(),
+        }
+    }
+}
+
+fn default_indent_width() -> usize {
+    FormatSettings::DEFAULT_INDENT_WIDTH
 }
 
 #[derive(Debug, Deserialize)]
