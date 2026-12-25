@@ -216,10 +216,17 @@ fn impls_are_attached_to_types_and_traits() {
         panic!()
     };
     let headers: Vec<String> = area.implementors.iter().map(|i| i.header()).collect();
-    assert_eq!(headers, vec!["impl[T] Point[T]: Area", "impl Int: Area"]);
+    assert_eq!(
+        headers,
+        vec![
+            "impl Circle: package::Area",
+            "impl[T] Point[T]: Area",
+            "impl Int: Area"
+        ]
+    );
     // 型がこのパッケージに無い impl の関数は、impl を書いたモジュールの下。
     assert_eq!(
-        area.implementors[1].items,
+        area.implementors[2].items,
         vec!["sample::{impl Area for Int}::area"]
     );
     item(&pkg, "sample::{impl Area for Int}::area");
@@ -359,4 +366,7 @@ fn markdown_tree() {
     let point = page("sample/struct.Point.md");
     assert!(point.contains("```biwa\n[[serialize]]\npub struct Point[T]\n```\n"));
     assert!(point.contains("### `pub x: Int`\n\nThe x coordinate.\n"));
+    // A trait impl item without docs shows the docs of the trait's item.
+    let circle = page("sample/shapes/struct.Circle.md");
+    assert!(circle.contains("#### `fn area(self) -> Float`\n\nComputes the area.\n"));
 }

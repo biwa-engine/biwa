@@ -287,20 +287,31 @@ fn signature_block(out: &mut String, item: &Item) {
 }
 
 /// 型のページの中の項目 1 つ (見出しは `level` 段)。
-fn member(out: &mut String, pkg: &Package, id: &str, level: usize) {
+///
+/// `fallback_docs` は、項目自身に doc が無いときに代わりに出すもの (trait impl の項目なら trait の側の doc)。
+fn member(out: &mut String, pkg: &Package, id: &str, level: usize, fallback_docs: Option<&str>) {
     let Some(item) = pkg.index.get(id) else {
         return;
     };
     let title = item.signature.clone().unwrap_or_else(|| item.name.clone());
     out.push_str(&format!("{} {}\n\n", "#".repeat(level), code(&title)));
-    push_docs(out, item.docs.as_deref());
+    push_docs(out, item.docs.as_deref().or(fallback_docs));
     if let Inner::Variant(crate::model::Variant::Struct { fields }) = &item.inner {
         for f in fields {
             if let Some(fi) = pkg.index.get(f) {
                 let t = fi.signature.clone().unwrap_or_else(|| fi.name.clone());
-                match summary(fi.docs.as_deref()) {
-                    Some(s) => out.push_str(&format!("- {}: {s}\n", code(&t))),
-                    None => out.push_str(&format!("- {}\n", code(&t))),
+                out.push_str(&format!("- {}\n", code(&t)));
+                if let Some(d) = fi.docs.as_deref().filter(|d| !d.trim().is_empty()) {
+                    // フィールドの doc は項目の下に字下げして全部出す (段落が複数あってもよい)。
+                    out.push('\n');
+                    for l in d.trim_end().lines() {
+                        if l.trim().is_empty() {
+                            out.push('\n');
+                        } else {
+                            out.push_str(&format!("  {l}\n"));
+                        }
+                    }
+                    out.push('\n');
                 }
             }
         }
@@ -310,6 +321,21 @@ fn member(out: &mut String, pkg: &Package, id: &str, level: usize) {
     }
 }
 
+/// trait impl の項目 `id` に対応する、trait の側の項目の doc。
+fn trait_item_docs<'a>(pkg: &'a Package, imp: &crate::model::Impl, id: &str) -> Option<&'a str> {
+    let Some(crate::model::Type::Path {
+        id: Some(trait_id), ..
+    }) = &imp.trait_
+    else {
+        return None;
+    };
+    let name = &pkg.index.get(id)?.name;
+    pkg.index
+        .get(&format!("{trait_id}::{name}"))?
+        .docs
+        .as_deref()
+}
+
 fn impls_section(out: &mut String, pkg: &Package, impls: &[crate::model::Impl]) {
     let (inherent, traits): (Vec<_>, Vec<_>) = impls.iter().partition(|i| i.trait_.is_none());
     if !inherent.is_empty() {
@@ -317,7 +343,7 @@ fn impls_section(out: &mut String, pkg: &Package, impls: &[crate::model::Impl]) 
         for i in inherent {
             out.push_str(&format!("### {}\n\n", code(&i.header())));
             for id in &i.items {
-                member(out, pkg, id, 4);
+                member(out, pkg, id, 4, None);
             }
         }
     }
@@ -326,7 +352,7 @@ fn impls_section(out: &mut String, pkg: &Package, impls: &[crate::model::Impl]) 
         for i in traits {
             out.push_str(&format!("### {}\n\n", code(&i.header())));
             for id in &i.items {
-                member(out, pkg, id, 4);
+                member(out, pkg, id, 4, trait_item_docs(pkg, i, id));
             }
         }
     }
@@ -342,7 +368,7 @@ fn item_page(pkg: &Package, pages: &Pages, item: &Item, path: &Path) -> String {
             if !s.fields.is_empty() {
                 out.push_str("## Fields\n\n");
                 for f in &s.fields {
-                    member(&mut out, pkg, f, 3);
+                    member(&mut out, pkg, f, 3, None);
                 }
             }
             impls_section(&mut out, pkg, &s.impls);
@@ -351,7 +377,7 @@ fn item_page(pkg: &Package, pages: &Pages, item: &Item, path: &Path) -> String {
             if !e.variants.is_empty() {
                 out.push_str("## Variants\n\n");
                 for v in &e.variants {
-                    member(&mut out, pkg, v, 3);
+                    member(&mut out, pkg, v, 3, None);
                 }
             }
             impls_section(&mut out, pkg, &e.impls);
@@ -366,13 +392,13 @@ fn item_page(pkg: &Package, pages: &Pages, item: &Item, path: &Path) -> String {
             if !types.is_empty() {
                 out.push_str("## Associated types\n\n");
                 for i in types {
-                    member(&mut out, pkg, i, 3);
+                    member(&mut out, pkg, i, 3, None);
                 }
             }
             if !fns.is_empty() {
                 out.push_str("## Functions\n\n");
                 for i in fns {
-                    member(&mut out, pkg, i, 3);
+                    member(&mut out, pkg, i, 3, None);
                 }
             }
             if !t.implementors.is_empty() {

@@ -4,3 +4,10 @@
 pub struct Circle {
     pub r: Float,
 }
+
+// The item has no docs of its own, so the docs of `Area::area` are shown.
+impl Circle: package::Area {
+    fn area(self) -> Float {
+        3.0 * self.r * self.r
+    }
+}

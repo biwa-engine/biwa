@@ -207,6 +207,8 @@ rustdoc の HTML と同じ並べ方の木を作る。
 ```
 
 - フィールド・variant・impl の関数・trait の項目・implementors は、型や trait のページの中に並べる。
+- trait impl の項目に doc が無ければ、trait の側の項目の doc を代わりに出す (rustdoc と同じ。JSON の `docs` には入れない)。
+- struct variant のフィールドは、variant の下に doc を字下げして全部出す。
 - ファイル名に種類を付けるので、大文字と小文字を区別しないファイルシステムでも、`Foo` と `foo`、同じ名前の型と関数がぶつからない。
 - リンクはページどうしの相対パス。
 - 出力先の `<out>/<package>/` は毎回作り直す。
