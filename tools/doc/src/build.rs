@@ -49,6 +49,7 @@ pub fn build(pkg: &Pkg, opts: Options, warnings: &mut Vec<Warning>) -> model::Pa
     }
     b.build_items();
     for f in &pkg.files {
+        mark_attached_docs(f);
         f.unused_doc_warnings(b.warnings);
     }
 
@@ -1004,6 +1005,36 @@ impl Builder<'_> {
             },
             trait_def,
         ))
+    }
+}
+
+/// 載せなかった項目 (公開されていないもの) の doc も、宣言に付いていれば「使った」とする
+/// (付く先のある doc を「何にも付いていない」と警告しないため)。
+fn mark_attached_docs(file: &SourceFile) {
+    for node in file.root.descendants() {
+        match node.kind() {
+            SyntaxKind::FunctionDef
+            | SyntaxKind::MethodDef
+            | SyntaxKind::StructDef
+            | SyntaxKind::EnumDef
+            | SyntaxKind::VariantDecl
+            | SyntaxKind::TraitDef
+            | SyntaxKind::TraitItemDecl
+            | SyntaxKind::TraitAssocTyDecl
+            | SyntaxKind::TypeAliasDef
+            | SyntaxKind::ImplAssocTyDef
+            | SyntaxKind::ImportDecl => {
+                if let Some(first) = SourceFile::first_token(&node) {
+                    file.outer_docs(&first, name_token(&node).as_ref());
+                }
+            }
+            _ => {}
+        }
+        if matches!(node.kind(), SyntaxKind::StructDef | SyntaxKind::VariantDecl) {
+            for f in fields_in(&node, node.kind() == SyntaxKind::StructDef) {
+                file.outer_docs(&f.start, Some(&f.name));
+            }
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 /// From a glob.
 pub fn globbed() {}
 
+/// Docs on a private item are not warned about.
 fn not_public() {}
