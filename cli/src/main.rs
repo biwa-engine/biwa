@@ -9,6 +9,7 @@ mod build;
 mod desktop;
 mod dev;
 mod files;
+mod fmt;
 mod manage;
 mod project;
 mod publish;
@@ -43,6 +44,9 @@ enum Command {
 
     /// パッケージを Biwa Package Hub に公開する
     Publish(publish::PublishArgs),
+
+    /// ソースを整形する (biwafmt)
+    Fmt(fmt::FmtArgs),
 
     /// ツールチェインを入れる・選ぶ・消す
     Toolchain {
@@ -79,6 +83,7 @@ fn main() {
         Command::Dev(args) => dev::run(args),
         Command::Build(args) => build::run(args),
         Command::Publish(args) => publish::run(args),
+        Command::Fmt(args) => std::process::exit(fmt::run(args)),
         Command::Toolchain { command } => manage::run_toolchain(command),
         Command::Update => manage::run_update(),
         Command::SelfManage { command } => manage::run_self(command),
