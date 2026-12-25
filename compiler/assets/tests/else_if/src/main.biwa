@@ -3,7 +3,10 @@
 // 各関数を `[[host_export]]` で export してあり、生成した wasm をホストから呼ぶと
 // コメントに書いた値になる。テストは wasm を作れることを確かめる。
 
+import std::game::Game;
 import std::game::window::Window;
+
+struct State {}
 
 fn main() {
   Window::new().show();
@@ -71,3 +74,25 @@ fn nested(x: Int, y: Int) -> Int {
 fn nested_chain() -> Int {
   nested(0, 0) + nested(1, 0) + nested(1, 1) + nested(1, 9) + nested(7, 0)
 }
+
+// ---- scene の #if / else if / else ----
+
+scene branches(g: Game[State]) -> Game[State] {{
+    #let n = classify(3)
+    #if n == 0 {
+        ゼロです。
+    } else if n == 1 {
+        一つです。
+        #if n > 0 {
+            正です。
+        } else {
+            負です。
+        }
+    } else if bump(
+        2) == 20 {
+        二十です。
+    } else {
+        それ以外です。
+    }
+    #endscene g
+}}

@@ -740,15 +740,21 @@ fn lex_novel_segment(src: &str, offset: usize, out: &mut Vec<Token>) {
                 end: offset + content_start + 1,
             });
             let after = content_start + 1;
-            if after < line_end {
-                // `}` の後ろに何か残っていれば (通常は起きない)、そのまま読み捨てる。
-                out.push(Token {
-                    kind: SyntaxKind::Error,
-                    start: offset + after,
-                    end: offset + line_end,
-                });
+            if src[after..line_end].trim().is_empty()
+                || src[after..line_end].trim_start().starts_with("//")
+            {
+                // `}` だけの行 (空白と行コメントは残りのトークンにする)。
+                lex_code_segment(&src[after..line_end], offset + after, out);
+                pos = line_end;
+            } else {
+                // `} else {` / `} else if <式> {`。`}` の後ろはコードとして読む
+                // (`#` 行と同じく、継続トークンで終われば次の行へ続く)。`{` で終われば `else` の本体を開く。
+                let begin = out.len();
+                pos = scan_code_command(src, offset, after, len, out);
+                if opens_block(&out[begin..]) {
+                    blocks.push(NovelBlock::Novel);
+                }
             }
-            pos = line_end;
         } else if content_start >= line_end {
             // 空行 (空白のみ、または完全に空)。
             if line_end > line_start {

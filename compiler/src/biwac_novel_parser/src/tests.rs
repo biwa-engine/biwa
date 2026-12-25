@@ -622,3 +622,91 @@ fn select_errors() {
     // `select` は予約語。
     assert!(parse("    #let select = 1\n").is_err());
 }
+
+/// `#if` の `else` / `else if`。`else` は閉じの `}` と同じ行に書く。
+mod if_else {
+    use super::*;
+
+    /// 文の列を、`if` の入れ子が分かる形に潰す。
+    fn outline(stmts: &[NovelStmt]) -> String {
+        stmts
+            .iter()
+            .filter_map(|s| match s {
+                NovelStmt::If(i) => Some(format!(
+                    "if[{}]{}",
+                    outline(&i.then.stmts),
+                    i.els
+                        .as_ref()
+                        .map(|e| format!("else[{}]", outline(&e.stmts)))
+                        .unwrap_or_default()
+                )),
+                NovelStmt::ContentPush(biwac_ast::NovelContent::Text { text, .. }) => {
+                    Some(text.trim_end().to_string())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn parse_outline(src: &str) -> String {
+        outline(&parse(src).unwrap_or_else(|e| panic!("{e:#?}")))
+    }
+
+    #[test]
+    fn else_block() {
+        assert_eq!(
+            "if[a]else[b],c",
+            parse_outline("#if x {\n    a\n} else {\n    b\n}\nc\n")
+        );
+    }
+
+    #[test]
+    fn else_if_chain() {
+        assert_eq!(
+            "if[a]else[if[b]else[if[c]else[d]]]",
+            parse_outline(
+                "#if x {\n    a\n} else if y {\n    b\n} else if z {\n    c\n} else {\n    d\n}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn else_if_without_final_else() {
+        assert_eq!(
+            "if[a]else[if[b]],c",
+            parse_outline("#if x {\n    a\n} else if y {\n    b\n}\nc\n")
+        );
+    }
+
+    /// `else if` の条件式も、継続トークンで次の行へ続けられる。
+    #[test]
+    fn else_if_condition_continues_over_lines() {
+        assert_eq!(
+            "if[a]else[if[b]]",
+            parse_outline("#if x {\n    a\n} else if f(\n    y) {\n    b\n}\n")
+        );
+    }
+
+    /// 入れ子の深さに合わせて地の文のインデントを読み飛ばす (`else` の中も `then` と同じ深さ)。
+    /// ここでは scene の直下が深さ 1 なので、ブロックの中は 8 文字まで。
+    #[test]
+    fn prose_indentation_inside_else() {
+        assert_eq!(
+            "if[a]else[if[b]else[  c]]",
+            parse_outline("#if x {\n    a\n} else if y {\n    b\n} else {\n          c\n}\n")
+        );
+    }
+
+    #[test]
+    fn nothing_but_else_after_the_closing_brace() {
+        assert!(parse("#if x {\n    a\n} ほげ\n").is_err());
+        assert!(parse("#if x {\n    a\n} else {\n    b\n} c\n").is_err());
+    }
+
+    /// `else` は `}` と同じ行に書く。次の行の `else` は地の文になる。
+    #[test]
+    fn else_on_its_own_line_is_prose() {
+        assert_eq!("if[a],else {", parse_outline("#if x {\n    a\n}\nelse {\n"));
+    }
+}

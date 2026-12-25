@@ -917,16 +917,29 @@ fn parse_novel_command_line(p: &mut Parser) {
     p.finish_node();
 }
 
-/// ノベル `#if <cond> { .. }`。実コンパイラと同じく `else` は無い
-/// (`biwac_novel_parser::symbols::statements::if_stmt` も `els` を作らない)。
-/// 本体の閉じは `}}` ではなく単独の `}` 行 (`biwa_lsp_lexer` が `RBrace` として
-/// 認識する)。
+/// ノベル `#if <cond> { .. } else if <cond> { .. } else { .. }`。
+/// 本体の閉じは `}}` ではなく `}` で始まる行 (`biwa_lsp_lexer` が `RBrace` として
+/// 認識する)。`else` はその `}` と同じ行に書く (`biwac_novel_parser` の `if_stmt`)。
+/// CST の形はコードの `if` と同じく、`else if` の連鎖を 1 つの `IfStmt` に平たく並べる。
 fn parse_novel_if_stmt(p: &mut Parser) {
     p.start_node(SyntaxKind::IfStmt);
     p.skip_trivia();
     p.expect(SyntaxKind::KwIf);
     parse_condition_expression(p);
     parse_novel_block_stmt(p);
+    while p.at(SyntaxKind::KwElse) {
+        p.skip_trivia();
+        p.bump(); // else
+        if p.at(SyntaxKind::KwIf) {
+            p.skip_trivia();
+            p.bump(); // if
+            parse_condition_expression(p);
+            parse_novel_block_stmt(p);
+        } else {
+            parse_novel_block_stmt(p);
+            break;
+        }
+    }
     p.finish_node();
 }
 
