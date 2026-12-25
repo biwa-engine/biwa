@@ -1,0 +1,25 @@
+[package]
+name = "biwafmt"
+version = "0.1.0"
+edition = "2024"
+description = "Formatter for the Biwa language"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "biwafmt"
+path = "src/main.rs"
+
+[dependencies]
+rowan = "0.15"
+# 構文木は LSP の lossless な CST (空白・改行・コメントを残す) を使う。
+biwa_lsp_lexer = { path = "../lsp/crates/biwa_lsp_lexer" }
+biwa_lsp_parser = { path = "../lsp/crates/biwa_lsp_parser" }
+# 改行の正規化と `format` の既定値をコンパイラと共有するため。
+biwac_base = { path = "../../compiler/src/biwac_base" }
+serde_json = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+
+# tools/lsp と同じく、独立した workspace にする。
+[workspace]

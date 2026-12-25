@@ -1,5 +1,5 @@
 use biwac_ast::ModAst;
-use biwac_base::{BiwacError, IdentInterner, ModId, ModPath};
+use biwac_base::{BiwacError, FormatSettings, IdentInterner, ModId, ModPath};
 
 /// 1 ファイルぶんのソーステキストを `ModAst` にする処理を差し替え可能にする。
 ///
@@ -16,6 +16,7 @@ pub trait SourceParser {
         modpath: ModPath,
         src: &'src str,
         interner: &mut IdentInterner,
+        format: &FormatSettings,
     ) -> Result<ModAst, Box<dyn BiwacError + 'src>>;
 }
 
@@ -29,10 +30,12 @@ impl SourceParser for BiwacSourceParser {
         modpath: ModPath,
         src: &'src str,
         interner: &mut IdentInterner,
+        format: &FormatSettings,
     ) -> Result<ModAst, Box<dyn BiwacError + 'src>> {
         let tokens = biwac_lexer::lex(interner, mod_id, src)
             .map_err(|e| Box::new(e) as Box<dyn BiwacError + 'src>)?;
         biwac_parser::Parser::new(mod_id, modpath, tokens, interner)
+            .with_novel_indent_width(format.indent_width)
             .try_parse()
             .map_err(|e| Box::new(e) as Box<dyn BiwacError + 'src>)
     }

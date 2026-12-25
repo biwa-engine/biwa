@@ -52,6 +52,8 @@ impl LanguageServer for Backend {
                         },
                     ),
                 ),
+                // 整形は biwafmt。設定はエディタのタブ幅ではなく `biwa-package.json` の `"format"` を見る。
+                document_formatting_provider: Some(OneOf::Left(true)),
                 ..Default::default()
             },
         })
@@ -158,6 +160,53 @@ impl LanguageServer for Backend {
             data,
         })))
     }
+
+    async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
+        let uri = &params.text_document.uri;
+        let docs = self.documents.read().await;
+        let Some(src) = docs.get(uri) else {
+            return Ok(None);
+        };
+        let settings = match uri.to_file_path() {
+            Ok(path) => match biwafmt::settings_for(&path) {
+                Ok(s) => s,
+                Err(e) => {
+                    self.client
+                        .log_message(MessageType::WARNING, format!("formatting: {e}"))
+                        .await;
+                    return Ok(None);
+                }
+            },
+            Err(()) => biwafmt::Settings::default(),
+        };
+        match biwafmt::format_source(src, &settings) {
+            Ok(out) if out == *src => Ok(Some(vec![])),
+            Ok(out) => Ok(Some(vec![TextEdit {
+                range: Range {
+                    start: Position::new(0, 0),
+                    end: end_position(src),
+                },
+                new_text: out,
+            }])),
+            Err(e) => {
+                // 構文エラーのあるファイルは整形しない (診断は別に出ている)。
+                self.client
+                    .log_message(
+                        MessageType::INFO,
+                        format!("formatting skipped for {uri}: {e}"),
+                    )
+                    .await;
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// テキストの末尾の位置 (LSP の行と UTF-16 の桁)。
+fn end_position(src: &str) -> Position {
+    let line = src.matches('\n').count();
+    let last = src.rsplit('\n').next().unwrap_or("");
+    Position::new(line as u32, last.encode_utf16().count() as u32)
 }
 
 impl Backend {

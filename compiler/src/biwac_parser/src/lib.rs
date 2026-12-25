@@ -21,6 +21,8 @@ pub struct Parser<'src, 'i> {
     modpath: ModPath,
     tokens: Vec<Token<'src>>,
     interner: &'i mut IdentInterner,
+    /// scene の地の文のインデント 1 段の空白の数。
+    novel_indent_width: usize,
 }
 
 impl<'src, 'i> Parser<'src, 'i> {
@@ -35,7 +37,14 @@ impl<'src, 'i> Parser<'src, 'i> {
             modpath,
             tokens,
             interner,
+            novel_indent_width: biwac_base::FormatSettings::DEFAULT_INDENT_WIDTH,
         }
+    }
+
+    /// scene の地の文のインデント 1 段の空白の数 (`biwa-package.json` の `format.indent_width`)。
+    pub fn with_novel_indent_width(mut self, width: usize) -> Self {
+        self.novel_indent_width = width;
+        self
     }
 }
 
@@ -51,6 +60,8 @@ pub(crate) struct TokenStream<'t, 'src, 'i> {
     /// 条件式のあいだはこれを立てて構造体リテラルを候補から外す。
     /// 括弧の内側では意味が閉じるので `(Foo { .. })` は書ける。
     no_struct_literal: bool,
+    /// scene の地の文のインデント 1 段の空白の数。
+    novel_indent_width: usize,
 }
 
 impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
@@ -64,6 +75,7 @@ impl<'t, 'src, 'i> TokenStream<'t, 'src, 'i> {
             tokens,
             interner,
             no_struct_literal: false,
+            novel_indent_width: biwac_base::FormatSettings::DEFAULT_INDENT_WIDTH,
         }
     }
 

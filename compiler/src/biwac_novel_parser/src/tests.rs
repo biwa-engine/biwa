@@ -12,7 +12,7 @@ use crate::{NovelParseError, NovelSourceStream};
 fn parse(src: &str) -> Result<Vec<NovelStmt>, NovelParseError> {
     let mut interner = IdentInterner::new();
     let span = Span::new(ModId::new_in_self(0), 0, src.len());
-    NovelSourceStream::new(src, span, &mut interner).parse()
+    NovelSourceStream::new(src, span, &mut interner, 4).parse()
 }
 
 /// 出力されるテキストと式を、見分けやすい形に潰す。
@@ -709,4 +709,25 @@ mod if_else {
     fn else_on_its_own_line_is_prose() {
         assert_eq!("if[a],else {", parse_outline("#if x {\n    a\n}\nelse {\n"));
     }
+}
+
+/// 地の文の行頭は、`indent_width` × 深さまでの空白だけを読み飛ばす。それより多い空白は本文になる。
+#[test]
+fn indentation_beyond_the_indent_width_is_text() {
+    let texts = |src: &str, width: usize| -> Vec<String> {
+        let mut interner = IdentInterner::new();
+        let span = Span::new(ModId::new_in_self(0), 0, src.len());
+        NovelSourceStream::new(src, span, &mut interner, width)
+            .parse()
+            .expect("should parse")
+            .into_iter()
+            .filter_map(|s| match s {
+                NovelStmt::ContentPush(biwac_ast::NovelContent::Text { text, .. }) => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(vec!["字下げ\n"], texts("    字下げ\n", 4));
+    assert_eq!(vec!["  字下げ\n"], texts("    字下げ\n", 2));
+    assert_eq!(vec!["字下げ\n"], texts("  字下げ\n", 2));
 }

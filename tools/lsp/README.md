@@ -26,6 +26,10 @@
 - VSCode: [editors/vscode](editors/vscode/README.md) (`editors/vscode/build-and-install-extension.sh`)
 - Neovim 0.11+ (Vim では syntax ファイルだけ): [editors/nvim](editors/nvim/README.md)
 
+## 整形
+
+`textDocument/formatting` に対応している。中身は formatter [biwafmt](../fmt/README.md) で、設定はエディタのタブ幅ではなく `biwa-package.json` の `"format"` を見る ([docs/formatter.md](../../docs/formatter.md))。
+
 ## エディタを通さずに診断を見る
 
 ```sh
