@@ -1265,3 +1265,45 @@ fn collect_biwa_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) 
         }
     }
 }
+
+/// scene の `#if .. } else if .. } else { .. }` は、`else { #if .. }` の入れ子に組み直す
+/// (`biwac_novel_parser` と同じ形)。
+#[test]
+fn lowers_novel_else_if_chain() {
+    let src = r#"
+scene main(g: MyGame) -> MyGame {{
+    #if a {
+        x
+    } else if f(
+        b) {
+        y
+    } else {
+        z
+    }
+    #endscene g
+}}
+"#;
+    let parsed = parse(src);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let (ast, errors) = lower(src);
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    let Globals::NovelScene(scene) = &ast.globals[0] else {
+        panic!("expected NovelScene, got {:?}", ast.globals[0]);
+    };
+    let biwac_ast::NovelStmt::If(first) = &scene.stmts[0] else {
+        panic!("expected if, got {:?}", scene.stmts[0]);
+    };
+    let els = first.els.as_ref().expect("else");
+    let [biwac_ast::NovelStmt::If(second)] = els.stmts.as_slice() else {
+        panic!("else should hold one if: {els:?}");
+    };
+    let last = second.els.as_ref().expect("final else");
+    assert!(!last.stmts.iter().any(|s| matches!(s, biwac_ast::NovelStmt::If(_))));
+}
+
+/// `}` の行には `else` しか書けない。
+#[test]
+fn text_after_a_novel_closing_brace_is_an_error() {
+    let src = "scene main(g: MyGame) -> MyGame {{\n    #if a {\n        x\n    } ほげ\n    #endscene g\n}}\n";
+    assert!(!parse(src).errors.is_empty());
+}

@@ -1,0 +1,98 @@
+// `else if` (`else { if .. }` の糖衣構文)。
+//
+// 各関数を `[[host_export]]` で export してあり、生成した wasm をホストから呼ぶと
+// コメントに書いた値になる。テストは wasm を作れることを確かめる。
+
+import std::game::Game;
+import std::game::window::Window;
+
+struct State {}
+
+fn main() {
+  Window::new().show();
+}
+
+// 式の形。どの枝も値を返し、最後は `else` で終わる。
+fn classify(x: Int) -> Int {
+  if x < 0 {
+    0 - 1
+  } else if x == 0 {
+    0
+  } else if x < 10 {
+    1
+  } else {
+    2
+  }
+}
+
+// -1 + 0 + 1 + 2 = 2
+[[host_export="expr_chain"]]
+fn expr_chain() -> Int {
+  classify(0 - 5) + classify(0) + classify(3) + classify(42)
+}
+
+// 文の形。最後の `else` は無くてもよい。
+fn bump(x: Int) -> Int {
+  let n = 0;
+  if x == 1 {
+    n = 10;
+  } else if x == 2 {
+    n = 20;
+  } else if x == 3 {
+    n = 30;
+  }
+  n
+}
+
+// 10 + 20 + 30 + 0 = 60
+[[host_export="stmt_chain"]]
+fn stmt_chain() -> Int {
+  bump(1) + bump(2) + bump(3) + bump(4)
+}
+
+// 文の形で最後に `else` がある。枝の中にも `else if` を入れ子にできる。
+fn nested(x: Int, y: Int) -> Int {
+  let n = 0;
+  if x == 0 {
+    n = 1;
+  } else if x == 1 {
+    if y == 0 {
+      n = 2;
+    } else if y == 1 {
+      n = 3;
+    } else {
+      n = 4;
+    }
+  } else {
+    n = 5;
+  }
+  n
+}
+
+// 1 + 2 + 3 + 4 + 5 = 15
+[[host_export="nested_chain"]]
+fn nested_chain() -> Int {
+  nested(0, 0) + nested(1, 0) + nested(1, 1) + nested(1, 9) + nested(7, 0)
+}
+
+// ---- scene の #if / else if / else ----
+
+scene branches(g: Game[State]) -> Game[State] {{
+    #let n = classify(3)
+    #if n == 0 {
+        ゼロです。
+    } else if n == 1 {
+        一つです。
+        #if n > 0 {
+            正です。
+        } else {
+            負です。
+        }
+    } else if bump(
+        2) == 20 {
+        二十です。
+    } else {
+        それ以外です。
+    }
+    #endscene g
+}}

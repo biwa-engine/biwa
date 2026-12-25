@@ -1105,6 +1105,7 @@ mod tests {
             | "operators"
             | "trait_impl_by_args"
             | "for_loop"
+            | "else_if"
             | "varargs"
             | "trait_object"
             | "dyn_lib"
@@ -2378,6 +2379,26 @@ impl Q: Into[A] { fn into(self) -> A { A { v = 0 } } }",
             );
             assert_eq!(result.is_ok(), ok, "{name}: `{body}`");
         }
+    }
+
+    /// `else if` の連鎖 (式の形・文の形・入れ子)。
+    ///
+    /// 値は Node で実行して確かめた (fixture のコメント)。ここでは wasm を作れることを見る。
+    #[test]
+    fn else_if_chains() {
+        ensure_fixture_deps("else_if");
+        let root = Path::new("../../assets/tests/else_if");
+        with_build_lock(|_| {
+            compile(
+                root.to_path_buf(),
+                BuildOptions {
+                    force_rebuild: true,
+                    emit_mir: false,
+                    target: biwac_base::Target::Wasm,
+                },
+            )
+            .expect("wasm build of else_if failed");
+        });
     }
 
     /// `for` / `break` / `continue`、関連型、`std::iter`、scene の `#for`。

@@ -224,23 +224,52 @@ fn lower_novel_if_stmt(
     let mut children = Children::of(node);
     children.eat_token(SyntaxKind::KwIf);
 
-    let cond_node = children.next_node()?;
-    let cond = lower_expr(mod_id, interner, &cond_node, errors)?;
+    // `else if` の連鎖は平たく並んでいる。`else { #if .. }` の入れ子に組み直す
+    // (`biwac_novel_parser` と同じ形)。
+    let mut arms: Vec<(biwac_ast::Exprs, NovelBlockStmt)> = Vec::new();
+    let mut final_else: Option<NovelBlockStmt> = None;
+    loop {
+        let cond_node = children.next_node()?;
+        let cond = lower_expr(mod_id, interner, &cond_node, errors)?;
+        let then_node = children.eat_node(SyntaxKind::BlockStmt)?;
+        let then = NovelBlockStmt {
+            span: node_span(mod_id, &then_node),
+            stmts: lower_novel_stmts(mod_id, interner, &then_node, errors),
+        };
+        arms.push((cond, then));
 
-    let then_node = children.eat_node(SyntaxKind::BlockStmt)?;
-    let then_span = node_span(mod_id, &then_node);
-    let then_stmts = lower_novel_stmts(mod_id, interner, &then_node, errors);
+        if children.eat_token(SyntaxKind::KwElse).is_none() {
+            break;
+        }
+        if children.eat_token(SyntaxKind::KwIf).is_some() {
+            continue;
+        }
+        let else_node = children.eat_node(SyntaxKind::BlockStmt)?;
+        final_else = Some(NovelBlockStmt {
+            span: node_span(mod_id, &else_node),
+            stmts: lower_novel_stmts(mod_id, interner, &else_node, errors),
+        });
+        break;
+    }
 
-    Some(NovelIfStmt {
-        cond,
-        then: NovelBlockStmt {
-            stmts: then_stmts,
-            span: then_span,
-        },
-        // 実コンパイラもまだ `else` を持たない (`biwac_novel_parser` 参照)。
-        els: None,
-        span,
-    })
+    let mut els = final_else;
+    let mut iter = arms.into_iter().rev().peekable();
+    loop {
+        let (cond, then) = iter.next()?;
+        let stmt = NovelIfStmt {
+            cond,
+            then,
+            els,
+            span: span.clone(),
+        };
+        if iter.peek().is_none() {
+            return Some(stmt);
+        }
+        els = Some(NovelBlockStmt {
+            span: span.clone(),
+            stmts: vec![NovelStmt::If(stmt)],
+        });
+    }
 }
 
 fn lower_novel_scene_goto_stmt(
