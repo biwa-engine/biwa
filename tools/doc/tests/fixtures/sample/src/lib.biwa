@@ -1,0 +1,114 @@
+//! The sample package.
+//!
+//! It exercises **every** place a doc comment can go.
+
+/// Ignored: modules take `//!` in their own file.
+pub mod shapes;
+mod inner;
+pub(package) mod internal;
+
+import std::option::Option;
+
+/// A re-export of a public module's item stays a link.
+pub import shapes::Circle;
+/// Extra docs from the re-export.
+pub import inner::Hidden;
+pub import inner::deep::*;
+
+/// A point.
+///
+/// Second paragraph.
+[[serialize]]
+/// After the attribute.
+pub struct Point[T] {
+    /// The x coordinate.
+    pub x: Int,
+    pub y: T,
+    hidden: Int,
+}
+
+//// Not a doc comment.
+impl[T] Point[T] {
+    /// Makes a point.
+    pub fn new(x: Int, y: T) -> Self {
+        /// Not attached to anything.
+        Self { x = x, y = y, hidden = 0 }
+    }
+
+    /// Same name as the field.
+    pub fn x(self) -> Int {
+        self.x
+    }
+
+    pub(package) fn secret(self) -> Int {
+        self.hidden
+    }
+}
+
+/// Ignored: impl blocks are not documented.
+impl[T] Point[T]: Area {
+    /// The area of a point.
+    fn area(self) -> Float {
+        0.0
+    }
+}
+
+/// Things with an area.
+pub trait Area {
+    /// Computes the area.
+    fn area(self) -> Float;
+}
+
+/// Containers.
+pub trait Container {
+    /// The element type.
+    type Item: Area;
+
+    fn first(self) -> Option[Self::Item];
+}
+
+impl Int: Area {
+    fn area(self) -> Float {
+        0.0
+    }
+}
+
+/// A shape.
+pub enum Shape {
+    /// Nothing.
+    Empty,
+    /// A circle.
+    Round(shapes::Circle),
+    /// A box.
+    Rect {
+        /// The width.
+        w: Int,
+        h: Int,
+    },
+}
+
+/// A handle.
+pub type Handle = Option[Point[Int]];
+
+/// A native type.
+[[native(arch="wasm")]]
+pub type Raw = {{
+    externref
+}};
+
+/// Adds.
+pub fn add(
+    a: Int,
+    b: Int,
+) -> Int {
+    a + b
+}
+
+/// Sums.
+pub fn sum(f: fn(Int, Int) -> Int, xs: Int...) -> Int {
+    0
+}
+
+pub(package) fn internal_helper() {}
+
+//! Not at the top.

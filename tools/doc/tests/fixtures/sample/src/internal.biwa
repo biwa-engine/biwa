@@ -1,0 +1,3 @@
+//! Internal.
+
+pub fn visible_only_with_private() {}

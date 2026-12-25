@@ -1,0 +1,6 @@
+//! Shapes.
+
+/// A circle.
+pub struct Circle {
+    pub r: Float,
+}

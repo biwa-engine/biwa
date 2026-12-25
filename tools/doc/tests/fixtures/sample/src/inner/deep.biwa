@@ -1,0 +1,4 @@
+/// From a glob.
+pub fn globbed() {}
+
+fn not_public() {}
