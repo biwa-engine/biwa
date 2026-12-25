@@ -7,9 +7,9 @@ import package::game::font::Font;
 import package::game::image::Image;
 import package::game::color::Color;
 import package::game::font::TextWeight;
-import package::game::base_engine::sys_content_push_text;
-import package::game::base_engine::sys_content_flush;
-import package::game::base_engine::sys_content_clear;
+import package::game::base_engine::sys_message_push_text;
+import package::game::base_engine::sys_message_flush;
+import package::game::base_engine::sys_message_clear;
 import package::game::base_engine::wait;
 
 // ゲームの出力先の束。本物の std では `Window::show()` が組み立てて UI のハンドラに渡す。
@@ -84,11 +84,11 @@ impl MessageWindow {
   pub fn push_text(self, text: String, speed: Float, size: Size, weight: TextWeight, color: Color) {
     match size {
       Size::Vw(v) => {
-        sys_content_push_text(
+        sys_message_push_text(
           text, speed, 0, v, weight.weight, color.r, color.g, color.b, color.a);
       }
       Size::Vh(v) => {
-        sys_content_push_text(
+        sys_message_push_text(
           text, speed, 1, v, weight.weight, color.r, color.g, color.b, color.a);
       }
     }
@@ -96,12 +96,12 @@ impl MessageWindow {
 
   // 積まれたものをまとめて出し始める。
   pub fn flush(self) {
-    sys_content_flush();
+    sys_message_flush();
   }
 
   // 枠を空にする。呼ぶ時機を決めるのは std であってエンジンではない。
   pub fn clear(self) {
-    sys_content_clear();
+    sys_message_clear();
   }
 
   // fn set_talker_name(self, name: String);
