@@ -615,18 +615,24 @@ pub(crate) fn indent(lines: &[Line]) -> Indents {
 
                 // この行で一番浅くなったところ。それより深い文脈はこの行で開いたもの。
                 let mut min_depth = stack.len();
+                // この行で開く括弧の基準の深さ。前の行から続く括弧をこの行で閉じたら、
+                // その括弧を開いた行の深さに戻す (`} else if f(` の次の行の `b) {` の本体は、`}` の行と同じ基準)。
+                let mut open_level = level;
                 for t in toks {
                     if is_opener(t.kind) {
                         stack.push(Ctx {
-                            opener_level: level,
-                            content_level: level + 1,
+                            opener_level: open_level,
+                            content_level: open_level + 1,
                             kind: t.kind,
                             cont_level: None,
                             pending_cont: false,
                         });
                     } else if is_closer(t.kind) && stack.len() > 1 {
-                        stack.pop();
-                        min_depth = min_depth.min(stack.len());
+                        let closed = stack.pop().unwrap();
+                        if stack.len() < min_depth {
+                            min_depth = stack.len();
+                            open_level = open_level.min(closed.opener_level);
+                        }
                     }
                 }
                 let ends_cont = last == K::Dot || is_binary_op(last);

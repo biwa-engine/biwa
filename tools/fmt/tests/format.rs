@@ -269,3 +269,19 @@ fn syntax_errors_are_not_formatted() {
 fn crlf_is_normalized() {
     assert_eq!("fn f() {}\n", fmt("fn f() {}\r\n"));
 }
+
+#[test]
+fn scene_else_if_chain() {
+    check(
+        "scene s(g: G) -> G {{\n#if a {\nいち\n}   else   if f(\n  b) {\nに\n  // c\n\n} else {\n            さん\n}\n}}\n",
+        "scene s(g: G) -> G {{\n    #if a {\n        いち\n    } else if f(\n        b) {\n        に\n        // c\n    } else {\n            さん\n    }\n}}\n",
+    );
+}
+
+#[test]
+fn block_opened_on_a_continuation_line_is_based_on_the_statement() {
+    check(
+        "fn f() {\n    if g(\n        a) {\n        h();\n    }\n}\n",
+        "fn f() {\n    if g(\n        a) {\n        h();\n    }\n}\n",
+    );
+}
