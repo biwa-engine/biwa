@@ -54,26 +54,35 @@ export type SyscallKind =
 export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   // Content API の 3 つは第一引数が出力先の MessageArea の ui_id。
   /** Message Window に content を積む。描画は始まらない。 */
-  sys_content_push_text: "cast",
+  sys_message_push_text: "cast",
   /** 積まれた content を出し始める。 */
-  sys_content_flush: "cast",
+  sys_message_flush: "cast",
   /** 枠を空にする。時機を決めるのは std であってエンジンではない。 */
-  sys_content_clear: "cast",
+  sys_message_clear: "cast",
   /** クリックが来るまで止まる。 */
   sys_timeline_wait_event: "call",
   sys_timeline_complete_synced: "call",
   sys_timeline_has_synced: "call",
-  sys_content_reveal_all: "call",
-  sys_content_is_revealing: "call",
+  sys_message_reveal_all: "call",
+  sys_message_is_revealing: "call",
   sys_timeline_set_skip: "cast",
 
-  /** canvas にオブジェクトを置く。id を返すが、止まらない。 */
+  /** canvas に画像・単色の面・グループを置く。id を返すが、止まらない。 */
   sys_canvas_object_create: "alloc",
+  sys_canvas_color_create: "alloc",
+  sys_canvas_group_create: "alloc",
+  sys_canvas_object_set_blend: "cast",
   /** オブジェクトを消す。 */
   sys_canvas_object_delete: "cast",
   sys_canvas_clear: "cast",
-  /** 次の発火に備えて遷移を積む。 */
-  sys_canvas_object_add_transition: "cast",
+  /** アニメーションの式を作り始める (番号を返す)・命令を積む・オブジェクトに積む (ハンドルを返す)・止める。 */
+  sys_canvas_animation_create_expression: "alloc",
+  sys_canvas_animation_push_expression: "cast",
+  sys_canvas_animation_attach: "alloc",
+  sys_canvas_animation_detach: "cast",
+  /** 転換: 今の canvas を写し取る・次の発火で始める転換を積む。 */
+  sys_canvas_transition_freeze: "cast",
+  sys_canvas_transition_add: "cast",
   /** 積まれた遷移を発火する。 */
   sys_timeline_fire: "cast",
   /** sync 印の演出が終わるまで止まる。 */
@@ -152,6 +161,8 @@ export const FS_TAKE = "__biwa_fs_take";
  * 音は SoundObject・Bus・Effect を別の空間にする (`docs/sound.md`。それぞれ 1 から振る)。
  */
 export const ALLOC_SPACE: Record<string, string> = {
+  sys_canvas_animation_create_expression: "expression",
+  sys_canvas_animation_attach: "animation",
   sys_sound_object_create: "sound",
   sys_sound_bus_create: "bus",
   sys_sound_effect_create: "effect",
@@ -171,8 +182,9 @@ export const ALLOC_SPACE: Record<string, string> = {
  */
 export const STRING_ARGS: Record<string, readonly number[]> = {
   // text と font。
-  sys_content_push_text: [1, 11],
+  sys_message_push_text: [1, 11],
   sys_canvas_object_create: [1],
+  sys_canvas_transition_add: [2],
   sys_sound_object_create: [0],
   sys_sound_preload: [0],
 };
@@ -201,6 +213,6 @@ export const FLUSH_AFTER_CAST: ReadonlySet<string> = new Set([
   "sys_timeline_fire",
 ]);
 
-// NOTE: `sys_content_flush` はここに要らない。直後に `sys_timeline_wait_event` が来て、
+// NOTE: `sys_message_flush` はここに要らない。直後に `sys_timeline_wait_event` が来て、
 // `call` は必ず溜めてある cast を先に流すためである (`bridge.ts`)。
 // 「flush はするが待たない」API を std が持ったら、ここに足すこと。

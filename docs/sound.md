@@ -180,7 +180,7 @@ Web Audio のような任意のグラフは組ませない。持つのはバス�
 
 - **id 空間は SoundObject・Bus・Effect の 3 つ**で、それぞれ 1 から振る (Worker / vm が採番する `alloc`)。
 - 構造の操作 (作る・繋ぐ・止める・消す) は対象ごとの syscall。パラメータの syscall も対象ごとに分け、共通化はエンジンの内部で行う
-  (canvas と同じ「時間で動かせるパラメータ」の仕組み。ネイティブ `crates/core/src/automation.rs`、Web `engine/automation/Automation.ts`)。
+  (「時間で動かせるパラメータ」の仕組み。ネイティブ `crates/core/src/automation.rs`、Web `engine/automation/Automation.ts`。canvas は ABI 12 から式のアニメーション (`media-object-model.md`) に移った)。
 - 離散の設定はパラメータにしない (作るときの引数)。パラメータは常に f32。
 - 時刻は ms (i32)、音量は dB (f32)。
 

@@ -15,7 +15,7 @@ pub type UiId = u32;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Syscall {
     /// Message Window に content を積む。描画は始まらない。
-    ContentPushText {
+    MessagePushText {
         ui: UiId,
         text: String,
         /// 秒間何文字出るか。0 以下なら送らずに一度に出す。
@@ -33,11 +33,11 @@ pub enum Syscall {
         font: String,
     },
     /// 積まれた content を出し始める。
-    ContentFlush {
+    MessageFlush {
         ui: UiId,
     },
     /// 枠を空にする。
-    ContentClear {
+    MessageClear {
         ui: UiId,
     },
     /// イベント ([`crate::event`]) が来るまで止まり、それを返す。`mask` (`1 << kind` の和) に入るものだけを返す
@@ -63,18 +63,49 @@ pub enum Syscall {
         on: bool,
     },
 
-    /// canvas にオブジェクトを置く。`id` は vm が採番済み。
+    /// canvas に画像を置く。`id` は vm が採番済み。`parent` が 0 なら canvas の直下、そうでなければそのグループの中。
     CreateObject {
         id: UiId,
         canvas: UiId,
+        parent: UiId,
         path: String,
-        layer: i32,
+        z_index: i32,
         x: f32,
         y: f32,
         width: f32,
         height: f32,
-        alpha: i32,
+        alpha: f32,
         theta: f32,
+    },
+    /// canvas に単色の面を置く。`rgb` は 0xRRGGBB。
+    CreateColor {
+        id: UiId,
+        canvas: UiId,
+        parent: UiId,
+        z_index: i32,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        alpha: f32,
+        theta: f32,
+        rgb: i32,
+    },
+    /// canvas にグループ (オブジェクトの入れ物) を置く。
+    CreateGroup {
+        id: UiId,
+        canvas: UiId,
+        parent: UiId,
+        z_index: i32,
+        x: f32,
+        y: f32,
+        alpha: f32,
+        theta: f32,
+    },
+    /// 合成方法 (0 normal・1 add・2 multiply・3 screen)。
+    SetBlend {
+        id: UiId,
+        blend: i32,
     },
     DeleteObject {
         id: UiId,
@@ -84,13 +115,42 @@ pub enum Syscall {
     ClearCanvas {
         canvas: UiId,
     },
-    AddTransition {
+    /// アニメーションの式を作り始める。`expr` は vm が採番済み。
+    CreateExpression {
+        expr: u32,
+    },
+    /// 式に命令を 1 つ積む (後置記法)。`value` は定数の命令だけが使う。
+    PushExpression {
+        expr: u32,
+        op: i32,
+        value: f32,
+    },
+    /// 式をアニメーションにしてオブジェクトのパラメータに積む (次の発火で始まる)。式はここで使い切る。
+    /// `handle` は vm が採番済み。`duration` が負ならずっと続く。
+    AttachAnimation {
+        handle: u32,
         id: UiId,
         param: i32,
-        kind: i32,
-        val_i: i32,
-        val_f: f32,
+        composite: i32,
+        expr: u32,
         after: i32,
+        duration: i32,
+        flags: i32,
+    },
+    /// アニメーションをすぐ止める。
+    DetachAnimation {
+        handle: u32,
+    },
+    /// 今の canvas を写し取り、転換が終わるまで写しを描く。
+    FreezeCanvas {
+        canvas: UiId,
+    },
+    /// 次の発火で始める転換。`rule` はルール画像のパス (ルール画像の転換のときだけ)。
+    AddCanvasTransition {
+        canvas: UiId,
+        kind: i32,
+        rule: String,
+        param: f32,
         duration: i32,
     },
     StartTransitions {
@@ -267,19 +327,27 @@ impl Syscall {
     /// ログに出す短い名前 (std の import 名)。
     pub fn name(&self) -> &'static str {
         match self {
-            Self::ContentPushText { .. } => "sys_content_push_text",
-            Self::ContentFlush { .. } => "sys_content_flush",
-            Self::ContentClear { .. } => "sys_content_clear",
+            Self::MessagePushText { .. } => "sys_message_push_text",
+            Self::MessageFlush { .. } => "sys_message_flush",
+            Self::MessageClear { .. } => "sys_message_clear",
             Self::WaitEvent { .. } => "sys_timeline_wait_event",
-            Self::RevealAll { .. } => "sys_content_reveal_all",
-            Self::IsRevealing { .. } => "sys_content_is_revealing",
+            Self::RevealAll { .. } => "sys_message_reveal_all",
+            Self::IsRevealing { .. } => "sys_message_is_revealing",
             Self::CompleteSynced => "sys_timeline_complete_synced",
             Self::HasSynced => "sys_timeline_has_synced",
             Self::SetSkip { .. } => "sys_timeline_set_skip",
             Self::CreateObject { .. } => "sys_canvas_object_create",
+            Self::CreateColor { .. } => "sys_canvas_color_create",
+            Self::CreateGroup { .. } => "sys_canvas_group_create",
+            Self::SetBlend { .. } => "sys_canvas_object_set_blend",
             Self::DeleteObject { .. } => "sys_canvas_object_delete",
             Self::ClearCanvas { .. } => "sys_canvas_clear",
-            Self::AddTransition { .. } => "sys_canvas_object_add_transition",
+            Self::CreateExpression { .. } => "sys_canvas_animation_create_expression",
+            Self::PushExpression { .. } => "sys_canvas_animation_push_expression",
+            Self::AttachAnimation { .. } => "sys_canvas_animation_attach",
+            Self::DetachAnimation { .. } => "sys_canvas_animation_detach",
+            Self::FreezeCanvas { .. } => "sys_canvas_transition_freeze",
+            Self::AddCanvasTransition { .. } => "sys_canvas_transition_add",
             Self::StartTransitions { .. } => "sys_timeline_fire",
             Self::UiCreate { .. } => "sys_ui_create",
             Self::UiSetProperty { .. } => "sys_ui_set_property",

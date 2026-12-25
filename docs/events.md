@@ -43,8 +43,8 @@ UI の要素 (押したときの動きを持つもの) を押したクリック�
 | `sys_timeline_wait_event(timeout_ms, mask) -> (kind, a, b, x, y)` | 入力イベントを待つ。`mask` (`1 << kind` の和) に入るものだけを返し、入らないものは溜めたまま。`timeout_ms` が負なら時間切れ無し、0 ならすぐ返る |
 | `sys_timeline_complete_synced() -> i32` | sync 印の演出 (canvas と音) を終端にする。途中だったら 1 |
 | `sys_timeline_has_synced() -> i32` | sync 印の演出が途中なら 1 |
-| `sys_content_reveal_all(ui) -> i32` | 文字送りを完了させる。途中だったら 1 |
-| `sys_content_is_revealing(ui) -> i32` | 文字送りの途中なら 1 |
+| `sys_message_reveal_all(ui) -> i32` | 文字送りを完了させる。途中だったら 1 |
+| `sys_message_is_revealing(ui) -> i32` | 文字送りの途中なら 1 |
 | `sys_timeline_set_skip(on)` | 早送り (`save-data.md`) |
 
 `sys_timeline_wait_click`・`sys_timeline_sleep`・`sys_timeline_await_synced` は無くなった (止まる syscall は `wait_event` だけ)。

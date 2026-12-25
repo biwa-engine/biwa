@@ -1,4 +1,4 @@
-// 塗りの矩形・グリフ・画像を、どれも「中心・大きさ・回転を持つインスタンスの矩形」として描く。
+// 塗りの矩形・グリフ・画像を、どれも「中心・大きさ・変換 (2x2 の行列) を持つインスタンスの矩形」として描く。
 // mode 0: 色で塗る。mode 1: グリフのアトラスのアルファに色を掛ける。mode 2: 画像に不透明度を掛ける。
 
 struct Globals {
@@ -8,9 +8,11 @@ struct Globals {
     origin: vec2<f32>,
 };
 
+// 描く先ごと (画面・転換のためのテクスチャ) に替わる。
 @group(0) @binding(0) var<uniform> globals: Globals;
-@group(0) @binding(1) var tex: texture_2d<f32>;
-@group(0) @binding(2) var tex_sampler: sampler;
+// テクスチャごと (グリフのアトラス・画像) に替わる。
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var tex_sampler: sampler;
 
 struct Instance {
     // 中心 (物理ピクセル、左上が原点)。
@@ -22,8 +24,8 @@ struct Instance {
     // 線形の RGBA (アルファは乗算していない)。画像では a だけを使う (不透明度)。
     @location(3) color: vec4<f32>,
     @location(4) mode: u32,
-    // 回転 (ラジアン、画面の上で時計回りが正)。
-    @location(5) angle: f32,
+    // 中心からの位置に掛ける 2x2 の行列 (a, b, c, d: x' = a x + b y, y' = c x + d y)。回転・拡大・せん断。
+    @location(5) xform: vec4<f32>,
     // 角丸の半径と枠の太さ (物理ピクセル)。塗りの矩形だけが使う。枠が 0 なら塗りつぶし。
     // 左上・右上・右下・左下の半径。
     @location(6) radius: vec4<f32>,
@@ -52,11 +54,10 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOut {
         vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
     );
     let corner = corners[index];
-    // 中心のまわりに回す。y が下向きの座標なので、この行列で時計回りになる。
+    // 中心のまわりに変換を掛ける (y が下向きの座標)。
     let local = (corner - vec2(0.5, 0.5)) * instance.size;
-    let c = cos(instance.angle);
-    let s = sin(instance.angle);
-    let placed = instance.center + vec2(c * local.x - s * local.y, s * local.x + c * local.y);
+    let m = instance.xform;
+    let placed = instance.center + vec2(m.x * local.x + m.y * local.y, m.z * local.x + m.w * local.y);
     let pixel = globals.origin + placed;
     let ndc = vec2(pixel.x / globals.size.x * 2.0 - 1.0, 1.0 - pixel.y / globals.size.y * 2.0);
 

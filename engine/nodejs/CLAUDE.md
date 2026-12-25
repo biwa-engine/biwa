@@ -24,7 +24,7 @@
   規約と設計は `docs/content-api.md`。
   - **エンジンは設定を持たない。** 速度・大きさ・色は `Game` の `Config` にあり、
     std が絶対値に潰してから syscall で渡す。エンジン側に既定値を置かないこと。
-  - **エンジンは自分の判断で枠をクリアしない。** `sys_content_clear` が来たときだけ消す。
+  - **エンジンは自分の判断で枠をクリアしない。** `sys_message_clear` が来たときだけ消す。
     いつ消えるかを決めるのは std である (「待つが消さない」API を足すときに
     変更がエンジンまで波及しないようにするため)。
   - 文字送りの途中の文字は `visibility: hidden` で隠す。`textContent` を
@@ -38,9 +38,9 @@
     オブジェクトごとに生やすとリークするし、
     ポーズ・オート・スキップが 1 箇所で効かなくなる。
   - 時間は `performance.now()` ではなくエンジン時計 (Ticker の差分の累積) で測る。
-  - param / kind の番号は `src/engine/api/transition.ts` にある。
-    wasm の std はこれを `.wat` に写しているので、変えるなら
-    `library/std` の import 宣言と合わせて動かす。
+  - canvas のパラメータ・式の命令・合成方法の番号は `src/engine/canvas/` (`CanvasObjects.ts`・`expr.ts`・`Animations.ts`) にあり、
+    ネイティブの `crates/core/src/canvas.rs`・`expr.rs`・`animation.rs` と同じ。std の `game::runtime::canvas` が写しているので、
+    変えるなら 3 か所を合わせて動かす。音と UI の遷移の kind は `src/engine/api/transition.ts`。
 - 音は `src/engine/sound/` が持つ。規約と設計は `docs/sound.md`。
   - **論理状態 (`Mixer.ts`) が正で、Web Audio (`WebAudioOutput.ts`) は写し**である。時間・遷移・ダッキング・削除は
     論理状態で決め、Web Audio にはその結果 (`AudioCommand`) を当てるだけにする。Web Audio の時計で何かを決めないこと

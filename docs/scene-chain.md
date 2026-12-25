@@ -47,7 +47,7 @@ scene story = prologue --> chapter1 --> ending;
 
 ドライバは葉の scene が終わるたびに、その scene の出力を消す。
 
-- MessageArea の文章 (`sys_content_clear`)
+- MessageArea の文章 (`sys_message_clear`)
 - Canvas のオブジェクト (`sys_canvas_clear`。消す予定のものも今すぐ消す)
 - 音: 標準のバス bgm・ambient・se・voice の音を止める (system は止めない)。`Game` の BGM の状態も空にする
   (次の scene で同じ曲を `change_bgm` すると頭から鳴る)。

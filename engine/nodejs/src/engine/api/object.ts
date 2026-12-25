@@ -1,13 +1,12 @@
 import { engine } from "./context";
 import { markSyncStarted } from "./event";
 import { fastForward, isSkipping } from "./skip";
-import { isIntegerParam } from "./transition";
 
 /**
- * canvas オブジェクトの syscall の実装。
+ * canvas の syscall の実装 (ABI 12)。
  *
- * `vm/wasm/host.ts` がこれを呼ぶ。id は Worker が採番して渡す
- * (メインスレッドと往復せずに id を返すため)。
+ * `vm/wasm/host.ts` がこれを呼ぶ。オブジェクトの id・式の番号・アニメーションのハンドルは Worker が採番して渡す
+ * (メインスレッドと往復せずに戻り値を返すため。`contract.ts` の `alloc`)。
  * パスはパッケージの `assets/` を基準とした相対パスである (`api/assets.ts`)。
  *
  * 中断しない syscall は失敗してもゲームを止めず、ログを出すに留める。
@@ -17,20 +16,15 @@ import { isIntegerParam } from "./transition";
  */
 
 /**
- * オブジェクトを作る。
- *
- * `canvasId` は出力先の UI Element `Canvas` の ui_id (Canvas API の syscall は
- * 出力先を第一引数で指定する。`docs/ui-api-impl-status.md` §14)。
- * 以降の遷移・削除はオブジェクトの `id` で指すので出力先を取らない。
- *
- * `w` / `h` が負なら「指定しない」で、テクスチャの元のサイズから決まる。
- * 片方だけ正ならアスペクトを保つ。
+ * 画像を置く。`canvasId` は出力先の UI Element `Canvas` の ui_id、`parent` はグループの id (0 なら canvas の直下)。
+ * `w` / `h` が負なら「指定しない」で、テクスチャの元のサイズから決まる。片方だけ正ならアスペクトを保つ。
  */
 export function createObject(
   id: number,
   canvasId: number,
   path: string,
-  layer: number,
+  parent: number,
+  zIndex: number,
   x: number,
   y: number,
   w: number,
@@ -38,7 +32,43 @@ export function createObject(
   alpha: number,
   theta: number,
 ): void {
-  engine().objects.create(id, canvasId, path, layer, x, y, w, h, alpha, theta);
+  engine().objects.createImage(id, canvasId, parent, path, zIndex, [x, y, w, h, alpha, theta]);
+}
+
+/** 単色の面を置く。`rgb` は 0xRRGGBB。 */
+export function createColor(
+  id: number,
+  canvasId: number,
+  parent: number,
+  zIndex: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  alpha: number,
+  theta: number,
+  rgb: number,
+): void {
+  engine().objects.createColor(id, canvasId, parent, zIndex, [x, y, w, h, alpha, theta], rgb);
+}
+
+/** グループ (オブジェクトの入れ物) を置く。 */
+export function createGroup(
+  id: number,
+  canvasId: number,
+  parent: number,
+  zIndex: number,
+  x: number,
+  y: number,
+  alpha: number,
+  theta: number,
+): void {
+  engine().objects.createGroup(id, canvasId, parent, zIndex, [x, y, 0, 0, alpha, theta]);
+}
+
+/** 合成方法 (0 normal・1 add・2 multiply・3 screen)。 */
+export function setBlend(id: number, blend: number): void {
+  engine().objects.setBlend(id, blend);
 }
 
 /** `after` ミリ秒後にオブジェクトを消す。 */
@@ -51,26 +81,50 @@ export function clearCanvas(canvasId: number): void {
   engine().objects.clear(canvasId);
 }
 
-/** 次の `startTransitions` に備えて遷移を積む。積むだけで何も起きない。 */
-export function addTransition(
+/** アニメーションの式を作り始める。 */
+export function createExpression(expr: number): void {
+  engine().objects.createExpression(expr);
+}
+
+/** 式に命令を 1 つ積む (後置記法)。 */
+export function pushExpression(expr: number, op: number, value: number): void {
+  engine().objects.pushExpression(expr, op, value);
+}
+
+/** 式をアニメーションにしてオブジェクトのパラメータに積む (次の発火で始まる)。 */
+export function attachAnimation(
+  handle: number,
   id: number,
   param: number,
-  kind: number,
-  valI: number,
-  valF: number,
+  composite: number,
+  expr: number,
   after: number,
   duration: number,
+  flags: number,
 ): void {
-  // 値は 2 枠のうちパラメータで決まる方を使う (使わない方は 0 で埋めてある)。
-  const value = isIntegerParam(param) ? valI : valF;
-  engine().objects.addTransition(id, param, kind, value, after, duration);
+  engine().objects.attach(handle, id, param, composite, expr, after, duration, flags);
+}
+
+/** アニメーションをすぐ止める。 */
+export function detachAnimation(handle: number): void {
+  engine().objects.detach(handle);
+}
+
+/** 今の canvas を写し取り、転換が終わるまで写しを描く。 */
+export function freezeCanvas(canvasId: number): void {
+  engine().objects.freeze(canvasId);
+}
+
+/** 次の発火で始める転換。 */
+export function addCanvasTransition(canvasId: number, kind: number, rule: string, param: number, duration: number): void {
+  engine().objects.addTransition(canvasId, kind, rule, param, duration);
 }
 
 /**
- * 積まれた遷移を発火する。オブジェクトを跨いで一斉に始まる。
+ * 積まれたアニメーション・転換・音を発火する。オブジェクトを跨いで一斉に始まる。
  *
- * `sync` が 0 でなければ、この演出はテキストの進行と結びつく。
- * クリックはまずこれを完了させ、`awaitTransitions` が待つ対象にもなる。
+ * `sync` が 0 でなければ、この演出は物語の進行と結びつく (presentations)。
+ * 「進む」はまずこれを畳み、`pause_story_until_presentations_end` が待つ対象にもなる。
  */
 export function startTransitions(sync: number): void {
   const { objects, sound } = engine();
@@ -83,5 +137,3 @@ export function startTransitions(sync: number): void {
   // 早送りの間は、発火したものをすぐ終端にする。
   if (isSkipping()) fastForward();
 }
-
-

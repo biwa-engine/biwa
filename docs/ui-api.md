@@ -346,7 +346,7 @@ Box::new().text("x = 1").text_font(code)                                        
 - 候補は種類と値を `\t` で区切る:
   - `files\t<path>\t<path>...`: 同梱したフォントファイルの組 (1 つ以上)
   - `generic\t<name>`: `serif` / `sans-serif` / `monospace`
-- 空文字列は「指定なし (受け継ぐ)」で、`sys_content_push_text` の `font` でだけ使う。
+- 空文字列は「指定なし (受け継ぐ)」で、`sys_message_push_text` の `font` でだけ使う。
 
 ## Syscall
 

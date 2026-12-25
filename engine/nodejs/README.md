@@ -47,7 +47,7 @@ API によっては完了までブロックし、API によっては処理を積
 エンジン API はホスト関数の import になる。
 
 ```wat
-(import "biwa:engine" "sys_content_flush" (func $sys_content_flush))
+(import "biwa:engine" "sys_message_flush" (func $sys_message_flush))
 (import "biwa:engine" "sys_timeline_wait_click"          (func $sys_timeline_wait_click))
 ```
 
@@ -75,10 +75,10 @@ src/engine/api/
 
 | import                                          | 区分         | 実行される場所                    |
 | ----------------------------------------------- | ------------ | --------------------------------- |
-| `biwa:engine` `sys_content_push_text` ほか      | 積んで返る   | Main                              |
+| `biwa:engine` `sys_message_push_text` ほか      | 積んで返る   | Main                              |
 | `biwa:engine` `sys_timeline_wait_click`                        | **中断する** | Main                              |
 | `biwa:engine` `sys_canvas_object_create`               | 積んで返る   | Main (id の採番のみ Worker)       |
-| `biwa:engine` `sys_canvas_object_add_transition` ほか         | 積んで返る   | Main                              |
+| `biwa:engine` `sys_canvas_animation_push_expression` ほか     | 積んで返る   | Main                              |
 | `biwa:engine` `sys_timeline_await_synced`           | **中断する** | Main                              |
 | `biwa:engine` `sys_timeline_sleep`                       | **中断する** | Main                              |
 | `biwa:engine` `sys_fs_*` (`docs/filesystem.md`)           | **中断する** | Main (IndexedDB。memory との受け渡しは Worker の `fsBridge.ts`) |
@@ -160,7 +160,7 @@ src/
 ## Message Window と Content API
 
 scene の生テキストと `$` の埋め込み式は、std の `Content` を経て
-`sys_content_push_text` としてエンジンに届く。
+`sys_message_push_text` としてエンジンに届く。
 設計と決めごとは [`docs/content-api.md`](../../docs/content-api.md) にある。
 
 - 出力先は UI Element `MessageArea` で、Content API の syscall は第一引数の
@@ -169,7 +169,7 @@ scene の生テキストと `$` の埋め込み式は、std の `Content` を経
 - 届く値は**すべて解決済みの絶対値**である。速度・大きさ・色の設定は
   `Game` が持ち、std が潰してから渡す。**エンジンは設定を知らない**
 - `push` は積むだけで何も起きない。`flush` で初めて文字送りが始まる
-- **枠をクリアするのはエンジンの判断ではない。** `sys_content_clear` が来たときだけ消す。
+- **枠をクリアするのはエンジンの判断ではない。** `sys_message_clear` が来たときだけ消す。
   いまは std の `content_flush_and_wait()` がクリック待ちから戻った直後に呼ぶ
 - 断片は最初から全文を DOM に入れ、まだ出ていない分を `visibility: hidden` で隠す。
   `textContent` を伸ばす形にすると、折り返しが変わって既に出ている行までずれる
@@ -192,16 +192,14 @@ scene の生テキストと `$` の埋め込み式は、std の `Content` を経
 - 出力先は UI Element `Canvas` で、`sys_canvas_object_create` の第一引数の ui_id で指定する。
   描画範囲はその Element の矩形で、はみ出しは切り取る (`engine/canvas/CanvasSurfaces.ts`)
 - 座標は **出力先の Canvas の中央が原点**で、x は右が正、**y は上が正**。
-  位置も回転も画像の中心を基準にする (PixiJS とは向きも単位も違うので、
-  biwa 側の値を正として毎フレーム射影している)
-- 遷移は `add_transition` で積み、`start_transitions` で発火する。
+  位置は軸 (anchor。既定は画像の中心) を指す (PixiJS とは向きも単位も違うので、
+  biwa 側の値を正として毎フレーム射影している)。グループは PixiJS の Container の入れ子にする
+- アニメーションは式を `sys_canvas_animation_*` で積み、`sys_timeline_fire` で発火する (`canvas/Animations.ts`・`canvas/expr.ts`)。
   発火はオブジェクトを跨いで一斉に起こる
-- **置き換わるのは積まれた遷移が触れたパラメータだけ**である。
-  背景のパンの最中にキャラクターが跳ねても、パンは死なない
-- パラメータごとに、いつでも活性な区間は 1 つ。
-  ある区間は同じパラメータの次の区間が始まった時点で終わる
-- 周期系 (`sin` など) は基準値からの**偏差**を乗せるだけなので、
-  区間が終われば値は基準値に戻る。止めるには `none` を置く
+- replace は時刻の順に並び、次の replace が始まると前はそこで終わる。add / multiply は replace の結果に重なり、
+  replace を差し替えても残る。ハンドルで名指しして止められる
+- 転換は `sys_canvas_transition_freeze` で写し取り (`CanvasSurface.capture`)、発火で前後を混ぜる (`canvas/TransitionFilter.ts`。GLSL だけなので
+  描画先は WebGL にしてある)
 
 Ticker に登録するコールバックは `main.ts` の 1 つだけである。
 オブジェクトごとに生やさないのは、リークを避けるためでもあるし、

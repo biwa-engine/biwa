@@ -1,45 +1,7 @@
-//! 遷移 (transition) の番号と曲線。
+//! 遷移 (transition) の曲線 (音のパラメータと UI の状態の遷移が使う。canvas は `animation` と `expr`)。
 //!
 //! `engine/nodejs/src/engine/api/transition.ts` と同じ取り決めで、std の wasm 版はこの番号を `.wat` に直書きしている。
 //! 設計は `docs/media-object-model.md`。
-
-/// 遷移できるパラメータ。値はオブジェクトの状態の添字でもある。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Param {
-    /// 画像の中心の x。canvas の中央が原点で右が正。canvas の範囲が -50..50 の単位。
-    X = 0,
-    /// 画像の中心の y。canvas の中央が原点で**上が正**。
-    Y = 1,
-    /// 幅。100 が canvas の幅。負なら「指定しない」(画像の元の大きさから決める)。
-    W = 2,
-    /// 高さ。100 が canvas の高さ。負なら「指定しない」。
-    H = 3,
-    /// 不透明度。0 (透明) 〜 255 (不透明)。
-    Alpha = 4,
-    /// 回転 [度]。回転の中心は画像の中心で、正は反時計回り。
-    Theta = 5,
-}
-
-pub const PARAM_COUNT: usize = 6;
-
-impl Param {
-    pub fn from_raw(raw: i32) -> Option<Self> {
-        Some(match raw {
-            0 => Self::X,
-            1 => Self::Y,
-            2 => Self::W,
-            3 => Self::H,
-            4 => Self::Alpha,
-            5 => Self::Theta,
-            _ => return None,
-        })
-    }
-
-    /// 遷移の値を `val_i` (整数) で受け取るか。alpha だけが整数で、他は `val_f`。
-    pub fn is_integer(self) -> bool {
-        self == Self::Alpha
-    }
-}
 
 /// 遷移のかかり方。0〜15 が一度限り、16 以降が周期的 (終わらない)。
 ///

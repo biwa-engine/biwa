@@ -18,14 +18,28 @@
  * そのために描画先は今の大きさ (`width` / `height` [px]) を持っている。
  */
 
-import { Application, Container } from "pixi.js";
+import { Application, Container, RenderTexture, Sprite, type Texture } from "pixi.js";
 import type { UIObjects } from "../ui/UIObjects";
+import { TransitionFilter } from "./TransitionFilter";
+
+/** 走っている転換の、1 フレームぶんの描き方 (`CanvasObjects` が決める)。 */
+export interface TransitionView {
+  /** 前の画面 (写し取ったもの)。 */
+  old: Texture;
+  /** 0: クロスフェード、1: ワイプ、2: ルール画像。 */
+  kind: number;
+  /** ワイプの向き / ルール画像の境目のぼかし。 */
+  param: number;
+  rule: Texture | null;
+  /** 進み具合 (0〜1)。 */
+  progress: number;
+}
 
 /** 1 つの `Canvas` Element の描画先。 */
 export class CanvasSurface {
   private readonly app = new Application();
   private readonly element: HTMLElement;
-  private readonly layers = new Map<number, Container>();
+  private readonly roots = new Map<number, Container>();
   private readonly observer: ResizeObserver;
   /** `init` が終わって描けるようになったか。 */
   private ready = false;
@@ -33,12 +47,25 @@ export class CanvasSurface {
   /** Element の今の大きさ [px]。見えていなければ 0。 */
   private widthPx: number;
   private heightPx: number;
+  /**
+   * 層 (オブジェクト) の代わりに描く 1 枚 (写し取った前の画面、または転換を混ぜたもの)。
+   * 層より上に置き、使わない間は隠す。
+   */
+  private readonly overlay = new Sprite();
+  private frozen: Texture | null = null;
+  private transition: TransitionView | null = null;
+  /** 転換の間、後の画面を毎フレーム描くテクスチャ。 */
+  private live: RenderTexture | null = null;
+  private filter: TransitionFilter | null = null;
 
   constructor(element: HTMLElement) {
     this.element = element;
     // `init` の前から stage はあるので、オブジェクトは同期に積める
     // (`create_object` は積んで返る syscall なので待てない)。
     this.app.stage.sortableChildren = true;
+    this.overlay.zIndex = Number.MAX_SAFE_INTEGER;
+    this.overlay.visible = false;
+    this.app.stage.addChild(this.overlay);
     this.widthPx = element.clientWidth;
     this.heightPx = element.clientHeight;
     // 大きさは PixiJS の初期化を待たずに追う (射影が init の前から使うため)。
@@ -53,6 +80,8 @@ export class CanvasSurface {
         backgroundAlpha: 0,
         antialias: true,
         resolution: 1,
+        // 転換のシェーダ (`TransitionFilter`) は GLSL だけで書いてある。
+        preference: "webgl",
         // 描画は main の唯一の Ticker コールバックから `render()` で行う。
         autoStart: false,
       })
@@ -80,19 +109,19 @@ export class CanvasSurface {
   }
 
   /**
-   * レイヤーを引く。無ければ作る。
+   * canvas の直下のオブジェクトを入れる Container を引く。無ければ作る。
    *
-   * `create_object` の layer index はこの描画先の中での前後である。
-   * 意味づけ (背景・立ち絵・前景) は std の仕事なので、ここには持たない。
+   * `z_index` (同じ親の中での前後) ごとに 1 つあり、z_index の順に重なる。同じ z_index の中は置いた順。
+   * グループの中の前後はグループの Container の `zIndex` で決まる (`CanvasObjects.insert`)。
    */
-  layer(index: number): Container {
-    const found = this.layers.get(index);
+  root(zIndex: number): Container {
+    const found = this.roots.get(zIndex);
     if (found !== undefined) return found;
 
     const container = new Container();
-    container.zIndex = index;
+    container.zIndex = zIndex;
     this.app.stage.addChild(container);
-    this.layers.set(index, container);
+    this.roots.set(zIndex, container);
     return container;
   }
 
@@ -106,10 +135,67 @@ export class CanvasSurface {
     return this.heightPx;
   }
 
+  /**
+   * 今の層 (オブジェクト) をテクスチャに写し取る (転換の前の画面)。まだ描けない (初期化の前・大きさが 0) なら null。
+   */
+  capture(): Texture | null {
+    if (!this.ready || this.widthPx === 0 || this.heightPx === 0) return null;
+    const target = RenderTexture.create({ width: this.widthPx, height: this.heightPx });
+    this.renderLayersTo(target);
+    return target;
+  }
+
+  /** 写し取った前の画面を、層の代わりに描く (`null` で層に戻す)。 */
+  setFrozen(texture: Texture | null): void {
+    this.frozen = texture;
+  }
+
+  /** 走っている転換 (`null` で無し)。 */
+  setTransition(view: TransitionView | null): void {
+    this.transition = view;
+  }
+
+  /** 層だけを `target` に描く。 */
+  private renderLayersTo(target: RenderTexture): void {
+    const overlayVisible = this.overlay.visible;
+    this.overlay.visible = false;
+    for (const root of this.roots.values()) root.visible = true;
+    this.app.renderer.render({ container: this.app.stage, target, clear: true });
+    this.overlay.visible = overlayVisible;
+  }
+
   /** 1 フレーム描く。見えていない (大きさが 0 の) ときは描かない。 */
   render(): void {
     if (!this.ready || this.widthPx === 0 || this.heightPx === 0) return;
+    const view = this.transition;
+    if (view !== null) {
+      // 後の画面 (今の層) をテクスチャに描き、前の画面と混ぜて出す。
+      if (this.live === null || this.live.width !== this.widthPx || this.live.height !== this.heightPx) {
+        this.live?.destroy(true);
+        this.live = RenderTexture.create({ width: this.widthPx, height: this.heightPx });
+      }
+      this.renderLayersTo(this.live);
+      this.filter ??= new TransitionFilter();
+      this.filter.set(view, this.overlay);
+      this.showOverlay(this.live, [this.filter]);
+    } else if (this.frozen !== null) {
+      this.showOverlay(this.frozen, []);
+    } else {
+      this.overlay.visible = false;
+      for (const root of this.roots.values()) root.visible = true;
+    }
     this.app.render();
+  }
+
+  /** 層を隠し、`texture` を canvas いっぱいに出す。 */
+  private showOverlay(texture: Texture, filters: TransitionFilter[]): void {
+    for (const root of this.roots.values()) root.visible = false;
+    this.overlay.texture = texture;
+    this.overlay.position.set(-this.widthPx / 2, -this.heightPx / 2);
+    this.overlay.width = this.widthPx;
+    this.overlay.height = this.heightPx;
+    this.overlay.filters = filters;
+    this.overlay.visible = true;
   }
 
   destroy(): void {

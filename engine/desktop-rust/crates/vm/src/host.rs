@@ -38,6 +38,9 @@ pub(crate) struct HostState {
     next_sound: u32,
     next_bus: u32,
     next_effect: u32,
+    /// canvas のアニメーションの式とハンドルの連番 (空間を分ける)。
+    next_expression: u32,
+    next_animation: u32,
     pub(crate) stats: VmStats,
     /// 最後にホスト関数から wasm に戻った時刻。
     last_return: Instant,
@@ -59,6 +62,8 @@ impl HostState {
             next_sound: 1,
             next_bus: 1,
             next_effect: 1,
+            next_expression: 1,
+            next_animation: 1,
             stats: VmStats::default(),
             last_return: Instant::now(),
             files,
@@ -584,7 +589,7 @@ fn define_sound(linker: &mut Linker<HostState>) -> Result<()> {
 fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
     linker.func_wrap(
         ENGINE,
-        "sys_content_push_text",
+        "sys_message_push_text",
         |mut caller: Caller<'_, HostState>,
          ui: i32,
          text_ptr: i32,
@@ -603,7 +608,7 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
             traced(&mut caller, |caller| {
                 let text = read_str(caller, text_ptr, text_len)?;
                 let font = read_str(caller, font_ptr, font_len)?;
-                caller.data_mut().cast(Syscall::ContentPushText {
+                caller.data_mut().cast(Syscall::MessagePushText {
                     ui: ui as u32,
                     text,
                     speed,
@@ -622,25 +627,25 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
     )?;
     linker.func_wrap(
         ENGINE,
-        "sys_content_flush",
+        "sys_message_flush",
         |mut caller: Caller<'_, HostState>, ui: i32| {
             traced(&mut caller, |c| {
-                c.data_mut().cast(Syscall::ContentFlush { ui: ui as u32 })
+                c.data_mut().cast(Syscall::MessageFlush { ui: ui as u32 })
             });
         },
     )?;
     linker.func_wrap(
         ENGINE,
-        "sys_content_clear",
+        "sys_message_clear",
         |mut caller: Caller<'_, HostState>, ui: i32| {
             traced(&mut caller, |c| {
-                c.data_mut().cast(Syscall::ContentClear { ui: ui as u32 })
+                c.data_mut().cast(Syscall::MessageClear { ui: ui as u32 })
             });
         },
     )?;
     linker.func_wrap(
         ENGINE,
-        "sys_content_reveal_all",
+        "sys_message_reveal_all",
         |mut caller: Caller<'_, HostState>, ui: i32| -> Result<i32> {
             traced(&mut caller, |c| {
                 c.data_mut().call_int(Syscall::RevealAll { ui: ui as u32 })
@@ -649,7 +654,7 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
     )?;
     linker.func_wrap(
         ENGINE,
-        "sys_content_is_revealing",
+        "sys_message_is_revealing",
         |mut caller: Caller<'_, HostState>, ui: i32| -> Result<i32> {
             traced(&mut caller, |c| {
                 c.data_mut()
@@ -693,12 +698,13 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
          canvas: i32,
          path_ptr: i32,
          path_len: i32,
-         layer: i32,
+         parent: i32,
+         z_index: i32,
          x: f32,
          y: f32,
          width: f32,
          height: f32,
-         alpha: i32,
+         alpha: f32,
          theta: f32|
          -> Result<i32> {
             traced(&mut caller, |caller| {
@@ -708,8 +714,9 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
                 state.cast(Syscall::CreateObject {
                     id,
                     canvas: canvas as u32,
+                    parent: parent as u32,
                     path,
-                    layer,
+                    z_index,
                     x,
                     y,
                     width,
@@ -719,6 +726,77 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
                 });
                 Ok(id as i32)
             })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_color_create",
+        |mut caller: Caller<'_, HostState>,
+         canvas: i32,
+         parent: i32,
+         z_index: i32,
+         x: f32,
+         y: f32,
+         width: f32,
+         height: f32,
+         alpha: f32,
+         theta: f32,
+         rgb: i32|
+         -> i32 {
+            traced(&mut caller, |caller| {
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateColor {
+                    id,
+                    canvas: canvas as u32,
+                    parent: parent as u32,
+                    z_index,
+                    x,
+                    y,
+                    width,
+                    height,
+                    alpha,
+                    theta,
+                    rgb,
+                });
+                id as i32
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_group_create",
+        |mut caller: Caller<'_, HostState>,
+         canvas: i32,
+         parent: i32,
+         z_index: i32,
+         x: f32,
+         y: f32,
+         alpha: f32,
+         theta: f32|
+         -> i32 {
+            traced(&mut caller, |caller| {
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateGroup {
+                    id,
+                    canvas: canvas as u32,
+                    parent: parent as u32,
+                    z_index,
+                    x,
+                    y,
+                    alpha,
+                    theta,
+                });
+                id as i32
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_object_set_blend",
+        |mut caller: Caller<'_, HostState>, id: i32, blend: i32| {
+            traced(&mut caller, |c| c.data_mut().cast(Syscall::SetBlend { id: id as u32, blend }));
         },
     )?;
     linker.func_wrap(
@@ -746,26 +824,90 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
     )?;
     linker.func_wrap(
         ENGINE,
-        "sys_canvas_object_add_transition",
+        "sys_canvas_animation_create_expression",
+        |mut caller: Caller<'_, HostState>| -> i32 {
+            traced(&mut caller, |caller| {
+                let state = caller.data_mut();
+                let expr = HostState::alloc_in(&mut state.next_expression);
+                state.cast(Syscall::CreateExpression { expr });
+                expr as i32
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_animation_push_expression",
+        |mut caller: Caller<'_, HostState>, expr: i32, op: i32, value: f32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::PushExpression { expr: expr as u32, op, value })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_animation_attach",
         |mut caller: Caller<'_, HostState>,
          id: i32,
          param: i32,
-         kind: i32,
-         val_i: i32,
-         val_f: f32,
+         composite: i32,
+         expr: i32,
          after: i32,
-         duration: i32| {
-            traced(&mut caller, |c| {
-                c.data_mut().cast(Syscall::AddTransition {
+         duration: i32,
+         flags: i32|
+         -> i32 {
+            traced(&mut caller, |caller| {
+                let state = caller.data_mut();
+                let handle = HostState::alloc_in(&mut state.next_animation);
+                state.cast(Syscall::AttachAnimation {
+                    handle,
                     id: id as u32,
                     param,
-                    kind,
-                    val_i,
-                    val_f,
+                    composite,
+                    expr: expr as u32,
                     after,
                     duration,
+                    flags,
                 });
-            });
+                handle as i32
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_animation_detach",
+        |mut caller: Caller<'_, HostState>, handle: i32| {
+            traced(&mut caller, |c| c.data_mut().cast(Syscall::DetachAnimation { handle: handle as u32 }));
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_transition_freeze",
+        |mut caller: Caller<'_, HostState>, canvas: i32| {
+            traced(&mut caller, |c| c.data_mut().cast(Syscall::FreezeCanvas { canvas: canvas as u32 }));
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_transition_add",
+        |mut caller: Caller<'_, HostState>,
+         canvas: i32,
+         kind: i32,
+         rule_ptr: i32,
+         rule_len: i32,
+         param: f32,
+         duration: i32|
+         -> Result<()> {
+            traced(&mut caller, |caller| {
+                let rule = read_str(caller, rule_ptr, rule_len)?;
+                caller.data_mut().cast(Syscall::AddCanvasTransition {
+                    canvas: canvas as u32,
+                    kind,
+                    rule,
+                    param,
+                    duration,
+                });
+                Ok(())
+            })
         },
     )?;
     linker.func_wrap(

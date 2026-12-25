@@ -7,15 +7,23 @@
 import { setSkip } from "../../api/skip";
 import { completeSynced, hasSynced, isRevealing, revealAll, waitEvent } from "../../api/event";
 import {
-  clearContent,
-  flushContent,
-  pushContentText,
+  clearMessage,
+  flushMessage,
+  pushMessageText,
 } from "../../api/message";
 import {
-  addTransition,
+  addCanvasTransition,
+  attachAnimation,
+  clearCanvas,
+  createColor,
+  createExpression,
+  createGroup,
   createObject,
   deleteObject,
-  clearCanvas,
+  detachAnimation,
+  freezeCanvas,
+  pushExpression,
+  setBlend,
   startTransitions,
 } from "../../api/object";
 import {
@@ -74,7 +82,7 @@ type SyscallHandler = (...args: never[]) => unknown;
  */
 function createHandlers(): Record<string, SyscallHandler> {
   return {
-    sys_content_push_text: (
+    sys_message_push_text: (
       uiId: number,
       text: string,
       speed: number,
@@ -87,7 +95,7 @@ function createHandlers(): Record<string, SyscallHandler> {
       a: number,
       font: string,
     ) =>
-      pushContentText(
+      pushMessageText(
         uiId,
         text,
         speed,
@@ -101,43 +109,73 @@ function createHandlers(): Record<string, SyscallHandler> {
         font,
       ),
 
-    sys_content_flush: (uiId: number) => flushContent(uiId),
+    sys_message_flush: (uiId: number) => flushMessage(uiId),
 
-    sys_content_clear: (uiId: number) => clearContent(uiId),
+    sys_message_clear: (uiId: number) => clearMessage(uiId),
 
     sys_timeline_wait_event: (timeoutMs: number, mask: number) => waitEvent(timeoutMs, mask),
     sys_timeline_complete_synced: () => completeSynced(),
     sys_timeline_has_synced: () => hasSynced(),
-    sys_content_reveal_all: (uiId: number) => revealAll(uiId),
-    sys_content_is_revealing: (uiId: number) => isRevealing(uiId),
+    sys_message_reveal_all: (uiId: number) => revealAll(uiId),
+    sys_message_is_revealing: (uiId: number) => isRevealing(uiId),
     sys_timeline_set_skip: (on: number) => setSkip(on !== 0),
 
     sys_canvas_object_create: (
       id: number,
       canvasId: number,
       path: string,
-      layer: number,
+      parent: number,
+      zIndex: number,
       x: number,
       y: number,
       w: number,
       h: number,
       alpha: number,
       theta: number,
-    ) => createObject(id, canvasId, path, layer, x, y, w, h, alpha, theta),
-
+    ) => createObject(id, canvasId, path, parent, zIndex, x, y, w, h, alpha, theta),
+    sys_canvas_color_create: (
+      id: number,
+      canvasId: number,
+      parent: number,
+      zIndex: number,
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      alpha: number,
+      theta: number,
+      rgb: number,
+    ) => createColor(id, canvasId, parent, zIndex, x, y, w, h, alpha, theta, rgb),
+    sys_canvas_group_create: (
+      id: number,
+      canvasId: number,
+      parent: number,
+      zIndex: number,
+      x: number,
+      y: number,
+      alpha: number,
+      theta: number,
+    ) => createGroup(id, canvasId, parent, zIndex, x, y, alpha, theta),
+    sys_canvas_object_set_blend: (id: number, blend: number) => setBlend(id, blend),
     sys_canvas_object_delete: (id: number, after: number) => deleteObject(id, after),
     sys_canvas_clear: (canvasId: number) => clearCanvas(canvasId),
-
-    sys_canvas_object_add_transition: (
+    sys_canvas_animation_create_expression: (expr: number) => createExpression(expr),
+    sys_canvas_animation_push_expression: (expr: number, op: number, value: number) =>
+      pushExpression(expr, op, value),
+    sys_canvas_animation_attach: (
+      handle: number,
       id: number,
       param: number,
-      kind: number,
-      valI: number,
-      valF: number,
+      composite: number,
+      expr: number,
       after: number,
       duration: number,
-    ) => addTransition(id, param, kind, valI, valF, after, duration),
-
+      flags: number,
+    ) => attachAnimation(handle, id, param, composite, expr, after, duration, flags),
+    sys_canvas_animation_detach: (handle: number) => detachAnimation(handle),
+    sys_canvas_transition_freeze: (canvasId: number) => freezeCanvas(canvasId),
+    sys_canvas_transition_add: (canvasId: number, kind: number, rule: string, param: number, duration: number) =>
+      addCanvasTransition(canvasId, kind, rule, param, duration),
     sys_timeline_fire: (sync: number) => startTransitions(sync),
 
 

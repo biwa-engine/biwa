@@ -138,7 +138,7 @@ scene foo(g: MyGame) -> MyGame {{
 ```
 
 地の文の行は、行末の改行まで含めて 1 行分を出す。
-`std::game::content::endl()` は改行 1 つだけの content なので、
+`std::game::message::endl()` は改行 1 つだけの content なので、
 行末に足すと空行が 1 つできる。`$endl()` だけの行は
 「`endl()` の改行 + その行の改行」で空行が 2 つになる。
 

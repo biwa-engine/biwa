@@ -472,7 +472,7 @@ issue #8 「[feature] Visibility of symbols」の実装方針と進み具合の�
 - **テスト**: compiler 132 件、LSP 99 件。
 - **std の違反** (std 側は直していない): 型推論の検査を入れて初めて見つかったもの (struct リテラルを他のモジュールで書いている):
   - `game/character.biwa:62` の `Position { x = x, y = y }` (`Position` は `game::canvas`。メンバが private)
-  - `game/config.biwa:78` の `ContentSpeed { text_per_sec = 30.0 }` (`ContentSpeed` は `game::content`。メンバが private)
+  - `game/config.biwa:78` の `ContentSpeed { text_per_sec = 30.0 }` (`ContentSpeed` は `game::message`。メンバが private)
   - 依存する側: Hub の `greeter` が std の `Character` の private なメンバ `display_name` を読んでいる。
   - これらを scratch のコピーでだけ仮に開けると、std と `~/test1` (greeter を含む) は他に違反なくコンパイルできることを確かめた。
 
