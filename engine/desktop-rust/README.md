@@ -54,7 +54,7 @@ player (bin) ── つなぐだけ。外部 crate に依存しない
 | `text`     | parley, swash (と、ICU の警告を黙らせるための icu_provider の feature) |
 | `image`    | image                                                                  |
 | `audio-decode` | symphonia (MPL-2.0。mp3 / pcm / wav / ogg / vorbis の feature だけ)、matroska-demuxer、unsafe-libopus (libopus を Rust に移したもの。BSD) |
-| `video`    | matroska-demuxer、rav1d (dav1d を Rust に移したもの。BSD。x86_64 でアセンブリを組むのに nasm が要る (video の feature `asm`)) |
+| `video`    | matroska-demuxer、rav1d (dav1d を Rust に移したもの。BSD。x86_64 ではアセンブリを組むので nasm が要る。ARM は Rust だけ (crates.io の 1.1.0 は ARM のアセンブリのヘッダを欠く)) |
 | `audio-kira` | kira (feature は cpal だけ。Linux では ALSA にリンクする)                |
 | `layout`   | taffy                                                                  |
 | `render`   | wgpu, etagere, bytemuck, pollster, raw-window-handle                   |

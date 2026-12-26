@@ -239,7 +239,7 @@ WebView 版:
 
 ネイティブ版は CI (`.github/workflows/runtime-native.yml`) が 3 OS でビルドする。手元でビルドするときは:
 
-- 共通: Rust と nasm (動画の AV1 の復号 rav1d のアセンブリを組む。x86_64 のとき。アセンブリ無しでは 1080p の動画が
+- 共通: Rust と nasm (動画の AV1 の復号 rav1d のアセンブリを組む。x86_64 のときだけ。Apple Silicon はアセンブリ無し。アセンブリ無しでは 1080p の動画が
   実時間に間に合わないことがあるので外していない)。`engine/desktop-rust` で `cargo build --release -p biwa-runtime`。
 - Linux: `sudo apt install build-essential pkg-config libfontconfig1-dev libasound2-dev nasm`
 - macOS: Xcode Command Line Tools と `brew install nasm` (Intel 向け)。universal にするなら 2 つのターゲットでビルドして `lipo -create`。
