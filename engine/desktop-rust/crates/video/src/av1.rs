@@ -19,8 +19,8 @@ use rav1d::src::lib::{
 
 use crate::yuv::{ChromaLayout, Matrix, Planes};
 
-/// rav1d の「もう一度呼んで」(EAGAIN)。rav1d は C の errno の値を負にして返す。
-const AGAIN: i32 = -11;
+/// rav1d の「もう一度呼んで」(EAGAIN)。rav1d は C の errno の値を負にして返す (OS で値が違う: Linux 11・macOS 35)。
+const AGAIN: i32 = -libc::EAGAIN;
 
 pub struct Av1Decoder {
     context: Option<Dav1dContext>,

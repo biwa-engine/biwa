@@ -312,6 +312,7 @@ name = "biwa-player-video"
 version = "0.1.0"
 dependencies = [
  "biwa-player-core",
+ "libc",
  "matroska-demuxer",
  "rav1d",
 ]

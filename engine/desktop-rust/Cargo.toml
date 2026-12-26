@@ -65,6 +65,8 @@ matroska-demuxer = "0.8"
 rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 # Opus の復号 (動画の音)。libopus を Rust に移したもの。audio-decode だけが使う。
 unsafe-libopus = "0.2"
+# C の errno の値 (video が rav1d の EAGAIN を読むのに使う)。
+libc = "0.2"
 # ゲームの画像に使う形式だけを有効にする (アニメーションの GIF / WebP は後で)。
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 
