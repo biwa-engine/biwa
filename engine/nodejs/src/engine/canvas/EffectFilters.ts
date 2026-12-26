@@ -30,7 +30,11 @@ void main(void)
 }
 `;
 
-const common = `in vec2 vTextureCoord;
+// GLSL ES 3.00 (PixiJS は fragment に `#version 300 es` があるときだけそう扱う。無いと可変の回数の for などが通らない)。
+// 精度は vertex に揃える (両方にある uniform の精度が違うと link できない)。
+const common = `#version 300 es
+precision highp float;
+in vec2 vTextureCoord;
 in vec2 vFilterUv;
 out vec4 finalColor;
 

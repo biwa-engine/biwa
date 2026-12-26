@@ -253,6 +253,10 @@ export class CanvasObjects {
   private readonly programPasses = new Map<string, ProgramPass>();
   /** フィルタを掛けるための Sprite (使い回す)。 */
   private readonly passSprite = new Sprite();
+  /** 写し取った前の中身を描く Sprite (使い回す)。 */
+  private readonly capturedSprite = new Sprite();
+  /** テクスチャに描くときの入れ物 (`draw`)。 */
+  private readonly holder = new Container();
 
   private readonly values: GeoValues = {
     value: (id, p) => this.params.get(key(id), p) ?? 0,
@@ -1084,7 +1088,7 @@ export class CanvasObjects {
       current = this.drawCaptured(renderer, captured, toTexture, target());
     } else {
       current = target();
-      renderer.render({ container: object.content, target: current, clear: true, transform: toTexture });
+      this.draw(renderer, object.content, current, toTexture);
       if (captured !== null && running !== null) {
         const old = this.drawCaptured(renderer, captured, toTexture, target());
         const mixed = target();
@@ -1116,7 +1120,7 @@ export class CanvasObjects {
         const ml = mframe.local(mask.id, own);
         mask.node.setFromMatrix(new Matrix(ml.a, ml.c, ml.b, ml.d, ml.tx, ml.ty));
         if (mask.content.parent !== mask.node) mask.node.addChild(mask.content);
-        renderer.render({ container: mask.node, target: maskTexture, clear: true, transform: toTexture });
+        this.draw(renderer, mask.node, maskTexture, toTexture);
       }
       const dst = target();
       this.passes.mask ??= new MaskPass();
@@ -1161,15 +1165,25 @@ export class CanvasObjects {
 
   /** 写し取った前の中身を、今の範囲のテクスチャに描く。 */
   private drawCaptured(renderer: Renderer, captured: Captured, toTexture: Matrix, target: RenderTexture): RenderTexture {
-    const sprite = this.passSprite;
-    sprite.filters = [];
+    const sprite = this.capturedSprite;
     sprite.texture = captured.texture;
     sprite.position.set(captured.region.x0, captured.region.y0);
     sprite.scale.set(1 / captured.scale);
-    renderer.render({ container: sprite, target, clear: true, transform: toTexture });
-    sprite.position.set(0, 0);
-    sprite.scale.set(1);
+    this.draw(renderer, sprite, target, toTexture);
     return target;
+  }
+
+  /**
+   * `container` を `transform` を掛けて `target` に描く (先に消す)。
+   *
+   * PixiJS は `render` に渡した container を render group にし、`transform` をその container 自身の変換の代わりにする
+   * (Sprite の位置・拡大率が消え、render group のまま残る)。なので入れ物 `holder` に入れて描き、終わったら外す。
+   * `container` は今の親から外れるので、親に戻すのは呼んだ側の仕事。
+   */
+  private draw(renderer: Renderer, container: Container, target: RenderTexture, transform: Matrix): void {
+    this.holder.addChild(container);
+    renderer.render({ container: this.holder, target, clear: true, transform });
+    this.holder.removeChild(container);
   }
 
   /** グループの中身を今の解像度でテクスチャに写し取る (グループの転換の前の中身)。 */
@@ -1198,13 +1212,7 @@ export class CanvasObjects {
     const h = Math.max(Math.ceil((region.y1 - region.y0) * s), 1);
     const texture = RenderTexture.create({ width: w, height: h });
     const attached = group.content.parent === group.node;
-    if (attached) group.node.removeChild(group.content);
-    renderer.render({
-      container: group.content,
-      target: texture,
-      clear: true,
-      transform: new Matrix(s, 0, 0, s, -region.x0 * s, -region.y0 * s),
-    });
+    this.draw(renderer, group.content, texture, new Matrix(s, 0, 0, s, -region.x0 * s, -region.y0 * s));
     if (attached) group.node.addChildAt(group.content, 0);
     return { texture, region, scale: s };
   }
