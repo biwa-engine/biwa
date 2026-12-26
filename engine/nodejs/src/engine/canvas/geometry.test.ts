@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { Fit, Frame, Param, UNIT_H, UNIT_W, UNIT_X, UNIT_Y, type BoxPx, type GeoObject, type Kind } from "./geometry";
+import {
+  Fit,
+  Frame,
+  Param,
+  UNIT_H,
+  UNIT_W,
+  UNIT_X,
+  UNIT_Y,
+  projApply,
+  toAffine,
+  type BoxPx,
+  type GeoObject,
+  type Kind,
+} from "./geometry";
 import { EffectKind, colorMatrix, compose } from "./effects";
 import { Expr, Op } from "./expr";
 
@@ -28,7 +41,7 @@ function world(inits: Init[], values: Record<number, number[]>): Frame {
   // x, y, w, h, alpha, theta, anchor x, anchor y, scale x, scale y
   const at = (id: number, p: number): number => {
     const v = values[id] ?? [];
-    const defaults = [0, 0, 0, 0, 255, 0, 0, 0, 1, 1, 0, 0];
+    const defaults = [0, 0, 0, 0, 255, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 200];
     return v[p] ?? defaults[p];
   };
   return new Frame(objects, { value: at, base: at }, [10, 5]);
@@ -93,6 +106,54 @@ describe("Frame", () => {
   it("uses Param numbers shared with the native runtime", () => {
     expect(Param.MaskProgress).toBe(10);
     expect(Param.MaskVague).toBe(11);
+    expect([Param.Phi, Param.Psi, Param.ShearX, Param.ShearY, Param.Perspective]).toEqual([12, 13, 14, 15, 16]);
+  });
+});
+
+/** 物体 `id` の四隅 (左上・右上・右下・左下) を親の中に写した点。 */
+function corners(f: Frame, id: number, pb: BoxPx = root): Array<[number, number]> {
+  const own = f.ownBox(100, id, pb, false)!;
+  const m = f.local(id, pb);
+  const [hw, hh] = [own.w / 2, own.h / 2];
+  return ([[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]] as const).map(([x, y]) => projApply(m, own.cx + x, own.cy + y));
+}
+
+// ネイティブの `canvas.rs` の psi / phi / perspective / shear のテストと同じ場面。
+describe("projective transforms", () => {
+  it("stays affine without the extra rotation axes", () => {
+    const f = world([{ id: 1, kind: "color" }], { 1: [0, 0, 10, 10, 255, 90] });
+    expect(toAffine(f.local(1, root))).not.toBeNull();
+  });
+
+  it("turns the right edge away with psi under perspective", () => {
+    const v = [0, 0, 10, 10, 255, 0, 0, 0, 1, 1, 0, 0, 0, 40];
+    const f = world([{ id: 1, kind: "color" }], { 1: v });
+    const [tl, tr, br, bl] = corners(f, 1);
+    expect(br[1] - tr[1]).toBeLessThan(bl[1] - tl[1]);
+    const width = (tr[0] - tl[0] + br[0] - bl[0]) / 2;
+    expect(Math.abs(width - 100 * Math.cos((40 * Math.PI) / 180))).toBeLessThan(5);
+  });
+
+  it("brings the top edge closer with phi", () => {
+    const f = world([{ id: 1, kind: "color" }], { 1: [0, 0, 10, 10, 255, 0, 0, 0, 1, 1, 0, 0, 30] });
+    const [tl, tr, br, bl] = corners(f, 1);
+    expect(tr[0] - tl[0]).toBeGreaterThan(br[0] - bl[0]);
+  });
+
+  it("keeps children of a group without perspective flat", () => {
+    const f = world(
+      [{ id: 5, kind: "group" }, { id: 1, kind: "color", parentId: 5 }],
+      { 5: [0, 0, -1, -1, 255, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0], 1: [0, 0, 10, 10, 255, 0, 0, 0, 1, 1, 0, 0, 0, 40] },
+    );
+    const pb = f.ownBox(100, 5, root, false)!;
+    const [tl, tr, br, bl] = corners(f, 1, pb);
+    expect(Math.abs(bl[1] - tl[1] - (br[1] - tr[1]))).toBeLessThan(1e-3);
+  });
+
+  it("leans the top to the right with shear", () => {
+    const f = world([{ id: 1, kind: "color" }], { 1: [0, 0, 10, 10, 255, 0, 0, 0, 1, 1, 0, 0, 0, 0, 45] });
+    const [tl, , , bl] = corners(f, 1);
+    expect(Math.abs(tl[0] - bl[0] - 50)).toBeLessThan(1e-3);
   });
 });
 

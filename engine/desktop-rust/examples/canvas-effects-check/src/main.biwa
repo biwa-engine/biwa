@@ -11,7 +11,12 @@
 //   8. 差の合成: 背景の灰色との差で、白い帯は暗い灰、赤と青はくすむ。
 //   9. メッシュ: 縦に 2 周期波打つ。
 //  10. 破片: 3x3 が中心から外へ離れ、左上から順に 10 度ずつ反時計回りに回り、少し透ける。
-//  11. パーティクル: marker の粒が上から降り、生まれてから回り続ける (反時計回り)。
+//  11. 縦の軸で 40 度 (psi): 右端が奥へ行き、右の辺が短い台形。幅は cos 40° ほど。
+//  12. 横の軸で 40 度 (phi): 上端が手前に来て、上の辺が長い台形。
+//  13. 横のせん断 20 度: 上が右へ傾いた平行四辺形。
+//  14. 効果 (グレースケール) つきのグループを横の軸で 45 度: 灰色の marker が、上の辺が長い台形で下の方に出る。
+//  15. perspective の無い (`Perspective::Flat`) グループの中で縦の軸で 60 度: 長方形のまま幅が半分になる。
+//  16. パーティクル: marker の粒が上から降り、生まれてから回り続ける (反時計回り)。
 //
 // ネイティブ: `biwa build --platform web` してから `biwa-runtime --wasm dist/web/game.wasm --assets assets`
 // (`biwa dev` でもよい)。Web: `biwa dev --platform web`。
@@ -47,6 +52,7 @@ import std::game::canvas::ZIndex::z_index;
 import std::game::canvas::Effect;
 import std::game::canvas::Mask;
 import std::game::canvas::Blend;
+import std::game::canvas::Perspective;
 import std::game::canvas::MeshWarp;
 import std::game::canvas::Shatter;
 import std::game::canvas::ShardPattern;
@@ -120,6 +126,26 @@ scene opening(g: CheckGame) -> CheckGame {{
     #let glass = marker.add_effect(Effect::Shatter(shards.margin(cw(10.0), ch(10.0))))
     破片: 3x3 が外へ離れる。 >>
     #glass.remove()
+    #marker.set_psi(theta(40.0))
+    縦の軸で 40 度 (psi)。 >>
+    #marker.set_psi(theta(0.0))
+    #marker.set_phi(theta(40.0))
+    横の軸で 40 度 (phi)。 >>
+    #marker.set_phi(theta(0.0))
+    #marker.set_shear(theta(20.0), theta(0.0))
+    横のせん断 20 度。 >>
+    #marker.set_shear(theta(0.0), theta(0.0))
+    #let card = g.canvas().group(z_index(3), cx(0.0), cy(-25.0))
+    #card.show(Image::new("marker.png"), z_index(0), cx(0.0), cy(0.0), CanvasSize::width(cw(30.0)), Alpha::opaque())
+    #card.add_effect(Effect::Grayscale(1.0))
+    #card.set_phi(theta(45.0))
+    効果つきのグループを横の軸で 45 度。 >>
+    #card.delete(ms(0))
+    #let flat = g.canvas().group(z_index(3), cx(0.0), cy(-25.0)).set_perspective(Perspective::Flat)
+    #let inner = flat.show(Image::new("marker.png"), z_index(0), cx(0.0), cy(0.0), CanvasSize::width(cw(30.0)), Alpha::opaque())
+    #inner.set_psi(theta(60.0))
+    平らなグループの中で縦の軸で 60 度。 >>
+    #flat.delete(ms(0))
     #let px = ParticleExpr::rand(1.0, 3.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(90.0))
     #let py = ParticleExpr::num(45.0).sub(ParticleExpr::life().mul(ParticleExpr::num(90.0)))
     #let emitter = ParticleEmitter::new(ms(50), ms(3000)).height(ch(4.0)).position(ParticleVec2::new(px, py)).angle(ParticleExpr::age().div(ParticleExpr::num(10.0)))

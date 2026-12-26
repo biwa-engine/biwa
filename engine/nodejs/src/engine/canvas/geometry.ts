@@ -1,5 +1,5 @@
 /**
- * canvas の物体の大きさ・位置・箱を px で求める (ABI 13)。
+ * canvas の物体の大きさ・位置・箱・変換を px で求める (ABI 16)。
  *
  * ネイティブの `crates/core/src/canvas.rs` の `Frame`・`collect_resolutions` と同じ規則である (片方を変えたらもう片方も)。
  * 座標はどれも px で、y は下向き。物体の中の座標の原点は軸 (anchor) の点。
@@ -25,9 +25,25 @@ export const Param = {
   MaskProgress: 10,
   /** マスクの rule / wipe の境目のぼかし (0〜1)。マスクだけが持つ。 */
   MaskVague: 11,
+  /** 横の軸 (x 軸) のまわりの回転 [度]。正で上端が手前へ倒れる (x 右・y 上・z 手前の右手系)。 */
+  Phi: 12,
+  /** 縦の軸 (y 軸) のまわりの回転 [度]。正で右端が奥へ行く。 */
+  Psi: 13,
+  /** 横のせん断 [度] (`x' = x + tan(a) y`。正で上が右へ傾く)。 */
+  ShearX: 14,
+  /** 縦のせん断 [度] (`y' = y + tan(b) x`。正で右が上がる)。 */
+  ShearY: 15,
+  /** 視点の距離 (canvas の高さの 1/100 が 1)。グループだけが持つ。0 以下なら奥行きを付けない。 */
+  Perspective: 16,
 } as const;
 
-export const PARAM_COUNT = 12;
+export const PARAM_COUNT = 17;
+
+/** グループと canvas の根の視点の距離の既定値 (canvas の高さの 2 倍)。 */
+export const DEFAULT_PERSPECTIVE = 200;
+
+/** せん断の角度の上限 [度]。 */
+const MAX_SHEAR = 89;
 
 /** `units` のビット: x / y / w / h がグループの単位。 */
 export const UNIT_X = 1;
@@ -115,6 +131,142 @@ export function place(px: number, py: number, theta: number, sx: number, sy: num
   return { a: c * sx, b: -s * sy, c: s * sx, d: c * sy, tx: px, ty: py };
 }
 
+/**
+ * 3x3 の射影変換 (行の順の 9 個。同次座標 `(X, Y, W) = m · (x, y, 1)`、写った点は `(X / W, Y / W)`)。
+ * 回転の残り 2 軸と親の perspective が無ければアフィン (最後の行が 0, 0, 1)。ネイティブの `Projective`。
+ */
+export type Projective = readonly number[];
+
+/** 写った点の W がこれ以下なら見る人の後ろとみなす。 */
+export const MIN_W = 1e-6;
+/** 外接矩形を求めるときの座標の上限 [px]。 */
+const MAX_EXTENT = 100_000;
+
+export const PROJECTIVE_IDENTITY: Projective = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+
+/** `m · n` (先に n、次に m)。 */
+export function projMultiply(m: Projective, n: Projective): Projective {
+  const out = new Array<number>(9).fill(0);
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 3; c++) {
+      let v = 0;
+      for (let k = 0; k < 3; k++) v += m[r * 3 + k] * n[k * 3 + c];
+      out[r * 3 + c] = v;
+    }
+  }
+  return out;
+}
+
+export function fromAffine(a: Affine): Projective {
+  return [a.a, a.b, a.tx, a.c, a.d, a.ty, 0, 0, 1];
+}
+
+/** アフィンならその形 (W を 1 に揃える)。射影なら null。 */
+export function toAffine(m: Projective): Affine | null {
+  if (m[6] !== 0 || m[7] !== 0 || !(m[8] > MIN_W)) return null;
+  const k = m[8];
+  return { a: m[0] / k, b: m[1] / k, tx: m[2] / k, c: m[3] / k, d: m[4] / k, ty: m[5] / k };
+}
+
+/** 同次座標 (X, Y, W)。 */
+export function projApplyH(m: Projective, x: number, y: number): [number, number, number] {
+  return [m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5], m[6] * x + m[7] * y + m[8]];
+}
+
+/** 写った点。見る人の後ろの点は遠くへ飛ばす。 */
+export function projApply(m: Projective, x: number, y: number): [number, number] {
+  const [hx, hy, w] = projApplyH(m, x, y);
+  if (w <= MIN_W) return [Math.sign(hx) * MAX_EXTENT, Math.sign(hy) * MAX_EXTENT];
+  const clamp = (v: number): number => Math.min(Math.max(v, -MAX_EXTENT), MAX_EXTENT);
+  return [clamp(hx / w), clamp(hy / w)];
+}
+
+/** 点 (x, y) での拡大率 (写像の微分の大きい方の特異値)。 */
+export function scaleAt(m: Projective, x: number, y: number): number {
+  const [hx, hy, w] = projApplyH(m, x, y);
+  if (w <= MIN_W) return 0;
+  const px = hx / w;
+  const py = hy / w;
+  const j0 = (m[0] - m[6] * px) / w;
+  const j1 = (m[1] - m[7] * px) / w;
+  const j2 = (m[3] - m[6] * py) / w;
+  const j3 = (m[4] - m[7] * py) / w;
+  const a = j0 * j0 + j2 * j2;
+  const b = j0 * j1 + j2 * j3;
+  const d = j1 * j1 + j3 * j3;
+  const mean = (a + d) / 2;
+  return Math.sqrt(mean + Math.sqrt(((a - d) / 2) ** 2 + b * b));
+}
+
+/** 原点での線形近似 (原点の行き先と、そこでの微分)。原点が見る人の後ろなら大きさ 0 にする。 */
+export function linearize(m: Projective): Affine {
+  const [hx, hy, w] = projApplyH(m, 0, 0);
+  if (w <= MIN_W) return { a: 0, b: 0, c: 0, d: 0, tx: 0, ty: 0 };
+  const ox = hx / w;
+  const oy = hy / w;
+  return {
+    a: (m[0] - m[6] * ox) / w,
+    b: (m[1] - m[7] * ox) / w,
+    c: (m[3] - m[6] * oy) / w,
+    d: (m[4] - m[7] * oy) / w,
+    tx: ox,
+    ty: oy,
+  };
+}
+
+/** 矩形 `b` の角と中心での最大の拡大率。 */
+export function magnitudeOver(m: Projective, b: Bounds): number {
+  const pts: Array<[number, number]> = [
+    [b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1], [(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2],
+  ];
+  return Math.max(0, ...pts.map(([x, y]) => scaleAt(m, x, y)));
+}
+
+type M3 = number[][];
+
+function mul3(a: M3, b: M3): M3 {
+  return [0, 1, 2].map((r) => [0, 1, 2].map((c) => a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c]));
+}
+
+const rad = (deg: number): number => (deg * Math.PI) / 180;
+
+/**
+ * 物体の変換 (ネイティブの `Projective::place`)。位置 (px, py)・回転 (度。theta は反時計回り、phi は上端が手前、psi は右端が奥)・
+ * せん断 (度)・拡大率を、軸の点が原点の物体の中の座標 (px、y は下向き) に掛けて、親の平面に写す。
+ * `distance` は親の視点の距離 [px] (0 以下なら奥行きを付けない)、`origin` は視点の正面の点 (親の中の座標)。
+ */
+export function placeProjective(
+  px: number,
+  py: number,
+  rotation: [number, number, number],
+  shear: [number, number],
+  sx: number,
+  sy: number,
+  distance: number,
+  origin: [number, number],
+): Projective {
+  const [theta, phi, psi] = rotation.map(rad);
+  const rz: M3 = [[Math.cos(theta), -Math.sin(theta), 0], [Math.sin(theta), Math.cos(theta), 0], [0, 0, 1]];
+  const rx: M3 = [[1, 0, 0], [0, Math.cos(phi), -Math.sin(phi)], [0, Math.sin(phi), Math.cos(phi)]];
+  const ry: M3 = [[Math.cos(psi), 0, Math.sin(psi)], [0, 1, 0], [-Math.sin(psi), 0, Math.cos(psi)]];
+  const clampShear = (v: number): number => Math.tan(rad(Math.min(Math.max(v, -MAX_SHEAR), MAX_SHEAR)));
+  const sh: M3 = [[1, clampShear(shear[0]), 0], [clampShear(shear[1]), 1, 0], [0, 0, 1]];
+  const sc: M3 = [[sx, 0, 0], [0, sy, 0], [0, 0, 1]];
+  const l = mul3(rz, mul3(rx, mul3(ry, mul3(sh, sc))));
+  // y が上向き・z が手前の右手系で組んだものを、y が下向きの座標に直す。
+  const a = l[0][0];
+  const b = -l[0][1];
+  const c = -l[1][0];
+  const d = l[1][1];
+  const zx = l[2][0];
+  const zy = -l[2][1];
+  if (distance <= 0 || (zx === 0 && zy === 0)) return [a, b, px, c, d, py, 0, 0, 1];
+  const gx = zx / distance;
+  const gy = zy / distance;
+  const [ox, oy] = origin;
+  return [a - ox * gx, b - ox * gy, px, c - oy * gx, d - oy * gy, py, -gx, -gy, 1];
+}
+
 /** 箱 (グループの単位の基準)。物体の中の座標で、中心と大きさ。 */
 export interface BoxPx {
   cx: number;
@@ -140,10 +292,12 @@ export function union(a: Bounds, b: Bounds): Bounds {
 }
 
 /** 中心 `center`、半分の大きさ `half` の矩形を `m` で写した外接矩形。 */
-export function quadBounds(m: Affine, cx: number, cy: number, hw: number, hh: number): Bounds {
+export function quadBounds(m: Affine | Projective, cx: number, cy: number, hw: number, hh: number): Bounds {
   let b: Bounds = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
   for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-    const [x, y] = apply(m, cx + sx * hw, cy + sy * hh);
+    const px = cx + sx * hw;
+    const py = cy + sy * hh;
+    const [x, y] = "a" in m ? apply(m, px, py) : projApply(m, px, py);
     b = { x0: Math.min(b.x0, x), y0: Math.min(b.y0, y), x1: Math.max(b.x1, x), y1: Math.max(b.y1, y) };
   }
   return b;
@@ -250,14 +404,8 @@ export class Frame {
       if (child.units !== 0) continue;
       const cb = this.ownBox(canvasId, child.id, dummy, base);
       if (cb === null) continue;
-      const [px, py] = this.position(child.id, dummy, base);
-      const m = place(
-        px,
-        py,
-        this.v(child.id, Param.Theta, base),
-        this.v(child.id, Param.ScaleX, base),
-        this.v(child.id, Param.ScaleY, base),
-      );
+      // 奥行きは付けない (平行投影)。視点は箱の中心の正面なので、箱を決めるのに使うと循環する。
+      const m = this.transform(child.id, dummy, base, 0, [0, 0]);
       const b = quadBounds(m, cb.cx, cb.cy, cb.w / 2, cb.h / 2);
       all = all === null ? b : union(all, b);
     }
@@ -265,10 +413,26 @@ export class Frame {
     return { cx: (all.x0 + all.x1) / 2, cy: (all.y0 + all.y1) / 2, w: all.x1 - all.x0, h: all.y1 - all.y0 };
   }
 
-  /** 親の中での変換 (位置・回転・拡大率)。 */
-  local(id: number, pb: BoxPx): Affine {
-    const [px, py] = this.position(id, pb, false);
-    return place(px, py, this.v(id, Param.Theta, false), this.v(id, Param.ScaleX, false), this.v(id, Param.ScaleY, false));
+  /** 親の中での変換 (位置・回転・せん断・拡大率と、親の perspective)。`pb` は親の箱。 */
+  local(id: number, pb: BoxPx): Projective {
+    const parent = this.object(id).parentId;
+    const distance = parent === null ? DEFAULT_PERSPECTIVE : this.v(parent, Param.Perspective, false);
+    return this.transform(id, pb, false, distance * this.unit[1], [pb.cx, pb.cy]);
+  }
+
+  /** 物体の変換 (`placeProjective`)。 */
+  transform(id: number, pb: BoxPx, base: boolean, distance: number, origin: [number, number]): Projective {
+    const [px, py] = this.position(id, pb, base);
+    return placeProjective(
+      px,
+      py,
+      [this.v(id, Param.Theta, base), this.v(id, Param.Phi, base), this.v(id, Param.Psi, base)],
+      [this.v(id, Param.ShearX, base), this.v(id, Param.ShearY, base)],
+      this.v(id, Param.ScaleX, base),
+      this.v(id, Param.ScaleY, base),
+      distance,
+      origin,
+    );
   }
 
   /** 根 (canvas) から `id` の親までたどって、親の箱を求める。 */

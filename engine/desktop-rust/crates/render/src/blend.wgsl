@@ -14,6 +14,8 @@ struct Params {
     size: vec2<f32>,
     // 中心からの位置に掛ける 2x2 の行列。
     xform: vec4<f32>,
+    // 射影の行 (g, h, i, -)。`shader.wgsl` の `persp` と同じ。
+    persp: vec4<f32>,
     // 合成方法の番号 (`Blend` の番号。4 以上)。
     mode: u32,
     alpha: f32,
@@ -39,10 +41,12 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
     let corner = corners[index];
     let local = (corner - vec2(0.5, 0.5)) * params.size;
     let m = params.xform;
-    let placed = params.center + vec2(m.x * local.x + m.y * local.y, m.z * local.x + m.w * local.y);
-    let pixel = globals.origin + placed;
+    let p = params.persp;
+    let hx = params.center + vec2(m.x * local.x + m.y * local.y, m.z * local.x + m.w * local.y);
+    let w = p.x * local.x + p.y * local.y + p.z;
+    let hp = globals.origin * w + hx;
     var out: VertexOut;
-    out.position = vec4(pixel.x / globals.size.x * 2.0 - 1.0, 1.0 - pixel.y / globals.size.y * 2.0, 0.0, 1.0);
+    out.position = vec4(hp.x / globals.size.x * 2.0 - w, w - hp.y / globals.size.y * 2.0, 0.0, w);
     out.uv = corner;
     return out;
 }

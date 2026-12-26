@@ -23,6 +23,7 @@ import { ADVANCED_BLENDS } from "./AdvancedBlends";
 import { BlurPass, ColorMatrixPass, MaskPass, MosaicPass } from "./EffectFilters";
 import { TransitionFilter } from "./TransitionFilter";
 import { GEOMETRY_FRAGMENT, MAX_SLOTS, PARTICLE_FRAGMENT, PixelProgram, ProgramPass } from "./shadergen";
+import { ProjectiveQuad } from "./ProjectiveQuad";
 import { VERTEX_FLOATS, addShardPoint, shardPatternFromRaw, triangulate, type ShardPattern } from "./shards";
 import {
   BLUR_EXTENT,
@@ -45,12 +46,17 @@ import {
   UNIT_W,
   UNIT_X,
   UNIT_Y,
+  DEFAULT_PERSPECTIVE,
+  PROJECTIVE_IDENTITY,
   boxBounds,
-  magnitude,
-  multiply,
+  fromAffine,
+  linearize,
+  magnitudeOver,
+  projMultiply,
+  toAffine,
   union,
-  type Affine,
   type Bounds,
+  type Projective,
   type BoxPx,
   type GeoObject,
   type GeoValues,
@@ -120,6 +126,8 @@ class CanvasObject implements GeoObject {
   invert = false;
   /** テクスチャに描いているときの Sprite。 */
   display: Sprite | null = null;
+  /** テクスチャを射影で貼るときの四角形 (親の中への変換が射影のとき)。 */
+  quad: ProjectiveQuad | null = null;
   /** テクスチャに描く段ごとの RenderTexture (使い回す)。 */
   readonly targets: RenderTexture[] = [];
   /** パーティクルの発生源の出し方 (`kind` が "particles" のときだけ)。 */
@@ -574,6 +582,8 @@ export class CanvasObjects {
     this.params.define(object.key, Param.AnchorY, 0);
     this.params.define(object.key, Param.ScaleX, 1);
     this.params.define(object.key, Param.ScaleY, 1);
+    for (const p of [Param.Phi, Param.Psi, Param.ShearX, Param.ShearY]) this.params.define(object.key, p, 0);
+    if (kind === "group") this.params.define(object.key, Param.Perspective, DEFAULT_PERSPECTIVE);
     this.objects.set(id, object);
     // マスクは描かない (テクスチャに描くときだけ使う)。
     if (kind !== "mask") {
@@ -636,6 +646,9 @@ export class CanvasObjects {
       return null;
     }
     if (!Number.isInteger(param) || param < 0 || param >= PARAM_COUNT) return `unknown canvas param: ${param}`;
+    if (param === Param.Perspective && object.kind !== "group") {
+      return `canvas object ${id} is not a group (param ${param} belongs to groups)`;
+    }
     if ((param === Param.MaskProgress || param === Param.MaskVague) && object.kind !== "mask") {
       return `canvas object ${id} is not a mask (param ${param} belongs to masks)`;
     }
@@ -1253,8 +1266,9 @@ export class CanvasObjects {
       this.resolveSizes(surface, canvasId);
       const frame = this.frame(surface);
       const root: BoxPx = { cx: 0, cy: 0, w: width, h: height };
-      const world: Affine = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
-      for (const child of frame.children(canvasId, null)) this.project(frame, child.id, root, world, surface.renderer);
+      for (const child of frame.children(canvasId, null)) {
+        this.project(frame, child.id, root, PROJECTIVE_IDENTITY, surface.renderer);
+      }
     }
   }
 
@@ -1274,12 +1288,21 @@ export class CanvasObjects {
     }
   }
 
-  /** 物体 1 つを射影する。`pb` は親の箱、`world` は親の中の座標から canvas の座標への変換。 */
-  private project(frame: Frame, id: number, pb: BoxPx, world: Affine, renderer: Renderer | null): void {
+  /**
+   * 物体 1 つを射影する。`pb` は親の箱、`world` は親の中の座標から canvas の座標への変換 (テクスチャに描く倍率に使う)。
+   *
+   * PixiJS の Container は射影 (回転の残り 2 軸と perspective) を合成できないので、親の中への変換が射影の物体は
+   * テクスチャに描き、射影の四角形 (`ProjectiveQuad`) で親の中に貼る (ネイティブは 3x3 を掛け合わせて描く。見え方は同じ)。
+   * パーティクルの発生源は箱を持たないので、発生源の点での線形近似にする (ネイティブと同じ)。
+   */
+  private project(frame: Frame, id: number, pb: BoxPx, world: Projective, renderer: Renderer | null): void {
     const object = this.objects.get(id);
     if (object === undefined) return;
     const local = frame.local(id, pb);
-    object.node.setFromMatrix(new Matrix(local.a, local.c, local.b, local.d, local.tx, local.ty));
+    let affine = toAffine(local);
+    if (affine === null && object.kind === "particles") affine = linearize(local);
+    const placed = affine ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    object.node.setFromMatrix(new Matrix(placed.a, placed.c, placed.b, placed.d, placed.tx, placed.ty));
     const alpha = clamp(frame.v(id, Param.Alpha, false), 0, 255) / 255;
     object.node.visible = alpha > 0;
     const own = frame.ownBox(object.canvasId, id, pb, false);
@@ -1287,16 +1310,20 @@ export class CanvasObjects {
       object.node.visible = false;
       return;
     }
-    const m = multiply(world, local);
+    const m = projMultiply(world, affine === null ? local : fromAffine(affine));
     if (object.kind === "group") {
       for (const child of frame.children(object.canvasId, id)) this.project(frame, child.id, own, m, renderer);
     } else {
       this.placeSprite(object, own);
     }
-    if (this.needsLayer(object, alpha) && renderer !== null && alpha > 0) {
+    const tilted = affine === null;
+    if ((this.needsLayer(object, alpha) || tilted) && renderer !== null && alpha > 0) {
       object.node.alpha = 1;
       this.updateParticles(object, frame.unit, 1, 0);
-      this.offscreen(frame, object, own, m, alpha, renderer);
+      this.offscreen(frame, object, own, m, alpha, renderer, tilted ? local : null);
+    } else if (tilted) {
+      // 射影は描く先が無いと貼れない。
+      object.node.visible = false;
     } else {
       this.onscreen(object);
       object.node.alpha = alpha;
@@ -1361,14 +1388,24 @@ export class CanvasObjects {
   /** テクスチャに描くのをやめ、中身を `node` に戻す。 */
   private onscreen(object: CanvasObject): void {
     if (object.display !== null) object.display.visible = false;
+    if (object.quad !== null) object.quad.mesh.visible = false;
     if (object.content.parent !== object.node) object.node.addChildAt(object.content, 0);
   }
 
   /**
    * テクスチャに描いてから合成する (ネイティブの `Painter::draw_offscreen`)。`m` は自分の変換まで含めた、
    * canvas の上の変換。テクスチャは自分の中の座標 (軸が原点、自分の回転・拡大の前) で、倍率 `s` で描く。
+   * `projective` が null でなければ、親の中への変換 (射影) で貼る (`node` の変換は単位行列にしてある)。
    */
-  private offscreen(frame: Frame, object: CanvasObject, own: BoxPx, m: Affine, alpha: number, renderer: Renderer): void {
+  private offscreen(
+    frame: Frame,
+    object: CanvasObject,
+    own: BoxPx,
+    m: Projective,
+    alpha: number,
+    renderer: Renderer,
+    projective: Projective | null,
+  ): void {
     // マスクの画像が読めるまでは描かない (中身が一瞬だけ全部見えないように)。
     const mask = object.mask === null ? undefined : this.objects.get(object.mask);
     if (mask !== undefined && mask.hasImage && mask.natural === null) {
@@ -1380,7 +1417,8 @@ export class CanvasObjects {
     const captured = screen?.frozen ?? null;
     const running = screen?.running ?? null;
     const pad = this.blurPadding(object, frame.unit);
-    let s = Math.max(magnitude(m), 1e-6);
+    // 射影なら場所で拡大率が違うので、箱の角で一番大きいものに合わせる (近い側がぼけないように)。
+    let s = Math.max(magnitudeOver(m, boxBounds(own)), 1e-6);
     let region = this.contentRegion(object, own, captured, running !== null || captured === null);
     region = { x0: region.x0 - pad[0], y0: region.y0 - pad[1], x1: region.x1 + pad[0], y1: region.y1 + pad[1] };
     const longest = Math.max(region.x1 - region.x0, region.y1 - region.y0) * s;
@@ -1430,7 +1468,8 @@ export class CanvasObjects {
       const mb = mframe.ownBox(object.canvasId, mask.id, own, false);
       if (mb !== null) {
         this.placeSprite(mask, mb);
-        const ml = mframe.local(mask.id, own);
+        // マスクの親はグループでないので perspective は無く、変換はいつもアフィン。
+        const ml = toAffine(mframe.local(mask.id, own)) ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
         mask.node.setFromMatrix(new Matrix(ml.a, ml.c, ml.b, ml.d, ml.tx, ml.ty));
         if (mask.content.parent !== mask.node) mask.node.addChild(mask.content);
         this.draw(renderer, mask.node, maskTexture, toTexture);
@@ -1450,6 +1489,18 @@ export class CanvasObjects {
       this.runFilter(renderer, current, this.passes.mask, dst);
       current = dst;
     }
+    if (projective !== null) {
+      // 親の中への変換が射影: 四角形で貼る (`node` の変換は単位行列)。
+      if (object.display !== null) object.display.visible = false;
+      object.quad ??= new ProjectiveQuad();
+      const quad = object.quad;
+      if (quad.mesh.parent !== object.node) object.node.addChild(quad.mesh);
+      quad.set(current, region, projective, alpha);
+      quad.mesh.visible = true;
+      quad.mesh.blendMode = blendName(object.blend);
+      return;
+    }
+    if (object.quad !== null) object.quad.mesh.visible = false;
     let display = object.display;
     if (display === null) {
       display = new Sprite();
@@ -1511,15 +1562,15 @@ export class CanvasObjects {
     const own = frame.ownBox(group.canvasId, group.id, pb, false);
     if (own === null) return null;
     // 世界の拡大率 (親までの変換と自分の変換) を求める。
-    let world: Affine = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    let world: Projective = PROJECTIVE_IDENTITY;
     const chain: number[] = [];
     for (let at: number | null = group.id; at !== null; at = this.objects.get(at)?.parentId ?? null) chain.push(at);
     let box = root;
     for (const id of chain.reverse()) {
-      world = multiply(world, frame.local(id, box));
+      world = projMultiply(world, frame.local(id, box));
       box = frame.ownBox(group.canvasId, id, box, false) ?? box;
     }
-    const s = Math.max(magnitude(world), 1e-6);
+    const s = Math.max(magnitudeOver(world, boxBounds(own)), 1e-6);
     const region = this.contentRegion(group, own, null, true);
     const w = Math.max(Math.ceil((region.x1 - region.x0) * s), 1);
     const h = Math.max(Math.ceil((region.y1 - region.y0) * s), 1);
@@ -1728,6 +1779,7 @@ export class CanvasObjects {
       object.content.destroy();
       particles?.destroy(true);
       object.display?.destroy();
+      object.quad?.destroy();
       object.node.destroy();
     }
   }
@@ -1744,6 +1796,7 @@ export class CanvasObjects {
       const parent = this.objects.get(object.parentId);
       if (parent !== undefined && parent.mask === object.id) parent.mask = null;
     }
+    object.quad?.release();
     for (const t of object.targets) t.destroy(true);
     object.targets.length = 0;
     const screen = this.groupScreens.get(object.id);
