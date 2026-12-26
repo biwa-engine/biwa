@@ -10,6 +10,8 @@ use biwa_player_core::expr::{Expr, Op};
 use biwa_player_core::geometry::{Color, Rect};
 use biwa_player_core::text::{GlyphImage, GlyphKey, GlyphRasterizer};
 use biwa_player_render::Renderer;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const W: u32 = 100;
 const H: u32 = 100;
@@ -23,10 +25,35 @@ impl GlyphRasterizer for NoGlyphs {
     }
 }
 
+/// GPU のテストを 1 つずつにする鍵。Windows の CI (WARP) は、いくつもの装置を同時に使うとアクセス違反で落ちる。
+static GPU: Mutex<()> = Mutex::new(());
+
+/// 描画器と、それを使う間 GPU を独り占めする鍵。`Renderer` として使える。
+struct Gpu {
+    renderer: Renderer,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl Deref for Gpu {
+    type Target = Renderer;
+
+    fn deref(&self) -> &Renderer {
+        &self.renderer
+    }
+}
+
+impl DerefMut for Gpu {
+    fn deref_mut(&mut self) -> &mut Renderer {
+        &mut self.renderer
+    }
+}
+
 /// GPU が無ければ `None` (テストは何もせずに通る)。
-fn renderer() -> Option<Renderer> {
+fn renderer() -> Option<Gpu> {
+    // 前のテストが落ちて鍵が毒されていても、GPU は使える。
+    let lock = GPU.lock().unwrap_or_else(PoisonError::into_inner);
     match Renderer::headless(W, H) {
-        Ok(r) => Some(r),
+        Ok(renderer) => Some(Gpu { renderer, _lock: lock }),
         Err(e) => {
             eprintln!("skipping GPU test: {e}");
             None
