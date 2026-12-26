@@ -73,6 +73,9 @@ import std::game::canvas::Composite;
 import std::game::canvas::Lasting;
 import std::game::canvas::Blend;
 import std::game::animation::Expr;
+import std::game::animation::PixelExpr;
+import std::game::animation::PixelVec2;
+import std::game::animation::PixelColor;
 import std::game::canvas::Cx::cx;
 import std::game::canvas::Cy::cy;
 import std::game::canvas::Cw::cw;
@@ -1115,6 +1118,18 @@ scene explain_details(g: MyGame) -> MyGame {{
     #card.w_then().easeinout_then(cw(40.0), ms(800)).animate()
     箱を縮めると中身も合わせて並び直します。 >>
     #card.delete(ms(0))
+
+    // ピクセルの式: 画面全体を陽炎のように揺らす。強さは効果のパラメータ 0 で、0 から 1 へ動かす。
+    #let amp = PixelExpr::param(0).mul(PixelExpr::num(1.2))
+    #let shimmer = amp.mul(PixelExpr::sin(PixelExpr::v().div(PixelExpr::num(3.0)).add(PixelExpr::time().div(PixelExpr::num(180.0)))))
+    #let haze = world.add_effect(Effect::Shader(PixelColor::sample(PixelVec2::new(PixelExpr::u().add(shimmer), PixelExpr::v()))))
+    #haze.animate_with(EffectAnimation::new(EffectParam::Entry(0), Composite::Replace,
+        Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::progress()), Lasting::For(ms(800))))
+    陽炎のように揺れます (ピクセルの式から runtime が作った shader)。 >>
+    #haze.remove()
+    // ゲームの乱数。状態はセーブに入るので、ロードしても同じ目が出る。
+    #let roll = g.random().range(1, 7)
+    サイコロを振りました: $(roll) (`g.random()`。ロードしても同じ目になります)。 >>
 
     // 呼吸 (縦と横の 2 つ) をまとめて止める。
     #breath.stop()

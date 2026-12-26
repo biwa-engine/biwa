@@ -6,6 +6,7 @@ import type { CanvasSurface, CanvasSurfaces, TransitionView } from "./CanvasSurf
 import { ADVANCED_BLENDS } from "./AdvancedBlends";
 import { BlurPass, ColorMatrixPass, MaskPass, MosaicPass } from "./EffectFilters";
 import { TransitionFilter } from "./TransitionFilter";
+import { PixelProgram, ProgramPass } from "./shadergen";
 import {
   BLUR_EXTENT,
   EffectKind,
@@ -146,6 +147,10 @@ class CanvasObject implements GeoObject {
 interface Effect {
   object: number;
   kind: number;
+  /** ピクセルの式 (`EffectKind.Shader` だけ)。 */
+  program?: PixelProgram;
+  /** 足した時刻 [ms] (ピクセルの式の `time` の起点)。 */
+  created: number;
 }
 
 /** パラメータの表の鍵 (物体と効果は同じ id の空間)。 */
@@ -244,6 +249,8 @@ export class CanvasObjects {
     mask: null as MaskPass | null,
     transition: null as TransitionFilter | null,
   };
+  /** ピクセルの式の Filter (生成した GLSL ごと)。 */
+  private readonly programPasses = new Map<string, ProgramPass>();
   /** フィルタを掛けるための Sprite (使い回す)。 */
   private readonly passSprite = new Sprite();
   /** 写し取った前の中身を描く Sprite (使い回す)。 */
@@ -524,8 +531,26 @@ export class CanvasObjects {
       return;
     }
     object.effects.push(id);
-    this.effects.set(id, { object: objectId, kind });
+    this.effects.set(id, { object: objectId, kind, created: this.now });
     initialParams(kind, given).forEach((v, p) => this.params.define(key(id), p, v));
+  }
+
+  /** ピクセルの式の効果を足す。`expr` は色の式 (根が色にまとめる命令) で、ここで使い切る。 */
+  createShaderEffect(id: number, objectId: number, expr: number): void {
+    const instrs = this.expressions.get(expr);
+    this.expressions.delete(expr);
+    if (instrs === undefined) {
+      console.error(`[biwa] no such expression: ${expr}`);
+      return;
+    }
+    const program = PixelProgram.build(instrs);
+    if (typeof program === "string") {
+      console.error(`[biwa] ${program}`);
+      return;
+    }
+    this.createEffect(id, objectId, EffectKind.Shader, [0, 0, 0, 0]);
+    const effect = this.effects.get(id);
+    if (effect !== undefined) effect.program = program;
   }
 
   /** 効果を外す。 */
@@ -1084,7 +1109,8 @@ export class CanvasObjects {
         current = mixed;
       }
     }
-    current = this.applyEffects(renderer, object, current, s, [-region.x0 * s, -region.y0 * s], target, frame.unit);
+    const boxed = [own.cx * s - region.x0 * s, own.cy * s - region.y0 * s, own.w * s, own.h * s];
+    current = this.applyEffects(renderer, object, current, s, [-region.x0 * s, -region.y0 * s], boxed, target, frame.unit);
     if (mask !== undefined) {
       const maskTexture = target();
       const mframe = frame;
@@ -1210,6 +1236,7 @@ export class CanvasObjects {
     input: RenderTexture,
     s: number,
     origin: [number, number],
+    boxed: readonly number[],
     target: () => RenderTexture,
     unit: [number, number],
   ): RenderTexture {
@@ -1245,6 +1272,17 @@ export class CanvasObjects {
           this.runFilter(renderer, current, this.passes.blur, dst);
           current = dst;
         }
+      } else if (effect.kind === EffectKind.Shader && effect.program !== undefined) {
+        const program = effect.program;
+        let pass = this.programPasses.get(program.glsl);
+        if (pass === undefined) {
+          pass = new ProgramPass(program.glsl);
+          this.programPasses.set(program.glsl, pass);
+        }
+        pass.set(boxed, program.slotValues(this.now - effect.created, params));
+        const dst = target();
+        this.runFilter(renderer, current, pass, dst);
+        current = dst;
       } else if (effect.kind === EffectKind.Mosaic) {
         const bw = Math.max(params[0], 0) * unit[0] * s;
         const bh = Math.max(params[1], 0) * unit[1] * s;
@@ -1265,7 +1303,7 @@ export class CanvasObjects {
   private runFilter(
     renderer: Renderer,
     input: Texture,
-    filter: ColorMatrixPass | BlurPass | MosaicPass | MaskPass | TransitionFilter,
+    filter: ColorMatrixPass | BlurPass | MosaicPass | MaskPass | TransitionFilter | ProgramPass,
     output: RenderTexture,
   ): void {
     const sprite = this.passSprite;

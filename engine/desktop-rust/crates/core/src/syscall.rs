@@ -146,6 +146,12 @@ pub enum Syscall {
     DeleteEffect {
         id: UiId,
     },
+    /// ピクセルの式の効果を足す。`expr` は色の式 (根が `Pack4`) で、ここで使い切る。
+    CreateShaderEffect {
+        id: UiId,
+        object: UiId,
+        expr: u32,
+    },
     /// グループの中身を写し取る (グループの転換の前)。
     FreezeGroup {
         id: UiId,
@@ -401,6 +407,7 @@ impl Syscall {
             Self::SetParam { .. } => "sys_canvas_param_set",
             Self::CreateEffect { .. } => "sys_canvas_effect_create",
             Self::DeleteEffect { .. } => "sys_canvas_effect_delete",
+            Self::CreateShaderEffect { .. } => "sys_canvas_effect_shader_create",
             Self::FreezeGroup { .. } => "sys_canvas_group_transition_freeze",
             Self::AddGroupTransition { .. } => "sys_canvas_group_transition_add",
             Self::DeleteObject { .. } => "sys_canvas_object_delete",

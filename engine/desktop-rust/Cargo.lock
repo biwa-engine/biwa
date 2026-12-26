@@ -284,6 +284,7 @@ name = "biwa-player-vm"
 version = "0.1.0"
 dependencies = [
  "biwa-player-core",
+ "getrandom 0.3.4",
  "wasmtime",
 ]
 

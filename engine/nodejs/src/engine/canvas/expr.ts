@@ -40,7 +40,26 @@ export const Op = {
   WaveTriangle: 50,
   WaveSquare: 51,
   WaveSaw: 52,
+  /** ピクセルの式: 今のピクセルの物体の中の x (中央 0・端 ±50)。 */
+  U: 4,
+  /** ピクセルの式: 今のピクセルの物体の中の y (上が正)。 */
+  V: 5,
+  /** ピクセルの式: 効果のパラメータ (`value` が番号 0〜15)。 */
+  Param: 6,
+  /** `hash(x, y, seed)`: 格子の点と種から決まる 0 以上 1 未満の値。 */
+  Hash: 32,
+  /** `noise(x, y, seed)`: 格子の点の hash をなめらかに補間した値。 */
+  Noise: 33,
+  /** ピクセルの式: 物体の絵の位置 (x, y) の成分 (`value` が 0 r・1 g・2 b・3 a)。 */
+  Sample: 60,
+  /** ピクセルの式の根: 色 (r, g, b, a) にまとめる。 */
+  Pack4: 70,
 } as const;
+
+/** ピクセルの式だけで使える命令。 */
+export function isPixelOnly(op: number): boolean {
+  return op === Op.U || op === Op.V || op === Op.Param || op === Op.Sample || op === Op.Pack4;
+}
 
 const KNOWN = new Set<number>(Object.values(Op));
 
@@ -54,13 +73,53 @@ export interface Vars {
   time: number;
   progress: number;
   from: number;
+  /** 効果のパラメータ (ピクセルの式の、CPU で先に求める部分だけが使う)。 */
+  params?: readonly number[];
 }
 
-function arity(op: number): number {
+/** 取り出す数 (積むのはどれも 1 つ)。 */
+export function arity(op: number): number {
   if (op === Op.Const || op === Op.Time || op === Op.Progress || op === Op.From) return 0;
+  if (op === Op.U || op === Op.V || op === Op.Param) return 0;
   if (op >= Op.Add && op <= Op.Max) return 2;
-  if (op === Op.Clamp || op === Op.Mix) return 3;
+  if (op === Op.Sample) return 2;
+  if (op === Op.Clamp || op === Op.Mix || op === Op.Hash || op === Op.Noise) return 3;
+  if (op === Op.Pack4) return 4;
   return 1;
+}
+
+/** 32 bit の撹拌 (lowbias32)。ネイティブの `expr.rs` と std の `random` と同じ。 */
+function mix32(x: number): number {
+  let z = x >>> 0;
+  z = Math.imul(z ^ (z >>> 16), 0x21f0aaad) >>> 0;
+  z = Math.imul(z ^ (z >>> 15), 0x735a2d97) >>> 0;
+  return (z ^ (z >>> 15)) >>> 0;
+}
+
+/** 格子の点 (`floor(x)`, `floor(y)`) と種から決まる 0 以上 1 未満の値 (ネイティブ・shader と同じ式)。 */
+export function hash(x: number, y: number, seed: number): number {
+  const xi = Math.floor(x) | 0;
+  const yi = Math.floor(y) | 0;
+  const si = Math.floor(seed) | 0;
+  const h = mix32(Math.imul(xi, 0x8da6b343) ^ Math.imul(yi, 0xd8163841) ^ Math.imul(si, 0xcb1ab31f));
+  return (h >>> 8) / 16777216;
+}
+
+/** 格子の点の `hash` を、なめらかに (smoothstep で) 双線形に補間したノイズ。 */
+export function noise(x: number, y: number, seed: number): number {
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const fx = x - x0;
+  const fy = y - y0;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const a = hash(x0, y0, seed);
+  const b = hash(x0 + 1, y0, seed);
+  const c = hash(x0, y0 + 1, seed);
+  const d = hash(x0 + 1, y0 + 1, seed);
+  const top = a + (b - a) * sx;
+  const bottom = c + (d - c) * sx;
+  return top + (bottom - top) * sy;
 }
 
 export function isKnownOp(op: number): boolean {
@@ -97,8 +156,15 @@ export class Expr {
     this.instrs = instrs;
   }
 
-  /** 命令の列を確かめて式にする。誤りなら理由の文字列を返す。 */
+  /** 命令の列を確かめてアニメーションの式にする (ピクセルの式の命令は使えない)。誤りなら理由の文字列を返す。 */
   static from(instrs: readonly Instr[]): Expr | string {
+    const pixel = instrs.find((i) => isPixelOnly(i.op));
+    if (pixel !== undefined) return `expression op ${pixel.op} can only be used in pixel expressions`;
+    return Expr.checked(instrs);
+  }
+
+  /** 積み方だけを確かめる (ピクセルの式の部分式にも使う)。 */
+  static checked(instrs: readonly Instr[]): Expr | string {
     let depth = 0;
     for (const [i, { op }] of instrs.entries()) {
       if (!KNOWN.has(op)) return `unknown expression op: ${op}`;
@@ -108,6 +174,11 @@ export class Expr {
     }
     if (depth !== 1) return `an expression must leave exactly 1 value (it leaves ${depth})`;
     return new Expr(instrs);
+  }
+
+  /** 命令の列。 */
+  get instructions(): readonly Instr[] {
+    return this.instrs;
   }
 
   static constant(value: number): Expr {
@@ -145,6 +216,11 @@ export class Expr {
         case Op.Time: v = vars.time; break;
         case Op.Progress: v = vars.progress; break;
         case Op.From: v = vars.from; break;
+        case Op.Param: v = vars.params?.[Math.min(Math.max(value | 0, 0), 15)] ?? 0; break;
+        // CPU では評価しない (ピクセルの式は GPU で評価する)。
+        case Op.U: case Op.V: case Op.Sample: case Op.Pack4: v = 0; stack.length = Math.max(stack.length - arity(op), 0); break;
+        case Op.Hash: { const seed = pop(); const y = pop(); const x = pop(); v = hash(x, y, seed); break; }
+        case Op.Noise: { const seed = pop(); const y = pop(); const x = pop(); v = noise(x, y, seed); break; }
         case Op.Clamp: { const hi = pop(); const lo = pop(); const x = pop(); v = Math.min(Math.max(x, lo), hi); break; }
         case Op.Mix: { const t = pop(); const b = pop(); const a = pop(); v = a + (b - a) * t; break; }
         default: {

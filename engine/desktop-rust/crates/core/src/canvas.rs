@@ -17,13 +17,15 @@
 //! - 大きさを指定しない (負の) `w` / `h` と Contain は、画像の元の大きさと箱の大きさから 1 度だけ決める。
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use crate::animation::{Animations, Composite, Handle};
-use crate::draw::{Blend, DrawItem, FilterOp, MaskMode, TransitionKind};
+use crate::draw::{Blend, DrawItem, FilterOp, MaskMode, ShaderSource, TransitionKind};
 use crate::effect::{self, ColorMatrix, EffectKind};
 use crate::expr::Expr;
 use crate::geometry::{Color, Rect};
 use crate::image::ImageHandle;
+use crate::shader::{self, PixelProgram};
 use crate::syscall::UiId;
 
 /// アニメーションできるパラメータ。値はオブジェクトの状態の添字でもある。
@@ -192,10 +194,25 @@ impl CanvasObject {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Effect {
     object: UiId,
     kind: EffectKind,
+    /// ピクセルの式 (`EffectKind::Shader` だけ)。
+    program: Option<Arc<PixelProgram>>,
+    /// 足した時刻 [ms] (ピクセルの式の `time` の起点)。
+    created: f64,
+}
+
+/// 1 フレームの描画で集めるもの (`Canvas::begin_frame` で空にし、`take_frame_data` で描画の指示に移す)。
+#[derive(Debug, Default)]
+struct FrameState {
+    /// 使ったテクスチャの番号。
+    layer_seq: u32,
+    /// このフレームで使うピクセルの式の shader。
+    shaders: Vec<ShaderSource>,
+    /// ピクセルの式の uniform (`FilterOp::Shader` が位置で指す)。
+    uniforms: Vec<f32>,
 }
 
 /// 写し取った画面 (転換の前)。canvas 全体か、グループの子孫。
@@ -253,8 +270,8 @@ pub struct Canvas {
     next_order: u64,
     /// 最後に描いたときの canvas の範囲 (単位の違うアニメーションを直すのに使う)。
     areas: HashMap<UiId, Rect>,
-    /// このフレームで使ったテクスチャの番号 (`begin_frame` で 0 に戻す)。
-    layer_seq: u32,
+    /// このフレームの描画で集めるもの (`begin_frame` で空にする)。
+    frame: FrameState,
 }
 
 /// 物理ピクセルの上の 2x3 のアフィン変換 (`x' = a x + b y + tx`, `y' = c x + d y + ty`)。
@@ -663,7 +680,7 @@ struct Painter<'a> {
     tree: Tree<'a>,
     /// グループごとの転換 (今の canvas を描くときだけ)。
     group_screens: Option<&'a BTreeMap<UiId, Screen>>,
-    layer_seq: &'a mut u32,
+    frame_state: &'a mut FrameState,
 }
 
 impl<'a> Painter<'a> {
@@ -676,8 +693,8 @@ impl<'a> Painter<'a> {
     }
 
     fn alloc(&mut self) -> u32 {
-        *self.layer_seq += 1;
-        *self.layer_seq
+        self.frame_state.layer_seq += 1;
+        self.frame_state.layer_seq
     }
 
     fn draw_children(
@@ -862,7 +879,13 @@ impl<'a> Painter<'a> {
                 out.push(DrawItem::EndLayer);
                 current = mixed;
             }
-            current = self.apply_effects(&object, current, s, (-region.x0, -region.y0), out);
+            let boxed_px = BoxPx {
+                cx: own.cx * s - region.x0,
+                cy: own.cy * s - region.y0,
+                w: own.w * s,
+                h: own.h * s,
+            };
+            current = self.apply_effects(&object, current, s, (-region.x0, -region.y0), boxed_px, out);
             if let Some(mid) = mask {
                 let target = self.alloc();
                 out.push(DrawItem::BeginLayer {
@@ -930,7 +953,7 @@ impl<'a> Painter<'a> {
                 values: &snapshot.values,
             },
             group_screens: None,
-            layer_seq: self.layer_seq,
+            frame_state: &mut *self.frame_state,
         };
         inner.draw_children(Some(group), own, world, 1.0, out);
     }
@@ -960,6 +983,7 @@ impl<'a> Painter<'a> {
         mut current: u32,
         s: f64,
         origin: (f64, f64),
+        boxed: BoxPx,
         out: &mut Vec<DrawItem>,
     ) -> u32 {
         let mut pending: Option<ColorMatrix> = None;
@@ -980,7 +1004,7 @@ impl<'a> Painter<'a> {
             }
         };
         for e in &object.effects {
-            let Some(effect) = self.tree.effects.get(e).copied() else {
+            let Some(effect) = self.tree.effects.get(e).cloned() else {
                 continue;
             };
             let params: Vec<f64> = (0..effect.kind.param_count())
@@ -1032,6 +1056,36 @@ impl<'a> Painter<'a> {
                         });
                         current = dst;
                     }
+                }
+                EffectKind::Shader => {
+                    let Some(program) = &effect.program else { continue };
+                    let mut values = [0.0f64; 16];
+                    for (i, v) in values.iter_mut().enumerate() {
+                        *v = params.get(i).copied().unwrap_or(0.0);
+                    }
+                    let at = self.frame_state.uniforms.len() as u32;
+                    self.frame_state
+                        .uniforms
+                        .extend([boxed.cx as f32, boxed.cy as f32, boxed.w as f32, boxed.h as f32]);
+                    let mut slots = program.slot_values(self.now - effect.created, values);
+                    slots.resize(shader::MAX_SLOTS, 0.0);
+                    self.frame_state.uniforms.extend(slots);
+                    if !self.frame_state.shaders.iter().any(|s| s.key == program.key) {
+                        self.frame_state.shaders.push(ShaderSource {
+                            key: program.key,
+                            wgsl: program.wgsl.clone(),
+                        });
+                    }
+                    let dst = self.alloc();
+                    out.push(DrawItem::Filter {
+                        src: current,
+                        dst,
+                        op: FilterOp::Shader {
+                            key: program.key,
+                            uniforms: at,
+                        },
+                    });
+                    current = dst;
                 }
                 _ => {}
             }
@@ -1440,11 +1494,32 @@ impl Canvas {
             ));
         }
         o.effects.push(id);
-        self.effects.insert(id, Effect { object, kind });
+        self.effects.insert(id, Effect { object, kind, program: None, created: 0.0 });
         for (p, v) in kind.initial(given).into_iter().enumerate() {
             self.params.define(id, p as u8, v);
         }
         Ok(())
+    }
+
+    /// ピクセルの式の効果を物体の列の末尾に足す。パラメータ 0..15 は 0 から始まる。
+    pub fn create_shader_effect(
+        &mut self,
+        id: UiId,
+        object: UiId,
+        program: PixelProgram,
+        now: f64,
+    ) -> Result<(), String> {
+        self.create_effect(id, object, EffectKind::Shader, [0.0; 4])?;
+        if let Some(e) = self.effects.get_mut(&id) {
+            e.program = Some(Arc::new(program));
+            e.created = now;
+        }
+        Ok(())
+    }
+
+    /// このフレームの描画で集めた shader と uniform を取り出す (描画の指示に入れる)。
+    pub fn take_frame_data(&mut self) -> (Vec<ShaderSource>, Vec<f32>) {
+        (std::mem::take(&mut self.frame.shaders), std::mem::take(&mut self.frame.uniforms))
     }
 
     /// 効果を外す。
@@ -1651,7 +1726,7 @@ impl Canvas {
             .effects
             .iter()
             .filter(|(_, e)| objects.contains_key(&e.object))
-            .map(|(id, e)| (*id, *e))
+            .map(|(id, e)| (*id, e.clone()))
             .collect();
         let mut values = HashMap::new();
         for id in objects.keys().chain(effects.keys()) {
@@ -1830,7 +1905,7 @@ impl Canvas {
 
     /// フレームの始めに呼ぶ (テクスチャの番号を振り直す)。
     pub fn begin_frame(&mut self) {
-        self.layer_seq = 0;
+        self.frame = FrameState::default();
     }
 
     /// `canvas` に置かれたオブジェクトを描く。`area` は canvas の範囲 (物理ピクセル)。
@@ -1866,7 +1941,7 @@ impl Canvas {
             now,
             tree: live,
             group_screens: Some(&self.group_screens),
-            layer_seq: &mut self.layer_seq,
+            frame_state: &mut self.frame,
         };
         match screen.map(|s| (s, s.progress(now))) {
             Some((s, Some((running, progress)))) => {
@@ -2120,7 +2195,7 @@ impl<'a> Painter<'a> {
                 values: &snapshot.values,
             },
             group_screens: None,
-            layer_seq: self.layer_seq,
+            frame_state: &mut *self.frame_state,
         };
         inner.draw_children(None, root, origin, 1.0, out);
     }

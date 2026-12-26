@@ -98,6 +98,29 @@ Canvas の矩形からはみ出した部分は描かれない。
 
 `CanvasAnimation` / `MaskAnimation` / `EffectAnimation` は `Animation[P]` の別名で、パラメータの種類だけが違う。
 
+### ピクセルの式 (`std::game::animation`)
+
+式は文脈で型が分かれる。`Scalar[C]` の `C` は印の型 (`Anim` / `Pixel`) で、別名で使う。
+
+| | |
+| --- | --- |
+| `Expr` (`Scalar[Anim]`) | アニメーションの値。変数 `time`・`progress`・`start_value` |
+| `PixelExpr` (`Scalar[Pixel]`) | ピクセルの効果の中の数。変数 `time`・`u`・`v` (`Ox` / `Oy` と同じ単位)・`param(i)` |
+| `PixelVec2` / `PixelColor` | 位置 (`new`・`uv()`・`add`・`rotate` など) と色 (`new`・`mix`・`luminance`・`sample(at)`) |
+| `Effect::Shader(PixelColor)` | 出すピクセルごとの色を式で決める効果。`sample` は元の絵のどこを読むかを書く (逆写像) |
+| `Scalar::hash(x, y, seed)` / `noise(..)` | 格子の点と種から決まる 0〜1 の乱数・ノイズ (どの文脈でも。セーブ・ロードで同じに見える) |
+
+```biwa
+#let shimmer = PixelExpr::num(1.2).mul(PixelExpr::sin(PixelExpr::v().div(PixelExpr::num(3.0)).add(PixelExpr::time().div(PixelExpr::num(180.0)))))
+#world.add_effect(Effect::Shader(PixelColor::sample(PixelVec2::new(PixelExpr::u().add(shimmer), PixelExpr::v()))))
+```
+
+### 乱数 (`std::random`)
+
+`Random` は ChaCha20 の乱数で、`from_seed` (決まった列)・`from_os`、`next_uint`・`next_float`・`range(lo, hi)`・`chance(p)`・
+`next_seed` (式の hash / noise の種) を持つ。ゲームの流れに関わる乱数は `g.random()` から取る。その状態は scene の始まりの値と
+一緒にセーブに入り、ロードの早送りで同じ列が出直すので、乱数で分かれた流れも同じに戻る。
+
 ## 2 種類のチェーン
 
 ### 1 つのパラメータを続けて動かす — `*_then()`

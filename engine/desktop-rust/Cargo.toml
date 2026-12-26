@@ -44,6 +44,8 @@ taffy = "0.15"
 swash = "0.2"
 etagere = "0.3"
 bytemuck = { version = "1", features = ["derive"] }
+# OS の乱数 (`sys_random_seed`。vm だけが使う)。
+getrandom = "0.3"
 pollster = "1"
 raw-window-handle = "0.6"
 # ウィンドウの縦横比の固定 (winit に無いので OS の API を直接呼ぶ。platform だけが使う)。

@@ -27,6 +27,7 @@ pub mod geometry;
 pub mod image;
 pub mod layout;
 pub mod message;
+pub mod shader;
 pub mod sound;
 pub mod syscall;
 pub mod text;

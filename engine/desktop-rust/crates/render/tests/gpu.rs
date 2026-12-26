@@ -70,9 +70,12 @@ fn draw(renderer: &mut Renderer, canvas: &mut Canvas, now: f64) -> Vec<u8> {
     if std::env::var("GPU_DEBUG").is_ok() {
         eprintln!("{items:#?}");
     }
+    let (shaders, uniforms) = canvas.take_frame_data();
     let list = DrawList {
         clear: Color::BLACK,
         items,
+        shaders,
+        uniforms,
     };
     renderer
         .render_offscreen(&list, &mut NoGlyphs, area)
@@ -366,4 +369,62 @@ fn animated_effect_parameters_are_drawn() {
     c.update(500.0);
     let frame = draw(&mut r, &mut c, 500.0);
     assert_near(pixel(&frame, 50, 50), [100, 50, 25], 3);
+}
+
+/// 色の式: 成分ごとに `channel(sample(at))` を積んで Pack4。
+fn color_of(at_x: &[Op], at_y: &[Op], channel: impl Fn(u8) -> Vec<Op>) -> Vec<Op> {
+    let mut ops = Vec::new();
+    for ch in 0..4u8 {
+        let mut sample = at_x.to_vec();
+        sample.extend_from_slice(at_y);
+        sample.push(Op::Sample(ch));
+        let mut c = channel(ch);
+        // `channel` の中の Op::Sample(9) を、今の成分の読み取りに置き換える。
+        let mut out = Vec::new();
+        for op in c.drain(..) {
+            if op == Op::Sample(9) {
+                out.extend(sample.iter().copied());
+            } else {
+                out.push(op);
+            }
+        }
+        ops.extend(out);
+    }
+    ops.push(Op::Pack4);
+    ops
+}
+
+#[test]
+fn pixel_expressions_invert_colors() {
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    c.create_color(1, CANVAS, None, Color::rgba(255, 64, 0, 255), 0, place(0.0, 0.0, 100.0, 100.0, 255.0), 0)
+        .unwrap();
+    // 色は 1 - 元の色、不透明度はそのまま。
+    let ops = color_of(&[Op::U], &[Op::V], |ch| {
+        if ch == 3 { vec![Op::Sample(9)] } else { vec![Op::Const(1.0), Op::Sample(9), Op::Sub] }
+    });
+    let program = biwa_player_core::shader::PixelProgram::build(ops).unwrap();
+    c.create_shader_effect(10, 1, program, 0.0).unwrap();
+    let frame = draw(&mut r, &mut c, 0.0);
+    assert_near(pixel(&frame, 50, 50), [0, 191, 255], 3);
+}
+
+#[test]
+fn pixel_expressions_read_other_places_and_use_params() {
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    // 左半分が白、右半分が透明の物体 (100 x 100)。
+    c.create_group(1, CANVAS, None, 0, place(0.0, 0.0, 100.0, 100.0, 255.0), 0).unwrap();
+    c.create_color(2, CANVAS, Some(1), Color::WHITE, 0, place(-25.0, 0.0, 50.0, 100.0, 255.0), 0).unwrap();
+    // sample(u - param0, v): param0 だけ右へずらして見せる。
+    let ops = color_of(&[Op::U, Op::Param(0), Op::Sub], &[Op::V], |_| vec![Op::Sample(9)]);
+    let program = biwa_player_core::shader::PixelProgram::build(ops).unwrap();
+    c.create_shader_effect(10, 1, program, 0.0).unwrap();
+    c.set_param(10, 0, 30.0).unwrap();
+    let frame = draw(&mut r, &mut c, 0.0);
+    // 白は x 0..50 から 30..80 へ動く。
+    assert!(pixel(&frame, 10, 50)[0] < 10, "left edge is now empty");
+    assert!(pixel(&frame, 70, 50)[0] > 240, "white moved right");
+    assert!(pixel(&frame, 90, 50)[0] < 10, "far right stays empty");
 }
