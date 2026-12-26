@@ -71,7 +71,7 @@ impl Layer {
             Some(_) => 1.0,
             None => 0.0,
         };
-        self.expr.eval(Vars { time, progress, from: self.from })
+        self.expr.eval(Vars::animation(time, progress, self.from))
     }
 }
 

@@ -206,6 +206,16 @@ pub enum FilterOp {
         origin_x: f32,
         origin_y: f32,
     },
+    /// ピクセルの式の shader ([`DrawList::shaders`] の `key` のもの)。uniform は [`DrawList::uniforms`] の `uniforms` 番目から
+    /// 68 個 (箱の中心と大きさ 4 つ・スロット 64 個)。
+    Shader { key: u64, uniforms: u32 },
+}
+
+/// ピクセルの式から作った shader の元 (`shader::PixelProgram`)。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShaderSource {
+    pub key: u64,
+    pub wgsl: std::sync::Arc<str>,
 }
 
 /// マスクの値の取り方 ([`DrawItem::Mask`])。
@@ -261,4 +271,8 @@ pub struct DrawList {
     /// 最初に塗る色。
     pub clear: Color,
     pub items: Vec<DrawItem>,
+    /// このフレームで使うピクセルの式の shader。
+    pub shaders: Vec<ShaderSource>,
+    /// ピクセルの式の uniform。
+    pub uniforms: Vec<f32>,
 }

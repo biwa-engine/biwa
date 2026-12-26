@@ -690,6 +690,17 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
     Ok(())
 }
 
+/// OS の乱数から 32 bit (`sys_random_seed`)。
+fn os_random() -> u32 {
+    let mut bytes = [0u8; 4];
+    if getrandom::fill(&mut bytes).is_err() {
+        // 取れないことはまず無いが、止めずに時刻から作る。
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        return nanos.rotate_left(13) ^ 0x9e37_79b9;
+    }
+    u32::from_le_bytes(bytes)
+}
+
 fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
     linker.func_wrap(
         ENGINE,
@@ -890,6 +901,30 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
                 });
                 id as i32
             })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_effect_shader_create",
+        |mut caller: Caller<'_, HostState>, object: i32, expr: i32| -> i32 {
+            traced(&mut caller, |caller| {
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateShaderEffect {
+                    id,
+                    object: object as u32,
+                    expr: expr as u32,
+                });
+                id as i32
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_random_seed",
+        |mut caller: Caller<'_, HostState>| -> i32 {
+            // OS の乱数 (エンジンを通さない。決定的でない値なので、エンジンの状態にしない)。
+            traced(&mut caller, |_| os_random() as i32)
         },
     )?;
     linker.func_wrap(

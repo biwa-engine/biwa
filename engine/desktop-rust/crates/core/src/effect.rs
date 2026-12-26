@@ -30,6 +30,8 @@ pub enum EffectKind {
     Blur,
     /// モザイク。パラメータ 0 はブロックの幅 (canvas の幅の 1/100 が 1)、1 は高さ。
     Mosaic,
+    /// ピクセルの式 (`shader::PixelProgram`)。パラメータ 0..15 は式の `Param` が読む。
+    Shader,
 }
 
 impl EffectKind {
@@ -45,6 +47,7 @@ impl EffectKind {
             7 => Self::Contrast,
             10 => Self::Blur,
             11 => Self::Mosaic,
+            12 => Self::Shader,
             _ => return None,
         })
     }
@@ -54,6 +57,7 @@ impl EffectKind {
         match self {
             Self::ColorMatrix => 20,
             Self::Blur | Self::Mosaic => 2,
+            Self::Shader => 16,
             _ => 1,
         }
     }
@@ -67,13 +71,14 @@ impl EffectKind {
                 m[..4].copy_from_slice(&given);
                 m
             }
+            Self::Shader => vec![0.0; 16],
             _ => given[..usize::from(self.param_count())].to_vec(),
         }
     }
 
     /// 色の効果 (行列 1 つで表せる) か。
     pub fn is_color(self) -> bool {
-        !matches!(self, Self::Blur | Self::Mosaic)
+        !matches!(self, Self::Blur | Self::Mosaic | Self::Shader)
     }
 }
 
@@ -196,7 +201,7 @@ pub fn color_matrix(kind: EffectKind, params: &[f64]) -> Option<ColorMatrix> {
             let a = p(0).max(0.0);
             linear(a, 0.5 - 0.5 * a)
         }
-        EffectKind::Blur | EffectKind::Mosaic => return None,
+        EffectKind::Blur | EffectKind::Mosaic | EffectKind::Shader => return None,
     })
 }
 

@@ -27,7 +27,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use biwa_player_core::draw::{Blend, DrawItem, DrawList, FilterOp, MaskMode, TransitionKind};
+use biwa_player_core::draw::{Blend, DrawItem, DrawList, FilterOp, MaskMode, ShaderSource, TransitionKind};
 use biwa_player_core::geometry::{Color, Rect};
 use biwa_player_core::image::{DecodedImage, ImageHandle};
 use biwa_player_core::text::GlyphRasterizer;
@@ -112,6 +112,9 @@ struct TransitionParams {
     alpha: f32,
 }
 
+/// ピクセルの式の shader の uniform の数 (箱 4 つ・スロット 64 個。`core::shader` の `Params`)。
+const PROGRAM_UNIFORMS: usize = 68;
+
 /// 効果のシェーダ (`effects.wgsl`) の `Params` と同じ並び。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -185,6 +188,13 @@ enum Step {
         kind: EffectShader,
         params: EffectParams,
     },
+    /// ピクセルの式の shader (`core::shader` が生成した WGSL)。`uniforms` は箱 4 つ・スロット 64 個。
+    Program {
+        src: u32,
+        dst: u32,
+        key: u64,
+        uniforms: Vec<f32>,
+    },
 }
 
 /// `effects.wgsl` の入口。
@@ -225,6 +235,8 @@ pub struct Renderer {
     pipelines: HashMap<Blend, wgpu::RenderPipeline>,
     transition_pipeline: wgpu::RenderPipeline,
     effect_pipelines: HashMap<EffectShader, wgpu::RenderPipeline>,
+    /// ピクセルの式の shader のパイプライン (鍵は `ShaderSource::key`)。作れなかったものは `None`。
+    program_pipelines: HashMap<u64, Option<wgpu::RenderPipeline>>,
     advanced_pipeline: wgpu::RenderPipeline,
     globals_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
@@ -625,6 +637,7 @@ impl Renderer {
             pipelines,
             transition_pipeline,
             effect_pipelines,
+            program_pipelines: HashMap::new(),
             advanced_pipeline,
             globals_layout,
             texture_layout,
@@ -869,8 +882,9 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("biwa frame"),
             });
-        // テクスチャを用意し、画面より先に、描き終わった順に描く。
+        // テクスチャと shader を用意し、画面より先に、描き終わった順に描く。
         self.prepare_layers(&steps);
+        self.prepare_programs(&list.shaders);
         for step in &steps {
             match step {
                 Step::Layer { layer, pass, .. } => {
@@ -889,6 +903,12 @@ impl Renderer {
                     kind,
                     params,
                 } => self.run_effect(&mut encoder, *src, *aux, *dst, *kind, params),
+                Step::Program {
+                    src,
+                    dst,
+                    key,
+                    uniforms,
+                } => self.run_program(&mut encoder, *src, *dst, *key, uniforms),
             }
         }
 
@@ -914,7 +934,7 @@ impl Renderer {
             .iter()
             .map(|s| match s {
                 Step::Layer { layer, .. } => *layer,
-                Step::Effect { dst, .. } => *dst,
+                Step::Effect { dst, .. } | Step::Program { dst, .. } => *dst,
             })
             .collect();
         self.layers.retain(|l, _| used.contains(l));
@@ -1143,6 +1163,76 @@ impl Renderer {
         pass.draw(0..6, 0..1);
     }
 
+    /// ピクセルの式の shader を、まだ無ければ作る。作れなければ (生成した WGSL の誤り) 名指しで叱り、その効果は飛ばす。
+    fn prepare_programs(&mut self, sources: &[ShaderSource]) {
+        for source in sources {
+            if self.program_pipelines.contains_key(&source.key) {
+                continue;
+            }
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("biwa pixel expression"),
+                source: wgpu::ShaderSource::Wgsl(source.wgsl.as_ref().into()),
+            });
+            let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("biwa pixel expression"),
+                bind_group_layouts: &[Some(&self.effect_layout)],
+                immediate_size: 0,
+            });
+            let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("biwa pixel expression"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.config.format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            let failed = pollster::block_on(scope.pop());
+            if let Some(e) = &failed {
+                eprintln!("[biwa] a pixel expression could not be made into a shader: {e}");
+            }
+            self.program_pipelines.insert(source.key, failed.is_none().then_some(pipeline));
+        }
+    }
+
+    /// ピクセルの式の段: `src` を読んで `dst` に描く。
+    fn run_program(&self, encoder: &mut wgpu::CommandEncoder, src: u32, dst: u32, key: u64, uniforms: &[f32]) {
+        let (Some(s), Some(d)) = (self.layers.get(&src), self.layers.get(&dst)) else { return };
+        let Some(Some(pipeline)) = self.program_pipelines.get(&key) else { return };
+        let buffer = self.uniform(bytemuck::cast_slice(uniforms), "biwa pixel expression params");
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("biwa pixel expression"),
+            layout: &self.effect_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&s.view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.blank) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        let mut pass = begin_pass(encoder, &d.view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..6, 0..1);
+    }
+
     fn uniform(&self, bytes: &[u8], label: &str) -> wgpu::Buffer {
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
@@ -1184,7 +1274,7 @@ impl Renderer {
                         advanced,
                     });
                 }
-                Step::Effect { src, dst, .. } => {
+                Step::Effect { src, dst, .. } | Step::Program { src, dst, .. } => {
                     let size = sizes.get(src).copied().unwrap_or((1, 1));
                     sizes.insert(*dst, size);
                     want.push(Want {
@@ -1582,6 +1672,16 @@ impl Renderer {
                         steps.push(Step::Layer { layer, rect, pass });
                     }
                 }
+                DrawItem::Filter {
+                    src,
+                    dst,
+                    op: FilterOp::Shader { key, uniforms },
+                } => {
+                    let at = uniforms as usize;
+                    let mut values: Vec<f32> = list.uniforms.get(at..at + PROGRAM_UNIFORMS).map_or_else(Vec::new, <[f32]>::to_vec);
+                    values.resize(PROGRAM_UNIFORMS, 0.0);
+                    steps.push(Step::Program { src, dst, key, uniforms: values });
+                }
                 DrawItem::Filter { src, dst, op } => {
                     let (kind, params) = filter_params(op);
                     steps.push(Step::Effect {
@@ -1690,6 +1790,7 @@ fn filter_params(op: FilterOp) -> (EffectShader, EffectParams) {
                 a: [dx, dy, sigma, 0.0],
             },
         ),
+        FilterOp::Shader { .. } => unreachable!("pixel expressions are built as Step::Program"),
         FilterOp::Mosaic {
             block_w,
             block_h,
@@ -1878,6 +1979,24 @@ mod tests {
             .validate(&module)
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
         }
+    }
+
+    /// ピクセルの式から生成した WGSL も検査を通る。
+    #[test]
+    fn generated_pixel_shaders_are_valid() {
+        use biwa_player_core::expr::Op;
+        let mut ops = Vec::new();
+        for ch in 0..4 {
+            ops.extend([Op::U, Op::Time, Op::Const(300.0), Op::Div, Op::Sin, Op::Add, Op::V, Op::Const(3.0), Op::Div]);
+            ops.extend([Op::Sample(ch), Op::U, Op::V, Op::Const(1.0), Op::Hash, Op::Mul]);
+            ops.extend([Op::U, Op::V, Op::Param(1), Op::Noise, Op::Mul, Op::EaseInOut, Op::WaveTriangle]);
+        }
+        ops.push(Op::Pack4);
+        let program = biwa_player_core::shader::PixelProgram::build(ops).unwrap();
+        let module = naga::front::wgsl::parse_str(&program.wgsl).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&program.wgsl)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{e:?}\n{}", program.wgsl));
     }
 
     #[test]

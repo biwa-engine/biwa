@@ -22,6 +22,8 @@ export const EffectKind = {
   Blur: 10,
   /** モザイク。パラメータ 0 はブロックの幅 (canvas の幅の 1/100 が 1)、1 は高さ。 */
   Mosaic: 11,
+  /** ピクセルの式 (`shadergen.ts`)。パラメータ 0..15 は式の `Param` が読む。 */
+  Shader: 12,
 } as const;
 
 const KINDS = new Set<number>(Object.values(EffectKind));
@@ -34,6 +36,7 @@ export function isEffectKind(kind: number): boolean {
 export function paramCount(kind: number): number {
   if (kind === EffectKind.ColorMatrix) return 20;
   if (kind === EffectKind.Blur || kind === EffectKind.Mosaic) return 2;
+  if (kind === EffectKind.Shader) return 16;
   return 1;
 }
 
@@ -54,11 +57,12 @@ export function initialParams(kind: number, given: readonly number[]): number[] 
     for (let i = 0; i < 4; i++) m[i] = given[i] ?? 0;
     return m;
   }
+  if (kind === EffectKind.Shader) return new Array<number>(16).fill(0);
   return given.slice(0, paramCount(kind));
 }
 
 export function isColorEffect(kind: number): boolean {
-  return kind !== EffectKind.Blur && kind !== EffectKind.Mosaic;
+  return kind !== EffectKind.Blur && kind !== EffectKind.Mosaic && kind !== EffectKind.Shader;
 }
 
 const clamp01 = (v: number): number => Math.min(Math.max(v, 0), 1);

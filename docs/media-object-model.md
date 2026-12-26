@@ -1,4 +1,4 @@
-# canvas のオブジェクト・効果・マスク・アニメーション・転換 (ABI 13)
+# canvas のオブジェクト・効果・マスク・アニメーション・転換 (ABI 14)
 
 canvas (UI Element `Canvas` の中の描画領域) に置くもの、それを時間で動かす仕組み、画面の転換の取り決め。
 ネイティブ (`engine/desktop-rust/crates/core/src/canvas.rs`・`effect.rs`・`animation.rs`・`expr.rs`、描画は `crates/render`) と
@@ -9,6 +9,7 @@ std の境界は `library/std/src/game/runtime/canvas.biwa`。
 ABI 11 までは、1 つのパラメータに活性な遷移の区間が 1 つだけの形だった (同じパラメータに移動と揺れを重ねられず、
 アニメーションを名指しで止められなかった)。それより前の経緯は `docs/media-syscall-wasm.md` にある。
 ABI 13 でグループの単位・大きさの決め方・効果・マスク・高度な合成・グループの転換を足し、合成を sRGB の値に揃えた。
+ABI 14 でピクセルの式 (式から shader を作る効果) と、OS の乱数の種を足した。
 
 ## 座標
 
@@ -89,11 +90,47 @@ sys_canvas_effect_delete(e)
 | 1〜7 | grayscale・sepia・saturate・hue-rotate (度)・invert・brightness・contrast | 0: 強さ |
 | 10 | ぼかし (ガウス) | 0: 横の標準偏差、1: 縦の標準偏差 (canvas の単位) |
 | 11 | モザイク | 0: ブロックの幅、1: 高さ (canvas の単位)。格子は物体の軸の点に揃う |
+| 12 | ピクセルの式 | 0..15: 式の `Param` が読む (初めは 0)。作るのは `sys_canvas_effect_shader_create` (下の節) |
 
 - 色の効果は CSS の filter 関数 (Filter Effects Module Level 1) と同じ行列で、乗算済みアルファを外してから掛ける。
 - 長さは物体の中の長さで、物体と一緒に拡大される。
 - パラメータは `sys_canvas_animation_attach(e, param, ...)` で動かせる (id に効果を渡す)。
 - 行列は `crates/core/src/effect.rs` / `effects.ts`、shader は `crates/render/src/effects.wgsl` / `EffectFilters.ts`。
+
+## ピクセルの式
+
+```
+e = sys_canvas_animation_create_expression()           // アニメーションの式と同じ番号と命令
+sys_canvas_animation_push_expression(e, op, value)     // r・g・b・a の式を順に積み、最後に Pack4
+id = sys_canvas_effect_shader_create(object, e)        // 式を使い切って効果にする
+```
+
+- 出すピクセルごとの色 (sRGB の値、0〜1、乗算済みアルファではない) を決める式。`U` / `V` は今のピクセルの物体の中の位置
+  (`Ox` / `Oy` と同じ: 箱の中心 0・端 ±50・v は上が正)、`Sample(ch)` は位置 (x, y) の元の絵の成分 (逆写像。描いた範囲の外は透明)。
+  `Time` は効果を足してからの ms、`Param(i)` は効果のパラメータ。`Progress` / `From` は使えない。
+- runtime は式を DAG にして同じ形の部分式を 1 つにまとめ、今のピクセルに依らない極大の部分式 (定数・時間・パラメータ) を
+  **スロット**にする。スロットは毎フレーム CPU が 64 bit で求めて uniform で渡す (時間が長くなっても sin の精度が落ちない)。
+  依る部分だけを shader (ネイティブ WGSL・Web GLSL) にし、生成した文を鍵にして使い回す (定数だけが違う式は同じ shader)。
+  スロットは 64 個まで。
+- 生成は `crates/core/src/shader.rs` / `engine/nodejs/src/engine/canvas/shadergen.ts`。数でない結果は 0 にし、色は 0〜1 に収める。
+
+### 式の命令 (ABI 14 で足したもの)
+
+| 番号 | 命令 | 取り出す数 |
+| --- | --- | --- |
+| 4 / 5 | u・v (ピクセルの式だけ) | 0 |
+| 6 | param (`value` が番号 0〜15。ピクセルの式だけ) | 0 |
+| 32 / 33 | hash(x, y, seed)・noise(x, y, seed) (0〜1。格子の点 `floor` と種から決まる。どの文脈でも) | 3 |
+| 60 | sample (`value` が成分 0 r・1 g・2 b・3 a。x, y を取り出す。ピクセルの式だけ) | 2 |
+| 70 | pack4 (r, g, b, a を色にまとめる。ピクセルの式の根だけ) | 4 |
+
+hash は lowbias32 の撹拌で、CPU (`expr.rs` / `expr.ts`) と shader で同じ値になる。
+
+## 乱数の種
+
+`sys_random_seed() -> i32` は OS の乱数から 32 bit を返す (ネイティブは getrandom、Web は Worker の中で crypto.getRandomValues。
+エンジンの状態は変えない)。std の `random::Random` (ChaCha20) が鍵を作るのに使う。ゲームの乱数 (`Game::random`) の状態は
+scene の始まりの値 (`GameBase`) と一緒にセーブに入り、ロードの早送りで同じ列が出直す。
 
 ## マスク
 
@@ -206,5 +243,5 @@ sys_canvas_group_transition_add(group, kind, rule_path, param, duration)
 
 ## 残り
 
-- ピクセルの変形・式からシェーダを作る (段 B)、メッシュ・破片・パーティクル (段 C)。
+- メッシュ・破片・パーティクル (段 C)。
 - 残りの回転 2 軸と perspective・せん断 (段 D)、canvas 上の文字・動画 (段 E)、`preload`。

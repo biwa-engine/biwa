@@ -13,6 +13,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use crate::canvas::{Canvas, Fit, MaskKind, Placement};
 use crate::draw::{Blend, DrawItem, DrawList, IDENTITY, RoundedMask, TransitionKind};
 use crate::effect::EffectKind;
+use crate::shader::PixelProgram;
 use crate::event::{self, CallValue, Event};
 use crate::expr::{Expr, Op};
 use crate::font::{FontStack, SharedFontStack};
@@ -402,6 +403,16 @@ impl Engine {
                     .map_err(UiError)?;
             }
             Syscall::DeleteEffect { id } => self.canvas.delete_effect(id).map_err(UiError)?,
+            Syscall::CreateShaderEffect { id, object, expr } => {
+                let ops = self
+                    .expressions
+                    .remove(&expr)
+                    .ok_or_else(|| UiError(format!("no such expression: {expr}")))?;
+                let program = PixelProgram::build(ops).map_err(UiError)?;
+                self.canvas
+                    .create_shader_effect(id, object, program, self.now)
+                    .map_err(UiError)?;
+            }
             Syscall::FreezeGroup { id } => self.canvas.freeze_group(id).map_err(UiError)?,
             Syscall::AddGroupTransition {
                 id,
@@ -1170,6 +1181,8 @@ impl Engine {
         let mut list = DrawList {
             clear: Color::BLACK,
             items: Vec::new(),
+            shaders: Vec::new(),
+            uniforms: Vec::new(),
         };
         self.hits.clear();
         self.drawn_paint = self.ui.paint_generation();
@@ -1189,6 +1202,7 @@ impl Engine {
             shaper,
             &mut list.items,
         );
+        (list.shaders, list.uniforms) = self.canvas.take_frame_data();
         self.layout = Some(layout);
         // 木や配置が変われば、ポインタが動かなくても下の要素が変わる。
         if self.pointer_at.is_some() || self.hover_target.is_some() {

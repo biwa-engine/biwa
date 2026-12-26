@@ -19,6 +19,7 @@ import {
   createColor,
   createEffect,
   createExpression,
+  createShaderEffect,
   createGroup,
   createMask,
   createObject,
@@ -188,6 +189,7 @@ function createHandlers(): Record<string, SyscallHandler> {
     sys_canvas_param_set: (id: number, param: number, value: number) => setParam(id, param, value),
     sys_canvas_effect_create: (id: number, object: number, kind: number, p0: number, p1: number, p2: number, p3: number) =>
       createEffect(id, object, kind, p0, p1, p2, p3),
+    sys_canvas_effect_shader_create: (id: number, object: number, expr: number) => createShaderEffect(id, object, expr),
     sys_canvas_effect_delete: (id: number) => deleteEffect(id),
     sys_canvas_group_transition_freeze: (id: number) => freezeGroup(id),
     sys_canvas_group_transition_add: (id: number, kind: number, rule: string, param: number, duration: number) =>

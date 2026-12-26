@@ -43,7 +43,13 @@ export type SyscallKind =
    * クリック待ちのように完了までブロックする API。
    * 止まるのは Worker だけなので、描画は動き続ける。
    */
-  | "call";
+  | "call"
+  /**
+   * メインスレッドへは投げず、Worker の中で答える (`worker.ts` の `LOCAL_SYSCALLS`)。
+   *
+   * エンジンの状態に関わらない値 (OS の乱数) を返すもの。
+   */
+  | "local";
 
 /**
  * `biwa:engine` の各 import をどう捌くか。
@@ -79,7 +85,11 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   sys_canvas_param_set: "cast",
   /** 効果を足す (id を返す)・外す。 */
   sys_canvas_effect_create: "alloc",
+  /** ピクセルの式の効果を足す (id を返す)。 */
+  sys_canvas_effect_shader_create: "alloc",
   sys_canvas_effect_delete: "cast",
+  /** OS の乱数から 32 bit (Worker で答える)。 */
+  sys_random_seed: "local",
   /** オブジェクトを消す。 */
   sys_canvas_object_delete: "cast",
   sys_canvas_clear: "cast",

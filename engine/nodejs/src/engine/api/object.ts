@@ -111,6 +111,11 @@ export function createEffect(id: number, object: number, kind: number, p0: numbe
   engine().objects.createEffect(id, object, kind, [p0, p1, p2, p3]);
 }
 
+/** ピクセルの式の効果を足す。`expr` は色の式 (根が色にまとめる命令) で、ここで使い切る。 */
+export function createShaderEffect(id: number, object: number, expr: number): void {
+  engine().objects.createShaderEffect(id, object, expr);
+}
+
 /** 効果を外す。 */
 export function deleteEffect(id: number): void {
   engine().objects.deleteEffect(id);

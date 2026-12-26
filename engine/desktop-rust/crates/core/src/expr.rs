@@ -47,6 +47,20 @@ pub enum Op {
     WaveTriangle,
     WaveSquare,
     WaveSaw,
+    /// ピクセルの式: 今のピクセルの物体の中の x (中央 0・端 ±50)。
+    U,
+    /// ピクセルの式: 今のピクセルの物体の中の y (上が正)。
+    V,
+    /// ピクセルの式: 効果のパラメータ (0〜15)。
+    Param(u8),
+    /// `hash(x, y, seed)`: 格子の点と種から決まる 0 以上 1 未満の値。
+    Hash,
+    /// `noise(x, y, seed)`: 格子の点の hash をなめらかに補間した値。
+    Noise,
+    /// ピクセルの式: 物体の絵の位置 (x, y) の成分 (0 r・1 g・2 b・3 a)。乗算済みアルファを外した値。
+    Sample(u8),
+    /// ピクセルの式の根: 色 (r, g, b, a) にまとめる。
+    Pack4,
 }
 
 impl Op {
@@ -82,18 +96,32 @@ impl Op {
             50 => Self::WaveTriangle,
             51 => Self::WaveSquare,
             52 => Self::WaveSaw,
+            4 => Self::U,
+            5 => Self::V,
+            6 if (0.0..16.0).contains(&value) => Self::Param(value as u8),
+            32 => Self::Hash,
+            33 => Self::Noise,
+            60 if (0.0..4.0).contains(&value) => Self::Sample(value as u8),
+            70 => Self::Pack4,
             _ => return None,
         })
     }
 
-    /// (取り出す数, 積む数)。
-    fn arity(self) -> usize {
+    /// 取り出す数 (積むのはどれも 1 つ)。
+    pub fn arity(self) -> usize {
         match self {
-            Self::Const(_) | Self::Time | Self::Progress | Self::From => 0,
+            Self::Const(_) | Self::Time | Self::Progress | Self::From | Self::U | Self::V | Self::Param(_) => 0,
             Self::Add | Self::Sub | Self::Mul | Self::Div | Self::Pow | Self::Mod | Self::Min | Self::Max => 2,
-            Self::Clamp | Self::Mix => 3,
+            Self::Sample(_) => 2,
+            Self::Clamp | Self::Mix | Self::Hash | Self::Noise => 3,
+            Self::Pack4 => 4,
             _ => 1,
         }
+    }
+
+    /// ピクセルの式だけで使える命令か (アニメーションの式には使えない)。
+    pub fn is_pixel_only(self) -> bool {
+        matches!(self, Self::U | Self::V | Self::Param(_) | Self::Sample(_) | Self::Pack4)
     }
 }
 
@@ -103,6 +131,15 @@ pub struct Vars {
     pub time: f64,
     pub progress: f64,
     pub from: f64,
+    /// 効果のパラメータ (ピクセルの式の、CPU で先に求める部分だけが使う)。
+    pub params: [f64; 16],
+}
+
+impl Vars {
+    /// アニメーションの変数。
+    pub fn animation(time: f64, progress: f64, from: f64) -> Self {
+        Self { time, progress, from, params: [0.0; 16] }
+    }
 }
 
 /// 組み終えた式。積み方が正しいこと (足りない値を取り出さず、最後に 1 つだけ残る) を確かめてある。
@@ -112,8 +149,16 @@ pub struct Expr {
 }
 
 impl Expr {
-    /// 命令の列を確かめて式にする。
+    /// 命令の列を確かめてアニメーションの式にする (ピクセルの式の命令は使えない)。
     pub fn new(ops: Vec<Op>) -> Result<Self, String> {
+        if let Some(op) = ops.iter().find(|op| op.is_pixel_only()) {
+            return Err(format!("expression op {op:?} can only be used in pixel expressions"));
+        }
+        Self::checked(ops)
+    }
+
+    /// 積み方だけを確かめる (ピクセルの式の部分式にも使う)。
+    pub fn checked(ops: Vec<Op>) -> Result<Self, String> {
         let mut depth = 0usize;
         for (i, op) in ops.iter().enumerate() {
             let n = op.arity();
@@ -126,6 +171,11 @@ impl Expr {
             return Err(format!("an expression must leave exactly 1 value (it leaves {depth})"));
         }
         Ok(Self { ops })
+    }
+
+    /// 命令の列。
+    pub fn ops(&self) -> &[Op] {
+        &self.ops
     }
 
     /// 定数だけの式。
@@ -162,6 +212,15 @@ impl Expr {
                 Op::Time => vars.time,
                 Op::Progress => vars.progress,
                 Op::From => vars.from,
+                Op::Param(i) => vars.params[usize::from(i).min(15)],
+                // CPU では評価しない (ピクセルの式は GPU で評価する。ここに来るのは積み方の誤り)。
+                Op::U | Op::V | Op::Sample(_) | Op::Pack4 => 0.0,
+                Op::Hash | Op::Noise => {
+                    let seed = stack.pop().unwrap_or(0.0);
+                    let y = stack.pop().unwrap_or(0.0);
+                    let x = stack.pop().unwrap_or(0.0);
+                    if *op == Op::Hash { hash(x, y, seed) } else { noise(x, y, seed) }
+                }
                 Op::Clamp => {
                     let hi = stack.pop().unwrap_or(0.0);
                     let lo = stack.pop().unwrap_or(0.0);
@@ -216,6 +275,37 @@ impl Expr {
     }
 }
 
+/// 32 bit の撹拌 (lowbias32)。std の `random` と shader (`shadergen`) と同じ。
+fn mix32(x: u32) -> u32 {
+    let mut z = x;
+    z = (z ^ (z >> 16)).wrapping_mul(0x21f0_aaad);
+    z = (z ^ (z >> 15)).wrapping_mul(0x735a_2d97);
+    z ^ (z >> 15)
+}
+
+/// 格子の点 (`floor(x)`, `floor(y)`) と種から決まる 0 以上 1 未満の値 (shader と同じ式)。
+pub fn hash(x: f64, y: f64, seed: f64) -> f64 {
+    let xi = (x.floor() as i32) as u32;
+    let yi = (y.floor() as i32) as u32;
+    let si = (seed.floor() as i32) as u32;
+    let h = mix32(xi.wrapping_mul(0x8da6_b343) ^ yi.wrapping_mul(0xd816_3841) ^ si.wrapping_mul(0xcb1a_b31f));
+    f64::from(h >> 8) / 16_777_216.0
+}
+
+/// 格子の点の `hash` を、なめらかに (smoothstep で) 双線形に補間したノイズ。
+pub fn noise(x: f64, y: f64, seed: f64) -> f64 {
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let a = hash(x0, y0, seed);
+    let b = hash(x0 + 1.0, y0, seed);
+    let c = hash(x0, y0 + 1.0, seed);
+    let d = hash(x0 + 1.0, y0 + 1.0, seed);
+    let top = a + (b - a) * sx;
+    let bottom = c + (d - c) * sx;
+    top + (bottom - top) * sy
+}
+
 fn unit(p: f64) -> f64 {
     p.clamp(0.0, 1.0)
 }
@@ -263,7 +353,22 @@ mod tests {
     use super::*;
 
     fn vars(time: f64, progress: f64, from: f64) -> Vars {
-        Vars { time, progress, from }
+        Vars::animation(time, progress, from)
+    }
+
+    #[test]
+    fn pixel_ops_are_rejected_in_animations_and_hash_is_stable() {
+        assert!(Expr::new(vec![Op::U]).is_err());
+        assert!(Expr::checked(vec![Op::U]).is_ok());
+        let h = hash(3.7, -2.2, 42.0);
+        assert!((0.0..1.0).contains(&h));
+        assert_eq!(h, hash(3.1, -2.9, 42.0), "same grid point");
+        assert_ne!(h, hash(3.1, -2.9, 43.0), "another seed");
+        // Web (`expr.ts`) と同じ値 (どちらのテストも同じ数を確かめる)。
+        assert_eq!(hash(3.7, -2.2, 42.0), 0.7393316626548767);
+        assert_eq!(hash(-10.5, 7.0, 1.0), 0.38327449560165405);
+        // ノイズは格子の点で hash に一致する。
+        assert_eq!(noise(5.0, 6.0, 1.0), hash(5.0, 6.0, 1.0));
     }
 
     #[test]
