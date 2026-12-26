@@ -175,7 +175,10 @@ function glslOp(op: number, a: string[]): string {
 }
 
 /** 生成する shader の共通の部分 (ネイティブの `shader.rs` の `PRELUDE` と同じ関数)。 */
-const PRELUDE = `in vec2 vTextureCoord;
+// GLSL ES 3.00 (PixiJS は fragment に `#version 300 es` があるときだけそう扱う。無いと `%`・`uint` などが通らない)。
+const PRELUDE = `#version 300 es
+precision highp float;
+in vec2 vTextureCoord;
 out vec4 finalColor;
 
 uniform sampler2D uTexture;

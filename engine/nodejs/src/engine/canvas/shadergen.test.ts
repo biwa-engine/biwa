@@ -37,6 +37,15 @@ describe("PixelProgram", () => {
   });
 });
 
+describe("GLSL", () => {
+  // PixiJS は fragment に `#version 300 es` があるときだけ GLSL ES 3.00 として扱う (無いと `%`・`uint` が通らない)。
+  it("is GLSL ES 3.00", () => {
+    const p = PixelProgram.build([i(Op.U), i(Op.V), i(Op.Const, 0), i(Op.Hash), i(Op.V), i(Op.U), i(Op.Const, 1), i(Op.Pack4)]);
+    if (typeof p === "string") throw new Error(p);
+    expect(p.glsl.startsWith("#version 300 es\n")).toBe(true);
+  });
+});
+
 describe("hash", () => {
   it("matches the native runtime", () => {
     expect(hash(3.7, -2.2, 42)).toBe(0.7393316626548767);
