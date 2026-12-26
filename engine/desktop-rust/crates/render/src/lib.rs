@@ -146,6 +146,13 @@ struct BlendParams {
     _pad: [f32; 2],
 }
 
+/// 上げた画像 1 枚 (動画の絵は同じテクスチャに書き直す)。
+struct GpuImage {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    group: wgpu::BindGroup,
+}
+
 /// 描画の呼び出しが使うテクスチャ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Binding {
@@ -297,7 +304,7 @@ pub struct Renderer {
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
     atlas_bind_group: wgpu::BindGroup,
-    images: HashMap<ImageHandle, (wgpu::TextureView, wgpu::BindGroup)>,
+    images: HashMap<ImageHandle, GpuImage>,
     /// ルール画像が無いときに代わりに使う 1x1 の白。
     blank: wgpu::TextureView,
     /// ワイプのマスクの横のグラデーション (左が黒、右が白)。
@@ -791,7 +798,35 @@ impl Renderer {
             &self.sampler,
             "biwa image",
         );
-        self.images.insert(image, (view, group));
+        self.images.insert(image, GpuImage { texture, view, group });
+    }
+
+    /// 画像を差し替える (動画の新しい絵)。大きさが同じなら今のテクスチャに書き込み、違えば作り直す。
+    pub fn update_image(&mut self, image: ImageHandle, decoded: &DecodedImage) {
+        let Some(gpu) = self.images.get(&image) else {
+            self.upload_image(image, decoded);
+            return;
+        };
+        let size = gpu.texture.size();
+        if size.width != decoded.width || size.height != decoded.height || decoded.width == 0 || decoded.height == 0 {
+            self.upload_image(image, decoded);
+            return;
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &gpu.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &decoded.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(decoded.width * 4),
+                rows_per_image: Some(decoded.height),
+            },
+            size,
+        );
     }
 
     /// 読み込んだ画像のテクスチャを全部捨てる (ゲームをやり直すとき。画像の番号が振り直されるため)。
@@ -1119,7 +1154,7 @@ impl Renderer {
                 } => {
                     let group = match binding {
                         Binding::Atlas => &self.atlas_bind_group,
-                        Binding::Image(image) => &self.images[image].1,
+                        Binding::Image(image) => &self.images[image].group,
                         Binding::Layer(layer) => match self.layers.get(layer) {
                             Some(t) => &t.sample_group,
                             None => continue,
@@ -1447,7 +1482,7 @@ impl Renderer {
 
     /// パーティクルの shader の引数。画像がまだ無ければ `None`。
     fn particle_group(&self, image: ImageHandle, uniforms: &[f32]) -> Option<wgpu::BindGroup> {
-        let (view, _) = self.images.get(&image)?;
+        let view = &self.images.get(&image)?.view;
         let buffer = self.uniform(bytemuck::cast_slice(uniforms), "biwa particle params");
         Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("biwa particles"),
@@ -1628,7 +1663,7 @@ impl Renderer {
         };
         // ルール画像がまだ読めていなければクロスフェードにする。
         let rule = match rule.and_then(|r| self.images.get(&r)) {
-            Some((view, _)) => view,
+            Some(gpu) => &gpu.view,
             None => {
                 if params.kind == 2 {
                     params.kind = 0;

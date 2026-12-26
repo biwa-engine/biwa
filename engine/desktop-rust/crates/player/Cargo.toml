@@ -20,3 +20,4 @@ biwa-player-render.workspace = true
 biwa-player-platform.workspace = true
 biwa-player-audio-decode.workspace = true
 biwa-player-audio-kira.workspace = true
+biwa-player-video.workspace = true

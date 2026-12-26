@@ -43,6 +43,12 @@
     `draw.rs` と同じ。効果とマスクの shader (`EffectFilters.ts`) と高度な合成 (`AdvancedBlends.ts`) は
     ネイティブの `crates/render/src/effects.wgsl`・`blend.wgsl` と同じ式。std の `game::runtime::canvas` が写しているので、
     変えるなら 3 か所を合わせて動かす。音と UI の遷移の kind は `src/engine/api/transition.ts`。
+  - 動画の再生の規則 (開始・停止・ループ・sync) は `Videos.ts` で、ネイティブの `crates/core/src/video.rs` と同じ。
+    `<video>` は音を消してエンジンの時刻に合わせるだけ (音は std が同じファイルを `video` バスの音として鳴らす)。
+  - 親の中への変換が射影 (回転の残り 2 軸と perspective) の物体は、テクスチャに描いて `ProjectiveQuad.ts` で貼る
+    (PixiJS の Container はアフィンしか合成できない)。PixiJS の `render()` に渡した container はその変換が置き換わるので、
+    物体の中身は入れ物 (`CanvasObjects` の `draw`) に入れて描く。自前の shader は先頭に `#version 300 es` を書く
+    (無いと PixiJS が GLSL ES 1.00 として扱う)。
   - `geometry.ts` などで `then` という名前の関数を export しないこと (モジュールが thenable になり、動的 import が終わらない)。
 - 音は `src/engine/sound/` が持つ。規約と設計は `docs/sound.md`。
   - **論理状態 (`Mixer.ts`) が正で、Web Audio (`WebAudioOutput.ts`) は写し**である。時間・遷移・ダッキング・削除は

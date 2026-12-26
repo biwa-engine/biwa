@@ -27,6 +27,9 @@ use crate::geometry::{Color, Rect};
 use crate::image::ImageHandle;
 use crate::shader::{self, PixelProgram};
 use crate::shards::ShardPattern;
+use crate::video::Playback;
+use crate::text::{LineHeight, ParagraphStyle, ShapedText, TextAlign, TextShaper, TextSpan, TextStyle};
+use crate::font::SharedFontStack;
 use crate::syscall::UiId;
 
 /// アニメーションできるパラメータ。値はオブジェクトの状態の添字でもある。
@@ -173,6 +176,8 @@ enum Kind {
         natural: Option<(u32, u32)>,
         /// 負の w / h と Contain を決め終えたか。
         resolved: bool,
+        /// 動画なら再生の状態 (絵は `image` のテクスチャにプレイヤーが書き込む。大きさの決め方と描き方は画像と同じ)。
+        video: Option<Box<Playback>>,
     },
     Color(Color),
     Group {
@@ -189,6 +194,52 @@ enum Kind {
     },
     /// パーティクルの発生源。粒は式 (`ProgramKind::Particle`) で描く。
     Particles(Box<ParticleSpec>),
+    /// 文字。いつもテクスチャに描くので、画像と同じ効果・マスク・合成を掛けられる (文字の外は透明)。
+    Text(Box<TextSpec>),
+}
+
+/// 文字の物体の中身 (`sys_canvas_text_create`)。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextSpec {
+    pub text: String,
+    /// 文字の大きさ (canvas の高さの単位)。
+    pub size: f64,
+    /// 100〜900。
+    pub weight: u16,
+    pub color: Color,
+    pub family: Option<SharedFontStack>,
+    /// 折り返す幅 (canvas の幅の単位)。負なら折り返さない。
+    pub max_width: f64,
+    pub align: TextAlign,
+    /// 整形した大きさ [px] (箱)。まだ整形していなければ `None`。
+    natural: Option<(f64, f64)>,
+    /// `natural` を求めたときの canvas の単位 (変われば整形し直す)。
+    natural_unit: (f64, f64),
+}
+
+impl TextSpec {
+    pub fn new(
+        text: String,
+        size: f64,
+        weight: u16,
+        color: Color,
+        family: Option<SharedFontStack>,
+        max_width: f64,
+        align: TextAlign,
+    ) -> Self {
+        Self { text, size, weight, color, family, max_width, align, natural: None, natural_unit: (0.0, 0.0) }
+    }
+
+    /// 倍率 `s` で整形する (`unit` は canvas の単位 1 つの px)。
+    fn shape(&self, shaper: &mut dyn TextShaper, unit: (f64, f64), s: f64) -> ShapedText {
+        let size = (self.size * unit.1 * s).max(0.0) as f32;
+        let span = TextSpan {
+            text: self.text.clone(),
+            style: TextStyle { size, weight: self.weight, color: self.color, family: self.family.clone() },
+        };
+        let max_width = if self.max_width < 0.0 { f32::INFINITY } else { (self.max_width * unit.0 * s) as f32 };
+        shaper.shape(&[span], ParagraphStyle { max_width, line_height: LineHeight::Normal, align: self.align, base_size: size })
+    }
 }
 
 /// パーティクルの出し方 (`sys_canvas_particles_create`)。
@@ -755,6 +806,8 @@ impl Frame<'_> {
             Kind::Group { sized: false } => None,
             // パーティクルの粒の広がりは式で決まるので、箱は大きさ 0 (発生源の点)。
             Kind::Particles(_) => Some((0.0, 0.0)),
+            // 文字の箱は整形した大きさ (w / h は使わない。大きさを変えるなら文字の大きさか拡大率で)。
+            Kind::Text(ref spec) => spec.natural,
         }
     }
 
@@ -891,6 +944,8 @@ struct Painter<'a> {
     frame_state: &'a mut FrameState,
     /// 今描いている物体 (パーティクルの式のパラメータを読むため)。
     current: Option<UiId>,
+    /// 文字の物体を整形する者。
+    shaper: &'a mut dyn TextShaper,
 }
 
 impl<'a> Painter<'a> {
@@ -923,7 +978,8 @@ impl<'a> Painter<'a> {
     /// テクスチャに描いてから合成するか。
     fn needs_layer(&self, id: UiId) -> bool {
         let o = &self.tree.objects[&id];
-        if !o.effects.is_empty() || o.mask.is_some() || o.blend.is_advanced() {
+        // 文字はグリフ (画面に平行な矩形) でしか描けないので、いつもテクスチャに描いて変換を掛ける。
+        if !o.effects.is_empty() || o.mask.is_some() || o.blend.is_advanced() || matches!(o.kind, Kind::Text(_)) {
             return true;
         }
         match o.kind {
@@ -1024,6 +1080,22 @@ impl<'a> Painter<'a> {
         });
     }
 
+    /// 文字を倍率 `s` で整形し、グリフを自分の中の座標 × `s` に置く (箱の左上が段落の左上)。
+    fn emit_text(&mut self, spec: &TextSpec, own: BoxPx, s: f64, out: &mut Vec<DrawItem>) {
+        let shaped = spec.shape(self.shaper, self.unit, s);
+        // 整形器は折り返す幅の中で行を揃えるので、箱 (いちばん長い行の幅) の中の揃えに直す。
+        let slack = if spec.max_width < 0.0 { 0.0 } else { (spec.max_width * self.unit.0 * s - f64::from(shaped.width)).max(0.0) };
+        let shift = match spec.align {
+            TextAlign::Left => 0.0,
+            TextAlign::Center => slack / 2.0,
+            TextAlign::Right => slack,
+        };
+        let (x0, y0) = ((own.cx - own.w / 2.0) * s - shift, (own.cy - own.h / 2.0) * s);
+        for g in shaped.glyphs {
+            out.push(DrawItem::Glyph { key: g.key, x: (x0 + f64::from(g.x)) as f32, y: (y0 + f64::from(g.y)) as f32, color: g.color });
+        }
+    }
+
     /// 今描いている物体 (パーティクル) の式のパラメータ。`emit_particles` の前に `current` に入れておく。
     fn particle_params(&self) -> [f64; 16] {
         let mut out = [0.0; 16];
@@ -1103,6 +1175,7 @@ impl<'a> Painter<'a> {
                     let spec = spec.as_ref().clone();
                     self.emit_particles(&spec, inner, 1.0, Blend::Normal, &mut content);
                 }
+                Kind::Text(ref spec) => self.emit_text(spec, own, s, &mut content),
                 _ => emit_plain(&object, own, inner, 1.0, Blend::Normal, &mut content),
             }
             let boxed = own.bounds().scaled(s);
@@ -1238,6 +1311,7 @@ impl<'a> Painter<'a> {
             group_screens: None,
             frame_state: &mut *self.frame_state,
             current: None,
+            shaper: &mut *self.shaper,
         };
         inner.draw_children(Some(group), own, world, 1.0, out);
     }
@@ -1538,6 +1612,10 @@ fn translate_items(mut items: Vec<DrawItem>, (dx, dy): (f64, f64)) -> Vec<DrawIt
                 *origin_x += dx;
                 *origin_y += dy;
             }
+            DrawItem::Glyph { x, y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
             _ => {}
         }
     }
@@ -1567,12 +1645,138 @@ impl Canvas {
                 image,
                 natural,
                 resolved: false,
+                video: None,
             },
             z_index,
             values,
             units,
             fit,
         )
+    }
+
+    /// 動画を置く。絵は `image` のテクスチャにプレイヤーが書き込む。大きさの決め方は画像と同じで、絵の大きさが分かるまで描かない。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_video(
+        &mut self,
+        id: UiId,
+        canvas: UiId,
+        parent: Option<UiId>,
+        image: ImageHandle,
+        z_index: i32,
+        values: Placement,
+        units: u8,
+        fit: Fit,
+    ) -> Result<(), String> {
+        self.insert(
+            id,
+            canvas,
+            parent,
+            Kind::Image { image, natural: None, resolved: false, video: Some(Box::default()) },
+            z_index,
+            values,
+            units,
+            fit,
+        )
+    }
+
+    fn playback_mut(&mut self, id: UiId) -> Result<&mut Playback, String> {
+        match &mut self.object_mut(id)?.kind {
+            Kind::Image { video: Some(p), .. } => Ok(p),
+            _ => Err(format!("canvas object {id} is not a video")),
+        }
+    }
+
+    /// 動画の開始を積む (次の発火で始まる)。`repeat` が `None` ならずっと流す。
+    pub fn video_add_start(&mut self, id: UiId, after: f64, offset: f64, repeat: Option<u32>) -> Result<(), String> {
+        self.playback_mut(id)?.add_start(after, offset, repeat);
+        Ok(())
+    }
+
+    /// 動画の停止を積む (次の発火から `after` 後に、その絵で止まる)。
+    pub fn video_add_stop(&mut self, id: UiId, after: f64) -> Result<(), String> {
+        self.playback_mut(id)?.add_stop(after);
+        Ok(())
+    }
+
+    /// 動画の長さが分かった (絵の大きさは `image_loaded`)。
+    pub fn video_loaded(&mut self, image: ImageHandle, duration: f64) {
+        for object in self.objects.values_mut() {
+            if let Kind::Image { image: i, video: Some(p), .. } = &mut object.kind
+                && *i == image
+            {
+                p.set_duration(duration);
+            }
+        }
+    }
+
+    /// 今ある動画と、時刻 `now` に見せる動画の中の時刻 [ms] (プレイヤーがその絵を作る)。
+    pub fn video_times(&self, now: f64) -> Vec<(ImageHandle, f64)> {
+        self.objects
+            .values()
+            .filter_map(|o| match &o.kind {
+                Kind::Image { image, video: Some(p), .. } => Some((*image, p.time(now))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn playbacks(&mut self) -> impl Iterator<Item = &mut Playback> {
+        self.objects.values_mut().filter_map(|o| match &mut o.kind {
+            Kind::Image { video: Some(p), .. } => Some(p.as_mut()),
+            _ => None,
+        })
+    }
+
+    /// 文字を置く。箱は整形した大きさで、最初に描くときに決まる (それまでは描かない)。`values` の w / h は使わない。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_text(
+        &mut self,
+        id: UiId,
+        canvas: UiId,
+        parent: Option<UiId>,
+        spec: TextSpec,
+        z_index: i32,
+        values: Placement,
+        units: u8,
+    ) -> Result<(), String> {
+        let [x, y, _, _, alpha, theta] = values;
+        self.insert(
+            id,
+            canvas,
+            parent,
+            Kind::Text(Box::new(spec)),
+            z_index,
+            [x, y, -1.0, -1.0, alpha, theta],
+            units & (UNIT_X | UNIT_Y),
+            Fit::Exact,
+        )
+    }
+
+    /// 文字の物体の文字列を変える (次に描くときに整形し直す)。
+    pub fn set_text(&mut self, id: UiId, text: String) -> Result<(), String> {
+        let object = self.object_mut(id)?;
+        let Kind::Text(spec) = &mut object.kind else {
+            return Err(format!("canvas object {id} is not text"));
+        };
+        spec.text = text;
+        spec.natural_unit = (0.0, 0.0);
+        Ok(())
+    }
+
+    /// 文字の物体の箱 (整形した大きさ) を、今の canvas の単位で求め直す (変わったものだけ)。
+    fn measure_texts(&mut self, canvas: UiId, unit: (f64, f64), shaper: &mut dyn TextShaper) {
+        for object in self.objects.values_mut() {
+            if object.canvas != canvas {
+                continue;
+            }
+            if let Kind::Text(spec) = &mut object.kind
+                && spec.natural_unit != unit
+            {
+                let shaped = spec.shape(shaper, unit, 1.0);
+                spec.natural = Some((f64::from(shaped.width), f64::from(shaped.height)));
+                spec.natural_unit = unit;
+            }
+        }
     }
 
     /// 単色の面を置く。
@@ -2193,6 +2397,10 @@ impl Canvas {
     /// 積まれたアニメーションと転換を発火する。オブジェクトを跨いで一斉に始まる。
     pub fn start(&mut self, sync: bool, now: f64) {
         self.params.start(sync, now);
+        for p in self.playbacks() {
+            p.fire(sync, now);
+            p.update(now);
+        }
         let canvases: Vec<UiId> = self.screens.iter().filter(|(_, s)| s.pending.is_some()).map(|(c, _)| *c).collect();
         for canvas in canvases {
             let snapshot = self.snapshot(|o, _| o.canvas == canvas);
@@ -2229,6 +2437,7 @@ impl Canvas {
     /// 完了していない sync 印の演出があるか。
     pub fn has_sync(&self) -> bool {
         self.params.has_sync()
+            || self.objects.values().any(|o| matches!(&o.kind, Kind::Image { video: Some(p), .. } if p.has_sync()))
             || self
                 .all_screens()
                 .any(|s| s.running.is_some_and(|r| r.sync))
@@ -2237,6 +2446,9 @@ impl Canvas {
     /// 進行中の sync 印の演出を終わりまで飛ばす。飛ばすものがあったかを返す。
     pub fn skip_sync(&mut self, now: f64) -> bool {
         let mut skipped = self.params.skip_sync(now);
+        for p in self.playbacks() {
+            skipped |= p.skip_sync();
+        }
         for screen in self
             .screens
             .values_mut()
@@ -2278,6 +2490,9 @@ impl Canvas {
         }
         self.params.update(now);
         self.finish_transitions(now);
+        for p in self.playbacks() {
+            p.update(now);
+        }
     }
 
     /// 画像が読めた。その画像を使うオブジェクトが描けるようになる。
@@ -2308,7 +2523,11 @@ impl Canvas {
 
     /// 時間で動くものがあるか。
     pub fn is_animating(&self) -> bool {
-        self.objects.values().any(|o| o.delete_at.is_some() || matches!(o.kind, Kind::Particles(_)))
+        self.objects.values().any(|o| {
+            o.delete_at.is_some()
+                || matches!(o.kind, Kind::Particles(_))
+                || matches!(&o.kind, Kind::Image { video: Some(p), .. } if p.is_playing())
+        })
             || self.params.is_animating()
             || self.all_screens().any(|s| s.running.is_some())
             // 式の効果は時間で動きうる (式に time があるかは見ない)。
@@ -2326,16 +2545,17 @@ impl Canvas {
     }
 
     /// `canvas` に置かれたオブジェクトを描く。`area` は canvas の範囲 (物理ピクセル)。
-    pub fn draw(&mut self, canvas: UiId, area: Rect, now: f64, out: &mut Vec<DrawItem>) {
+    pub fn draw(&mut self, canvas: UiId, area: Rect, now: f64, shaper: &mut dyn TextShaper, out: &mut Vec<DrawItem>) {
         if area.width <= 0.0 || area.height <= 0.0 {
             return;
         }
         self.areas.insert(canvas, area);
-        self.resolve_sizes(canvas, area);
         let unit = (
             f64::from(area.width) / 100.0,
             f64::from(area.height) / 100.0,
         );
+        self.measure_texts(canvas, unit, shaper);
+        self.resolve_sizes(canvas, area);
         let origin = Projective::translate(
             f64::from(area.x) + f64::from(area.width) / 2.0,
             f64::from(area.y) + f64::from(area.height) / 2.0,
@@ -2360,6 +2580,7 @@ impl Canvas {
             group_screens: Some(&self.group_screens),
             frame_state: &mut self.frame,
             current: None,
+            shaper,
         };
         match screen.map(|s| (s, s.progress(now))) {
             Some((s, Some((running, progress)))) => {
@@ -2620,6 +2841,7 @@ impl<'a> Painter<'a> {
             group_screens: None,
             frame_state: &mut *self.frame_state,
             current: None,
+            shaper: &mut *self.shaper,
         };
         inner.draw_children(None, root, origin, 1.0, out);
     }
@@ -2690,10 +2912,31 @@ mod tests {
         Expr::new(vec![Op::From, Op::Const(value), Op::Progress, Op::Mix]).unwrap()
     }
 
+    /// 1 文字を幅 0.5 em・高さ 1 em の箱に並べる整形器 (折り返さない)。
+    struct Boxes;
+
+    impl TextShaper for Boxes {
+        fn shape(&mut self, spans: &[TextSpan], _paragraph: ParagraphStyle) -> ShapedText {
+            let mut glyphs = Vec::new();
+            let mut x = 0.0;
+            let mut height: f32 = 0.0;
+            for (i, span) in spans.iter().enumerate() {
+                let size = span.style.size;
+                for (char_index, _) in span.text.chars().enumerate() {
+                    let key = crate::text::GlyphKey { font: 0, glyph: char_index as u32, size: (size * 64.0) as u32, weight: 400 };
+                    glyphs.push(crate::text::ShapedGlyph { key, x, y: size * 0.8, color: span.style.color, span: i, char_index });
+                    x += size * 0.5;
+                }
+                height = height.max(size);
+            }
+            ShapedText { glyphs, width: x, height }
+        }
+    }
+
     fn draw(c: &mut Canvas, now: f64) -> Vec<DrawItem> {
         let mut out = Vec::new();
         c.begin_frame();
-        c.draw(100, Rect::new(0.0, 0.0, 1000.0, 500.0), now, &mut out);
+        c.draw(100, Rect::new(0.0, 0.0, 1000.0, 500.0), now, &mut Boxes, &mut out);
         out
     }
 
@@ -3341,5 +3584,31 @@ mod tests {
         let [tl, _, _, bl] = corners(&draw(&mut c, 0.0));
         // 高さ 50 px (h=10 は 500 px の 10%) を 45 度で傾けると、上端は下端より 50 px 右。
         assert!((tl.0 - bl.0 - 50.0).abs() < 1e-3, "{tl:?} {bl:?}");
+    }
+
+    #[test]
+    fn text_is_drawn_into_a_texture_with_its_shaped_size() {
+        let mut c = Canvas::default();
+        let spec = TextSpec::new("abcd".into(), 10.0, 400, Color::WHITE, None, -1.0, TextAlign::Left);
+        c.create_text(1, 100, None, spec, 0, [0.0, 0.0, 0.0, 0.0, 255.0, 0.0], 0).unwrap();
+        // 大きさ 10 (500 px の 10% = 50 px) の 4 文字: 幅 100 px・高さ 50 px の箱。
+        let items = draw(&mut c, 0.0);
+        let glyphs = items.iter().filter(|i| matches!(i, DrawItem::Glyph { .. })).count();
+        assert_eq!(glyphs, 4);
+        let layer = items.iter().find_map(|i| match i {
+            DrawItem::Layer { width, height, .. } => Some((*width, *height)),
+            _ => None,
+        });
+        let (w, h) = layer.expect("text is drawn through a layer");
+        assert!((w - 100.0).abs() < 1.0 && (h - 50.0).abs() < 1.0, "{w} x {h}");
+        // 文字列を変えると箱も変わる。
+        c.set_text(1, "ab".into()).unwrap();
+        let items = draw(&mut c, 0.0);
+        let w = items.iter().find_map(|i| match i {
+            DrawItem::Layer { width, .. } => Some(*width),
+            _ => None,
+        });
+        assert!((w.unwrap() - 50.0).abs() < 1.0);
+        assert!(c.set_text(2, "x".into()).is_err());
     }
 }

@@ -17,6 +17,7 @@ members = [
   "crates/platform",
   "crates/audio-decode",
   "crates/audio-kira",
+  "crates/video",
 ]
 
 [workspace.package]
@@ -34,6 +35,7 @@ biwa-player-render = { path = "crates/render" }
 biwa-player-platform = { path = "crates/platform" }
 biwa-player-audio-decode = { path = "crates/audio-decode" }
 biwa-player-audio-kira = { path = "crates/audio-kira" }
+biwa-player-video = { path = "crates/video" }
 
 # 外部 crate。どれを誰が使うかは各 crate の Cargo.toml を見ること。
 wasmtime = "50"
@@ -57,6 +59,12 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
 kira = { version = "0.12", default-features = false, features = ["cpal"] }
 # 音のデコード。段 1 の形式 (Tier 1: MP3 / WAV (PCM) / Ogg Vorbis) だけを有効にする。
 symphonia = { version = "0.6", default-features = false, features = ["mp3", "pcm", "wav", "ogg", "vorbis"] }
+# 動画 (WebM)。分離は matroska-demuxer (video と、動画の音を読む audio-decode)、AV1 の復号は rav1d (dav1d の Rust への移植。video だけ)。
+# rav1d のアセンブリは video の feature `asm` で入れる (bitdepth_16 も入れないとアセンブリの記号が揃わない)。
+matroska-demuxer = "0.8"
+rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+# Opus の復号 (動画の音)。libopus を Rust に移したもの。audio-decode だけが使う。
+unsafe-libopus = "0.2"
 # ゲームの画像に使う形式だけを有効にする (アニメーションの GIF / WebP は後で)。
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 

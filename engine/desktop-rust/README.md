@@ -23,8 +23,9 @@ player (bin) ── つなぐだけ。外部 crate に依存しない
  ├ vm         wasmtime
  ├ text       parley + swash            (core::text のトレイトを実装する)
  ├ image      image                     (画像の読み込みとデコード。裏のスレッドで)
- ├ audio-decode symphonia               (音の読み込みとデコード。裏のスレッドで)
+ ├ audio-decode symphonia (+ matroska-demuxer, unsafe-libopus) (音の読み込みとデコード。裏のスレッドで)
  ├ audio-kira kira (+ cpal)              (core::sound の指示で音を鳴らす)
+ ├ video      matroska-demuxer + rav1d  (動画の絵を時刻どおりに作る。裏のスレッドで)
  ├ layout     taffy                     (UI のレイアウト。core::layout のトレイトを実装する)
  ├ render     wgpu + etagere            (core::draw の描画リストを描く)
  └ platform   winit (+ objc2 / windows-sys) (ウィンドウ・入力・イベントループ・縦横比の固定)
@@ -36,7 +37,8 @@ player (bin) ── つなぐだけ。外部 crate に依存しない
 | `vm`       | game.wasm を専用の OS スレッドで動かす。import (`biwa:engine`) を実装し、エンジンに用がある syscall を `core::syscall::Syscall` にして送る。ファイル (`sys_fs_*`。`docs/filesystem.md`) はこのスレッドで読み書きする (`fs.rs`。置き場所はプレイヤーの `saves.rs` が決める)                                                                                                                                                                                                                                                                                      |
 | `text`     | 断片の列を 1 つの段落として parley で整形し、グリフを swash でラスタライズする。禁則処理 (`kinsoku.rs`)                                                                                                                                                                                                                                                                                                                                          |
 | `image`    | 画像のアセットを裏のスレッドで読んでデコードし、`core::image::DecodedImage` で返す                                                                                                                                                                                                                                                                                                                                                               |
-| `audio-decode` | 音のアセット (MP3 / WAV / Ogg Vorbis) を裏のスレッドで読み、ステレオの PCM (`core::sound::DecodedSound`) にする |
+| `audio-decode` | 音のアセット (MP3 / WAV / Ogg Vorbis と、動画 (WebM) の Opus の音) を裏のスレッドで読み、ステレオの PCM (`core::sound::DecodedSound`) にする |
+| `video`    | 動画 (WebM の AV1) を動画ごとの裏のスレッドで開き、エンジンが決めた時刻の絵を RGBA (`core::image::DecodedImage`) にする。前へは順に、戻るときと大きく飛ぶときはキーフレームまで戻って復号する。VP9 はまだ読まない |
 | `audio-kira` | `core::sound::AudioCommand` を kira で鳴らす。根のバスを出力に繋いだときに出力を開き (根の effect は main track)、子のバスは sub track。SoundObject (ループ・回数・音量・パン則)、pass filter、duck の音量の段は自前で、compressor は kira のもの。出力を開けなければ警告して黙る |
 | `layout`   | `core` が作ったレイアウト用の木を taffy (block / flex / grid) で計算する。CSS への写し方は TypeScript 版の DOM と同じ                                                                                                                                                                                                                                                                                                                            |
 | `render`   | 描画の指示を wgpu で描く。塗りの矩形・グリフ・画像を「中心・大きさ・回転を持つインスタンスの矩形」として 1 本のパイプラインで描く。グリフはアルファだけのアトラス (etagere) に、画像は 1 枚ずつテクスチャに載せ、テクスチャが替わるところで描画の呼び出しを区切る。切り取りは scissor                                                                                                                                                            |
@@ -51,7 +53,8 @@ player (bin) ── つなぐだけ。外部 crate に依存しない
 | `vm`       | wasmtime                                                               |
 | `text`     | parley, swash (と、ICU の警告を黙らせるための icu_provider の feature) |
 | `image`    | image                                                                  |
-| `audio-decode` | symphonia (MPL-2.0。mp3 / pcm / wav / ogg / vorbis の feature だけ)     |
+| `audio-decode` | symphonia (MPL-2.0。mp3 / pcm / wav / ogg / vorbis の feature だけ)、matroska-demuxer、unsafe-libopus (libopus を Rust に移したもの。BSD) |
+| `video`    | matroska-demuxer、rav1d (dav1d を Rust に移したもの。BSD。x86_64 でアセンブリを組むのに nasm が要る (video の feature `asm`)) |
 | `audio-kira` | kira (feature は cpal だけ。Linux では ALSA にリンクする)                |
 | `layout`   | taffy                                                                  |
 | `render`   | wgpu, etagere, bytemuck, pollster, raw-window-handle                   |

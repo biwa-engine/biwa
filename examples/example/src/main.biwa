@@ -74,6 +74,10 @@ import std::game::canvas::WipeDirection;
 import std::game::canvas::CanvasAnimation;
 import std::game::canvas::CanvasParam;
 import std::game::canvas::Theta::theta;
+import std::game::canvas::CanvasTextStyle;
+import std::game::font::TextWeight;
+import std::game::canvas::Video;
+import std::game::canvas::VideoPlayback;
 import std::game::canvas::Composite;
 import std::game::canvas::Lasting;
 import std::game::canvas::Blend;
@@ -1185,6 +1189,19 @@ scene explain_details(g: MyGame) -> MyGame {{
     #card3d.set_phi(theta(35.0)).set_shear(theta(15.0), theta(0.0))
     横の軸で手前へ倒し、せん断で傾けました (`set_phi` / `set_shear`)。 >>
     #card3d.delete(ms(0))
+
+    // canvas の文字: 画像と同じく効果やアニメーションを掛けられる。
+    #let caption = g.canvas().text("第二章　塩の湖", z_index(7), cx(0.0), cy(25.0), CanvasTextStyle::new(ch(8.0)).weight(TextWeight::bold()).align(TextAlign::Center))
+    #caption.add_effect(Effect::Blur(cw(0.4), ch(0.4)))
+    #caption.set_psi(theta(30.0))
+    canvas に文字を置き、ぼかして縦の軸で傾けました (`CanvasHandle::text`)。 >>
+    #caption.delete(ms(0))
+    // 動画: 絵は canvas に、音は同じファイルを video バスで鳴らす。1 回流して終わりまで待つ (クリックで飛ばせる)。
+    #let movie = g.canvas().video(Video::new("movies/uyuni-av1.webm", g.sound().buses().video()), z_index(7), cx(0.0), cy(0.0), CanvasSize::width(cw(60.0)))
+    #movie.play(VideoPlayback::once())
+    #g.pause_story_until_presentations_end()
+    動画を流しました (WebM の AV1 と Opus。終わると最後の絵で止まります)。 >>
+    #movie.delete(ms(0))
 
     // 呼吸 (縦と横の 2 つ) をまとめて止める。
     #breath.stop()
