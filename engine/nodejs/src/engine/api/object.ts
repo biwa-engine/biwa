@@ -3,7 +3,7 @@ import { markSyncStarted } from "./event";
 import { fastForward, isSkipping } from "./skip";
 
 /**
- * canvas の syscall の実装 (ABI 12)。
+ * canvas の syscall の実装 (ABI 13)。
  *
  * `vm/wasm/host.ts` がこれを呼ぶ。オブジェクトの id・式の番号・アニメーションのハンドルは Worker が採番して渡す
  * (メインスレッドと往復せずに戻り値を返すため。`contract.ts` の `alloc`)。
@@ -18,6 +18,7 @@ import { fastForward, isSkipping } from "./skip";
 /**
  * 画像を置く。`canvasId` は出力先の UI Element `Canvas` の ui_id、`parent` はグループの id (0 なら canvas の直下)。
  * `w` / `h` が負なら「指定しない」で、テクスチャの元のサイズから決まる。片方だけ正ならアスペクトを保つ。
+ * `units` は x / y / w / h のどれがグループの単位か (ビット)、`fit` は 1 なら縦横比を保って w × h に収める。
  */
 export function createObject(
   id: number,
@@ -31,8 +32,10 @@ export function createObject(
   h: number,
   alpha: number,
   theta: number,
+  units: number,
+  fit: number,
 ): void {
-  engine().objects.createImage(id, canvasId, parent, path, zIndex, [x, y, w, h, alpha, theta]);
+  engine().objects.createImage(id, canvasId, parent, path, zIndex, [x, y, w, h, alpha, theta], units, fit);
 }
 
 /** 単色の面を置く。`rgb` は 0xRRGGBB。 */
@@ -48,11 +51,12 @@ export function createColor(
   alpha: number,
   theta: number,
   rgb: number,
+  units: number,
 ): void {
-  engine().objects.createColor(id, canvasId, parent, zIndex, [x, y, w, h, alpha, theta], rgb);
+  engine().objects.createColor(id, canvasId, parent, zIndex, [x, y, w, h, alpha, theta], rgb, units);
 }
 
-/** グループ (オブジェクトの入れ物) を置く。 */
+/** グループ (オブジェクトの入れ物) を置く。`w` / `h` が負なら箱は子から決まる。 */
 export function createGroup(
   id: number,
   canvasId: number,
@@ -60,15 +64,66 @@ export function createGroup(
   zIndex: number,
   x: number,
   y: number,
+  w: number,
+  h: number,
   alpha: number,
   theta: number,
+  units: number,
 ): void {
-  engine().objects.createGroup(id, canvasId, parent, zIndex, [x, y, 0, 0, alpha, theta]);
+  engine().objects.createGroup(id, canvasId, parent, zIndex, [x, y, w, h, alpha, theta], units);
 }
 
-/** 合成方法 (0 normal・1 add・2 multiply・3 screen)。 */
+/** 物体 `object` のマスクを置く。`path` が空なら画像なし (ワイプ)。`kind` は 0 alpha・1 luminance・2 rule・3 wipe。 */
+export function createMask(
+  id: number,
+  object: number,
+  path: string,
+  kind: number,
+  invert: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  theta: number,
+  units: number,
+  fit: number,
+): void {
+  engine().objects.createMask(id, object, path, kind, invert, [x, y, w, h, 255, theta], units, fit);
+}
+
+/** 合成方法 (0 normal・1 add・2 multiply・3 screen・4〜17 高度な合成)。 */
 export function setBlend(id: number, blend: number): void {
   engine().objects.setBlend(id, blend);
+}
+
+/** 箱の外を切るか (0 切らない・1 切る)。 */
+export function setOverflow(id: number, clip: number): void {
+  engine().objects.setOverflow(id, clip);
+}
+
+/** パラメータの落ち着いた値をすぐ変える (物体でも効果でもよい)。 */
+export function setParam(id: number, param: number, value: number): void {
+  engine().objects.setParam(id, param, value);
+}
+
+/** 効果を物体の列の末尾に足す。 */
+export function createEffect(id: number, object: number, kind: number, p0: number, p1: number, p2: number, p3: number): void {
+  engine().objects.createEffect(id, object, kind, [p0, p1, p2, p3]);
+}
+
+/** 効果を外す。 */
+export function deleteEffect(id: number): void {
+  engine().objects.deleteEffect(id);
+}
+
+/** グループの中身を写し取る (グループの転換の前)。 */
+export function freezeGroup(id: number): void {
+  engine().objects.freezeGroup(id);
+}
+
+/** 次の発火で始めるグループの転換。 */
+export function addGroupTransition(id: number, kind: number, rule: string, param: number, duration: number): void {
+  engine().objects.addGroupTransition(id, kind, rule, param, duration);
 }
 
 /** `after` ミリ秒後にオブジェクトを消す。 */

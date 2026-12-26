@@ -10,8 +10,9 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-use crate::canvas::{Canvas, Placement};
+use crate::canvas::{Canvas, Fit, MaskKind, Placement};
 use crate::draw::{Blend, DrawItem, DrawList, IDENTITY, RoundedMask, TransitionKind};
+use crate::effect::EffectKind;
 use crate::event::{self, CallValue, Event};
 use crate::expr::{Expr, Op};
 use crate::font::{FontStack, SharedFontStack};
@@ -264,8 +265,12 @@ impl Engine {
                 height,
                 alpha,
                 theta,
+                units,
+                fit,
             } => {
                 self.check_canvas(canvas)?;
+                let fit = Fit::from_raw(fit)
+                    .ok_or_else(|| UiError(format!("unknown canvas fit: {fit}")))?;
                 let image = register_image(&mut self.images, &mut self.image_requests, &path)
                     .map_err(UiError)?;
                 let natural = self.image_sizes.get(&image).copied();
@@ -277,6 +282,8 @@ impl Engine {
                         image,
                         z_index,
                         placement(x, y, width, height, alpha, theta),
+                        units as u8,
+                        fit,
                         natural,
                     )
                     .map_err(UiError)?;
@@ -293,6 +300,7 @@ impl Engine {
                 alpha,
                 theta,
                 rgb,
+                units,
             } => {
                 self.check_canvas(canvas)?;
                 let color = Color::rgba((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255);
@@ -304,6 +312,7 @@ impl Engine {
                         color,
                         z_index,
                         placement(x, y, width, height, alpha, theta),
+                        units as u8,
                     )
                     .map_err(UiError)?;
             }
@@ -314,8 +323,11 @@ impl Engine {
                 z_index,
                 x,
                 y,
+                width,
+                height,
                 alpha,
                 theta,
+                units,
             } => {
                 self.check_canvas(canvas)?;
                 self.canvas
@@ -324,8 +336,92 @@ impl Engine {
                         canvas,
                         (parent != 0).then_some(parent),
                         z_index,
-                        placement(x, y, 0.0, 0.0, alpha, theta),
+                        placement(x, y, width, height, alpha, theta),
+                        units as u8,
                     )
+                    .map_err(UiError)?;
+            }
+            Syscall::CreateMask {
+                id,
+                object,
+                path,
+                kind,
+                invert,
+                x,
+                y,
+                width,
+                height,
+                theta,
+                units,
+                fit,
+            } => {
+                let kind = MaskKind::from_raw(kind)
+                    .ok_or_else(|| UiError(format!("unknown canvas mask kind: {kind}")))?;
+                let fit = Fit::from_raw(fit)
+                    .ok_or_else(|| UiError(format!("unknown canvas fit: {fit}")))?;
+                let image = if path.is_empty() {
+                    None
+                } else {
+                    Some(
+                        register_image(&mut self.images, &mut self.image_requests, &path)
+                            .map_err(UiError)?,
+                    )
+                };
+                let natural = image.and_then(|i| self.image_sizes.get(&i).copied());
+                self.canvas
+                    .create_mask(
+                        id,
+                        object,
+                        image,
+                        natural,
+                        kind,
+                        invert != 0,
+                        placement(x, y, width, height, 255.0, theta),
+                        units as u8,
+                        fit,
+                    )
+                    .map_err(UiError)?;
+            }
+            Syscall::SetOverflow { id, clip } => {
+                self.canvas.set_overflow(id, clip != 0).map_err(UiError)?
+            }
+            Syscall::SetParam { id, param, value } => self
+                .canvas
+                .set_param(id, param, f64::from(value))
+                .map_err(UiError)?,
+            Syscall::CreateEffect {
+                id,
+                object,
+                kind,
+                params,
+            } => {
+                let kind = EffectKind::from_raw(kind)
+                    .ok_or_else(|| UiError(format!("unknown canvas effect: {kind}")))?;
+                self.canvas
+                    .create_effect(id, object, kind, params.map(f64::from))
+                    .map_err(UiError)?;
+            }
+            Syscall::DeleteEffect { id } => self.canvas.delete_effect(id).map_err(UiError)?,
+            Syscall::FreezeGroup { id } => self.canvas.freeze_group(id).map_err(UiError)?,
+            Syscall::AddGroupTransition {
+                id,
+                kind,
+                rule,
+                param,
+                duration,
+            } => {
+                let kind = TransitionKind::from_raw(kind)
+                    .ok_or_else(|| UiError(format!("unknown canvas transition: {kind}")))?;
+                let rule = if rule.is_empty() {
+                    None
+                } else {
+                    Some(
+                        register_image(&mut self.images, &mut self.image_requests, &rule)
+                            .map_err(UiError)?,
+                    )
+                };
+                self.canvas
+                    .add_group_transition(id, kind, rule, param, duration)
                     .map_err(UiError)?;
             }
             Syscall::SetBlend { id, blend } => {
@@ -1081,6 +1177,7 @@ impl Engine {
         self.scroll_moved = false;
         self.clip_stack.clear();
         self.draw_scale = viewport.scale;
+        self.canvas.begin_frame();
         let Some(layout) = self.layout.take() else {
             return list;
         };
@@ -1985,6 +2082,8 @@ mod tests {
             alpha: 255.0,
             theta: 0.0,
             parent: 0,
+            units: 0,
+            fit: 0,
         })
         .unwrap();
     }
@@ -2045,6 +2144,8 @@ mod tests {
                 alpha: 255.0,
                 theta: 0.0,
                 parent: 0,
+                units: 0,
+                fit: 0,
             })
             .is_err()
         };

@@ -18,9 +18,10 @@
  * そのために描画先は今の大きさ (`width` / `height` [px]) を持っている。
  */
 
-import { Application, Container, RenderTexture, Sprite, type Texture } from "pixi.js";
+import { Application, Container, RenderTexture, Sprite, type Renderer, type Texture } from "pixi.js";
 import type { UIObjects } from "../ui/UIObjects";
 import { TransitionFilter } from "./TransitionFilter";
+import { registerAdvancedBlends } from "./AdvancedBlends";
 
 /** 走っている転換の、1 フレームぶんの描き方 (`CanvasObjects` が決める)。 */
 export interface TransitionView {
@@ -60,6 +61,7 @@ export class CanvasSurface {
 
   constructor(element: HTMLElement) {
     this.element = element;
+    registerAdvancedBlends();
     // `init` の前から stage はあるので、オブジェクトは同期に積める
     // (`create_object` は積んで返る syscall なので待てない)。
     this.app.stage.sortableChildren = true;
@@ -80,8 +82,10 @@ export class CanvasSurface {
         backgroundAlpha: 0,
         antialias: true,
         resolution: 1,
-        // 転換のシェーダ (`TransitionFilter`) は GLSL だけで書いてある。
+        // 転換・効果のシェーダ (`TransitionFilter`・`EffectFilters`) は GLSL だけで書いてある。
         preference: "webgl",
+        // 高度な合成 (`AdvancedBlends`) は描く先の今の中身を読む。
+        useBackBuffer: true,
         // 描画は main の唯一の Ticker コールバックから `render()` で行う。
         autoStart: false,
       })
@@ -123,6 +127,11 @@ export class CanvasSurface {
     this.app.stage.addChild(container);
     this.roots.set(zIndex, container);
     return container;
+  }
+
+  /** 描ける (初期化が終わり、見えている) ときの PixiJS の renderer。描けなければ null。 */
+  get renderer(): Renderer | null {
+    return this.ready && this.widthPx > 0 && this.heightPx > 0 ? this.app.renderer : null;
   }
 
   /** Element の今の幅 [px]。見えていなければ 0。 */

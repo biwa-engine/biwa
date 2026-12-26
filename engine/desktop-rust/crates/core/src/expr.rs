@@ -133,6 +133,26 @@ impl Expr {
         Self { ops: vec![Op::Const(value)] }
     }
 
+    /// 値の単位を一次変換した式 (`a · v + b`)。単位の違うアニメーションをパラメータの単位に揃えるのに使う。
+    ///
+    /// `offset` が真 (replace) なら、始まった瞬間の値 (`From`) もパラメータの単位から式の単位へ戻してから使い、
+    /// 結果に `b` を足す。偽 (add の差分) なら `a` を掛けるだけにする。
+    pub fn affine(&self, a: f64, b: f64, offset: bool) -> Self {
+        let mut ops = Vec::with_capacity(self.ops.len() + 8);
+        for op in &self.ops {
+            if offset && *op == Op::From {
+                ops.extend([Op::From, Op::Const(b), Op::Sub, Op::Const(a), Op::Div]);
+            } else {
+                ops.push(*op);
+            }
+        }
+        ops.extend([Op::Const(a), Op::Mul]);
+        if offset {
+            ops.extend([Op::Const(b), Op::Add]);
+        }
+        Self { ops }
+    }
+
     /// 評価する。数でない結果 (0 での割り算など) は 0 にする (描くものを壊さないため)。
     pub fn eval(&self, vars: Vars) -> f64 {
         let mut stack: Vec<f64> = Vec::with_capacity(8);

@@ -705,7 +705,9 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
          width: f32,
          height: f32,
          alpha: f32,
-         theta: f32|
+         theta: f32,
+         units: i32,
+         fit: i32|
          -> Result<i32> {
             traced(&mut caller, |caller| {
                 let path = read_str(caller, path_ptr, path_len)?;
@@ -723,6 +725,8 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
                     height,
                     alpha,
                     theta,
+                    units,
+                    fit,
                 });
                 Ok(id as i32)
             })
@@ -741,7 +745,8 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
          height: f32,
          alpha: f32,
          theta: f32,
-         rgb: i32|
+         rgb: i32,
+         units: i32|
          -> i32 {
             traced(&mut caller, |caller| {
                 let state = caller.data_mut();
@@ -758,6 +763,7 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
                     alpha,
                     theta,
                     rgb,
+                    units,
                 });
                 id as i32
             })
@@ -772,8 +778,11 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
          z_index: i32,
          x: f32,
          y: f32,
+         width: f32,
+         height: f32,
          alpha: f32,
-         theta: f32|
+         theta: f32,
+         units: i32|
          -> i32 {
             traced(&mut caller, |caller| {
                 let state = caller.data_mut();
@@ -785,10 +794,143 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
                     z_index,
                     x,
                     y,
+                    width,
+                    height,
                     alpha,
                     theta,
+                    units,
                 });
                 id as i32
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_mask_create",
+        |mut caller: Caller<'_, HostState>,
+         object: i32,
+         path_ptr: i32,
+         path_len: i32,
+         kind: i32,
+         invert: i32,
+         x: f32,
+         y: f32,
+         width: f32,
+         height: f32,
+         theta: f32,
+         units: i32,
+         fit: i32|
+         -> Result<i32> {
+            traced(&mut caller, |caller| {
+                let path = read_str(caller, path_ptr, path_len)?;
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateMask {
+                    id,
+                    object: object as u32,
+                    path,
+                    kind,
+                    invert,
+                    x,
+                    y,
+                    width,
+                    height,
+                    theta,
+                    units,
+                    fit,
+                });
+                Ok(id as i32)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_object_set_overflow",
+        |mut caller: Caller<'_, HostState>, id: i32, clip: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::SetOverflow {
+                    id: id as u32,
+                    clip,
+                })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_param_set",
+        |mut caller: Caller<'_, HostState>, id: i32, param: i32, value: f32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::SetParam {
+                    id: id as u32,
+                    param,
+                    value,
+                })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_effect_create",
+        |mut caller: Caller<'_, HostState>,
+         object: i32,
+         kind: i32,
+         p0: f32,
+         p1: f32,
+         p2: f32,
+         p3: f32|
+         -> i32 {
+            traced(&mut caller, |caller| {
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateEffect {
+                    id,
+                    object: object as u32,
+                    kind,
+                    params: [p0, p1, p2, p3],
+                });
+                id as i32
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_effect_delete",
+        |mut caller: Caller<'_, HostState>, id: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::DeleteEffect { id: id as u32 })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_group_transition_freeze",
+        |mut caller: Caller<'_, HostState>, id: i32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::FreezeGroup { id: id as u32 })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_group_transition_add",
+        |mut caller: Caller<'_, HostState>,
+         id: i32,
+         kind: i32,
+         rule_ptr: i32,
+         rule_len: i32,
+         param: f32,
+         duration: i32|
+         -> Result<()> {
+            traced(&mut caller, |caller| {
+                let rule = read_str(caller, rule_ptr, rule_len)?;
+                caller.data_mut().cast(Syscall::AddGroupTransition {
+                    id: id as u32,
+                    kind,
+                    rule,
+                    param,
+                    duration,
+                });
+                Ok(())
             })
         },
     )?;

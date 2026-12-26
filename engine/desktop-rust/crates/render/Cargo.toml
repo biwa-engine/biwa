@@ -14,3 +14,7 @@ etagere.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true
 raw-window-handle.workspace = true
+
+# シェーダ (WGSL) を実行せずに検査する (wgpu も同じ naga で読む)。
+[dev-dependencies]
+naga = { version = "30", features = ["wgsl-in"] }
