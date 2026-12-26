@@ -121,38 +121,28 @@ fn color_burn(cb: f32, cs: f32) -> f32 {
     return 1.0 - min(1.0, (1.0 - cb) / cs);
 }
 
-fn per_channel(mode: u32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
-    var o = vec3(0.0);
-    for (var i = 0; i < 3; i = i + 1) {
-        let b = cb[i];
-        let s = cs[i];
-        var v = s;
-        switch mode {
-            case 4u: { v = hard_light(s, b); }
-            case 5u: { v = soft_light(b, s); }
-            case 6u: { v = hard_light(b, s); }
-            case 7u: { v = color_dodge(b, s); }
-            case 8u: { v = color_burn(b, s); }
-            case 9u: { v = min(b, s); }
-            case 10u: { v = max(b, s); }
-            case 11u: { v = abs(b - s); }
-            case 12u: { v = b + s - 2.0 * b * s; }
-            case 13u: { v = max(0.0, b - s); }
-            default: { v = s; }
-        }
-        o[i] = v;
-    }
-    return o;
+// 色ごとの合成。FXC (Windows の DX12) はループの中の switch と動的な添字で内部エラーになることがあるので、
+// if の列にして、3 つの色を別々に呼ぶ。
+fn channel(mode: u32, b: f32, s: f32) -> f32 {
+    if mode == 4u { return hard_light(s, b); }
+    if mode == 5u { return soft_light(b, s); }
+    if mode == 6u { return hard_light(b, s); }
+    if mode == 7u { return color_dodge(b, s); }
+    if mode == 8u { return color_burn(b, s); }
+    if mode == 9u { return min(b, s); }
+    if mode == 10u { return max(b, s); }
+    if mode == 11u { return abs(b - s); }
+    if mode == 12u { return b + s - 2.0 * b * s; }
+    if mode == 13u { return max(0.0, b - s); }
+    return s;
 }
 
 fn blend(mode: u32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
-    switch mode {
-        case 14u: { return set_lum(set_sat(cs, sat(cb)), lum(cb)); }
-        case 15u: { return set_lum(set_sat(cb, sat(cs)), lum(cb)); }
-        case 16u: { return set_lum(cs, lum(cb)); }
-        case 17u: { return set_lum(cb, lum(cs)); }
-        default: { return per_channel(mode, cb, cs); }
-    }
+    if mode == 14u { return set_lum(set_sat(cs, sat(cb)), lum(cb)); }
+    if mode == 15u { return set_lum(set_sat(cb, sat(cs)), lum(cb)); }
+    if mode == 16u { return set_lum(cs, lum(cb)); }
+    if mode == 17u { return set_lum(cb, lum(cs)); }
+    return vec3(channel(mode, cb.r, cs.r), channel(mode, cb.g, cs.g), channel(mode, cb.b, cs.b));
 }
 
 @fragment
