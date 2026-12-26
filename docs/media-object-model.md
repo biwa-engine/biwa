@@ -1,4 +1,4 @@
-# canvas のオブジェクト・効果・マスク・アニメーション・転換 (ABI 15)
+# canvas のオブジェクト・効果・マスク・アニメーション・転換 (ABI 16)
 
 canvas (UI Element `Canvas` の中の描画領域) に置くもの、それを時間で動かす仕組み、画面の転換の取り決め。
 ネイティブ (`engine/desktop-rust/crates/core/src/canvas.rs`・`effect.rs`・`animation.rs`・`expr.rs`、描画は `crates/render`) と
@@ -11,6 +11,7 @@ ABI 11 までは、1 つのパラメータに活性な遷移の区間が 1 つ�
 ABI 13 でグループの単位・大きさの決め方・効果・マスク・高度な合成・グループの転換を足し、合成を sRGB の値に揃えた。
 ABI 14 でピクセルの式 (式から shader を作る効果) と、OS の乱数の種を足した。
 ABI 15 でメッシュ・破片の効果とパーティクルを足し、式の根の命令を `Pack(n)` (出す数を `value` で決める) にした。
+ABI 16 で回転の残り 2 軸 (phi / psi)・グループの perspective・せん断を足した (「パラメータ」と「奥行き」の節)。
 
 ## 座標
 
@@ -203,9 +204,29 @@ scene の始まりの値 (`GameBase`) と一緒にセーブに入り、ロード
 | 6 / 7 | anchor_x / anchor_y | 軸。オブジェクトの中の位置で、中央 0・左端 (下端) -50・右端 (上端) 50 |
 | 8 / 9 | scale_x / scale_y | 拡大率 (1 が等倍)。軸のまわり |
 | 10 / 11 | mask_progress / mask_vague | マスクだけ。rule / wipe の進み具合とぼかし |
+| 12 | phi | 横の軸 (x 軸) のまわりの回転 [度]。正で上端が手前へ倒れる |
+| 13 | psi | 縦の軸 (y 軸) のまわりの回転 [度]。正で右端が奥へ行く |
+| 14 / 15 | shear_x / shear_y | せん断 [度]。`x' = x + tan(a) y` (正で上が右へ)・`y' = y + tan(b) x` (正で右が上へ)。89 度まで |
+| 16 | perspective | グループだけ。視点の距離 (canvas の高さの 1/100 が 1。既定 200)。0 以下なら奥行きを付けない |
+| 32..47 | (パーティクルの式のパラメータ) | パーティクルの発生源だけ (「パーティクル」の節) |
 
-変換は `T(位置) · R(theta) · S(拡大率) · T(-軸)` (CSS の transform-origin、After Effects の anchor point と同じ)。
+変換は `T(位置) · Rz(theta) · Rx(phi) · Ry(psi) · Sh(shear) · S(拡大率) · T(-軸)` (CSS の transform-origin、After Effects の
+anchor point と同じ)。向きは x 右・y 上・z 手前の右手系で、theta (z のまわり、反時計回りが正) と同じ規則。
 軸の違う動きを重ねたいときは、グループに入れてグループにも変換を持たせる。
+
+### 奥行き (perspective)
+
+- phi / psi で傾いた物体は、親 (グループ、根なら canvas) の perspective で親の平面に写る (CSS の親の `perspective` と同じ)。
+  視点は親の箱の中心の正面、距離 d [px] で、点 (X, Y, Z) は `o + (P - o) d / (d - Z)` に写る。根の距離は既定の 200 で固定
+  (変えたいときはグループに入れる)。グループの既定も 200 (立ち絵のグループの中でも遠近が付くように)。
+- 平らな物体の点だけを写すので、親の中への変換は 3x3 の射影 (homography) になる。グループの境目では中身を平らに潰す
+  (CSS の `transform-style: flat`): 子はグループの平面に写り、グループの平面がまた親に写る (3x3 の掛け算)。
+  前後は奥行きで並べ替えず z_index のまま。見る人の後ろへ回った所は描かない (GPU の clip)。
+- Auto の箱 (子の外接矩形) は奥行きを入れない平行投影で求める (視点が箱の中心にあるので、入れると循環する)。
+- ネイティブは 3x3 をそのまま掛け合わせ、`DrawItem` の `perspective` (射影の行) で頂点 shader に渡す (w を出すので
+  テクスチャは透視補正で貼られる)。Web は PixiJS の Container が射影を合成できないので、親の中への変換が射影の物体を
+  テクスチャに描いて射影の四角形 (`ProjectiveQuad.ts`) で貼る。見え方は同じ。テクスチャの解像度は箱の角での最大の拡大率に合わせる。
+- パーティクルの発生源は箱を持たないので、発生源の点での線形近似で置く。
 
 ## アニメーション
 
@@ -294,4 +315,4 @@ sys_canvas_group_transition_add(group, kind, rule_path, param, duration)
 
 ## 残り
 
-- 残りの回転 2 軸と perspective・せん断 (段 D)、canvas 上の文字・動画 (段 E)、`preload`。
+- canvas 上の文字・動画 (段 E)、`preload`。

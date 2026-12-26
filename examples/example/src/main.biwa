@@ -73,6 +73,7 @@ import std::game::canvas::CanvasOverflow;
 import std::game::canvas::WipeDirection;
 import std::game::canvas::CanvasAnimation;
 import std::game::canvas::CanvasParam;
+import std::game::canvas::Theta::theta;
 import std::game::canvas::Composite;
 import std::game::canvas::Lasting;
 import std::game::canvas::Blend;
@@ -1171,6 +1172,19 @@ scene explain_details(g: MyGame) -> MyGame {{
     #let confetti = g.canvas().particles(Image::new("sample.png"), z_index(8), cx(0.0), cy(0.0), emitter)
     紙吹雪が降ります (パーティクル)。 >>
     #confetti.delete(ms(0))
+
+    // 回転の残り 2 軸: カードを縦の軸のまわりに 1 回転させる (奥行きは canvas の perspective)。
+    #let card3d = g.canvas().sized_group(z_index(6), cx(0.0), cy(20.0), cw(40.0), ch(30.0))
+    #card3d.fill(Color::orange(), z_index(0), gx(0.0), gy(0.0), gw(100.0), gh(100.0), Alpha::opaque())
+    #card3d.fill(Color::white(), z_index(1), gx(0.0), gy(30.0), gw(80.0), gh(12.0), Alpha::opaque())
+    #card3d.animate_with(CanvasAnimation::new(CanvasParam::Psi, Composite::Replace,
+        Expr::mix(Expr::start_value(), Expr::num(360.0), Expr::ease_in_out(Expr::progress())), Lasting::For(ms(1600))))
+    #g.pause_story_until_presentations_end()
+    カードが縦の軸のまわりに 1 回転しました (`CanvasParam::Psi`。奥行きは perspective)。 >>
+    // 横の軸で傾け、せん断も掛ける。
+    #card3d.set_phi(theta(35.0)).set_shear(theta(15.0), theta(0.0))
+    横の軸で手前へ倒し、せん断で傾けました (`set_phi` / `set_shear`)。 >>
+    #card3d.delete(ms(0))
 
     // 呼吸 (縦と横の 2 つ) をまとめて止める。
     #breath.stop()

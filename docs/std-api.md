@@ -98,6 +98,23 @@ Canvas の矩形からはみ出した部分は描かれない。
 
 `CanvasAnimation` / `MaskAnimation` / `EffectAnimation` は `Animation[P]` の別名で、パラメータの種類だけが違う。
 
+### 回転の残り 2 軸・せん断・奥行き
+
+| | |
+| --- | --- |
+| `set_phi(Theta)` / `set_psi(Theta)` | 横の軸 (正で上端が手前)・縦の軸 (正で右端が奥) のまわりの回転 (度) |
+| `set_shear(x: Theta, y: Theta)` | せん断 (度)。`x` は正で上が右へ、`y` は正で右が上へ |
+| `CanvasGroup::set_perspective(Perspective)` | 中身の奥行き。`Perspective::Distance(ch(200.0))` (既定)・`Perspective::Flat` |
+| `CanvasParam::Phi` / `Psi` / `ShearX` / `ShearY` / `Perspective` | `animate_with(CanvasAnimation::new(..))` で動かす |
+
+奥行きは入っているグループ (無ければ canvas) の perspective で付き、グループの境目で平らに潰れる (CSS と同じ)。
+
+```biwa
+// カードを縦の軸のまわりに 1 回転させる。
+#card.animate_with(CanvasAnimation::new(CanvasParam::Psi, Composite::Replace,
+    Expr::mix(Expr::start_value(), Expr::num(360.0), Expr::ease_in_out(Expr::progress())), Lasting::For(ms(1600))))
+```
+
 ### ピクセルの式 (`std::game::animation`)
 
 式は文脈で型が分かれる。`Scalar[C]` の `C` は印の型 (`Anim` / `Pixel` / `Mesh` / `Shard` / `Particle`) で、別名で使う。

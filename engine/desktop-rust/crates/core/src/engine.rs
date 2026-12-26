@@ -1545,6 +1545,7 @@ impl Engine {
             width: w as f32 * scale,
             height: h as f32 * scale,
             transform: IDENTITY,
+            perspective: crate::draw::NO_PERSPECTIVE,
             alpha: 1.0,
             blend: Blend::Normal,
             // 角丸の箱なら、角の外も描かない。
