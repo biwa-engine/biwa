@@ -100,7 +100,8 @@ Canvas の矩形からはみ出した部分は描かれない。
 
 ### ピクセルの式 (`std::game::animation`)
 
-式は文脈で型が分かれる。`Scalar[C]` の `C` は印の型 (`Anim` / `Pixel`) で、別名で使う。
+式は文脈で型が分かれる。`Scalar[C]` の `C` は印の型 (`Anim` / `Pixel` / `Mesh` / `Shard` / `Particle`) で、別名で使う。
+文脈の変数は trait (`PositionContext`・`ParamContext`・`IndexContext`・`ShardContext`・`ParticleContext`) を実装した印にだけ生える。
 
 | | |
 | --- | --- |
@@ -109,10 +110,24 @@ Canvas の矩形からはみ出した部分は描かれない。
 | `PixelVec2` / `PixelColor` | 位置 (`new`・`uv()`・`add`・`rotate` など) と色 (`new`・`mix`・`luminance`・`sample(at)`) |
 | `Effect::Shader(PixelColor)` | 出すピクセルごとの色を式で決める効果。`sample` は元の絵のどこを読むかを書く (逆写像) |
 | `Scalar::hash(x, y, seed)` / `noise(..)` | 格子の点と種から決まる 0〜1 の乱数・ノイズ (どの文脈でも。セーブ・ロードで同じに見える) |
+| `MeshExpr` / `MeshVec2` | メッシュの頂点の式。変数 `time`・`u`・`v`・`param(i)` |
+| `Effect::Mesh(MeshWarp)` | 頂点を動かす効果。`MeshWarp::new(position)`・`.grid(cols, rows)` (既定は 16 px ごと)・`.margin(w, h)` |
+| `ShardExpr` / `ShardVec2` | 破片の式。変数 `time`・`u`・`v`・`param(i)`・`index`・`rand(k, seed)`・`center_x`・`center_y` |
+| `Effect::Shatter(Shatter)` | 破片に分けて動かす効果。`ShardPattern::Grid`・`Triangles`・`Voronoi(数, 種)`・`Custom(Vec[ShardPolygon])`、`.offset`・`.angle`・`.scale`・`.alpha`・`.margin` |
+| `ParticleExpr` / `ParticleVec2` | パーティクルの式。変数 `time`・`param(i)`・`index`・`rand(k, seed)`・`age`・`life` |
+| `canvas.particles(Image, z, x, y, ParticleEmitter)` → `CanvasParticles` | パーティクルの発生源 (グループの中にも置ける)。`ParticleEmitter::new(interval, lifetime)`・`.height`・`.emit_for`・`.position`・`.scale`・`.angle`・`.alpha`。発生源は `x_then` などで動かせ、`set_param` / `animate_params_with` で式のパラメータを動かす |
 
 ```biwa
 #let shimmer = PixelExpr::num(1.2).mul(PixelExpr::sin(PixelExpr::v().div(PixelExpr::num(3.0)).add(PixelExpr::time().div(PixelExpr::num(180.0)))))
 #world.add_effect(Effect::Shader(PixelColor::sample(PixelVec2::new(PixelExpr::u().add(shimmer), PixelExpr::v()))))
+```
+
+```biwa
+// 紙吹雪: 番号ごとの乱数で横の位置と回転を変える。
+#let x = ParticleExpr::rand(1.0, 3.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(100.0))
+#let y = ParticleExpr::num(55.0).sub(ParticleExpr::life().mul(ParticleExpr::num(110.0)))
+#let emitter = ParticleEmitter::new(ms(60), ms(4000)).position(ParticleVec2::new(x, y)).angle(ParticleExpr::age().div(ParticleExpr::num(5.0)))
+#g.canvas().particles(Image::new("images/confetti.png"), z_index(8), cx(0.0), cy(0.0), emitter)
 ```
 
 ### 乱数 (`std::random`)

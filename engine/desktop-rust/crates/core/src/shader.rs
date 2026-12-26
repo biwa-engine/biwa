@@ -1,6 +1,7 @@
 //! ピクセルの式 (`Effect::Shader`) から shader を作る (ABI 13。`docs/media-object-model.md`)。
 //!
-//! std の `PixelColor` は後置記法の命令の列で届き、根は色にまとめる命令 (`Op::Pack4`) である。
+//! std の式は後置記法の命令の列で届き、根は出すものをまとめる命令 (`Op::Pack(n)`。ピクセルの式なら色の 4 つ) である。
+//! 種類 (`ProgramKind`) はピクセル・メッシュ・破片・パーティクルで、出す数と使える変数が違う。
 //!
 //! 1. 命令の列を節の DAG にする。同じ形の部分式は 1 つにまとめる (共通部分式の除去)。
 //! 2. 今のピクセルに依る節 (`U`・`V`・`Sample` とそれを使うもの) だけを GPU で計算する。
@@ -36,7 +37,7 @@ pub struct PixelProgram {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Node {
     op: Op,
-    args: [usize; 4],
+    args: [usize; 8],
     argc: usize,
 }
 
@@ -58,17 +59,68 @@ fn key_of(op: Op, args: &[usize]) -> NodeKey {
     NodeKey(format!("{op}{args:?}"))
 }
 
+/// 式から作る shader の種類。出す数と、使える変数が違う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramKind {
+    /// ピクセルの色 (r, g, b, a)。変数は u・v・param・sample・time。
+    Pixel,
+    /// メッシュの頂点の位置 (x, y)。変数は u・v・param・time。
+    Mesh,
+    /// 破片のずれ (x, y)・回転・拡大率・不透明度。変数は u・v・index・center・param・time。
+    Shard,
+    /// 粒の位置 (x, y)・拡大率・回転・不透明度。変数は index・age・life・param・time。
+    Particle,
+}
+
+impl ProgramKind {
+    /// 根 (`Pack`) が出す数。
+    pub fn outputs(self) -> u8 {
+        match self {
+            Self::Pixel => 4,
+            Self::Mesh => 2,
+            Self::Shard | Self::Particle => 5,
+        }
+    }
+
+    fn allows(self, op: Op) -> bool {
+        match op {
+            Op::Progress | Op::From => false,
+            Op::Sample(_) => self == Self::Pixel,
+            Op::U | Op::V => matches!(self, Self::Pixel | Self::Mesh | Self::Shard),
+            Op::Index => matches!(self, Self::Shard | Self::Particle),
+            Op::CenterX | Op::CenterY => self == Self::Shard,
+            Op::Age | Op::Life => self == Self::Particle,
+            _ => true,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pixel => "pixel",
+            Self::Mesh => "mesh",
+            Self::Shard => "shard",
+            Self::Particle => "particle",
+        }
+    }
+}
+
 impl PixelProgram {
-    /// 命令の列からピクセルの式を組む。根は `Pack4`。アニメーションの変数 (`Progress`・`From`) は使えない。
+    /// 命令の列からピクセルの式を組む (`build_kind(ops, ProgramKind::Pixel)`)。
     pub fn build(ops: Vec<Op>) -> Result<Self, String> {
-        if ops.last() != Some(&Op::Pack4) {
-            return Err("a pixel expression must end with the color op (Pack4)".into());
+        Self::build_kind(ops, ProgramKind::Pixel)
+    }
+
+    /// 命令の列から `kind` の式を組む。根は出す数の `Pack`。アニメーションの変数 (`Progress`・`From`) は使えない。
+    pub fn build_kind(ops: Vec<Op>, kind: ProgramKind) -> Result<Self, String> {
+        let n_out = kind.outputs();
+        if ops.last() != Some(&Op::Pack(n_out)) {
+            return Err(format!("a {} expression must end with the op that packs {n_out} outputs", kind.name()));
         }
-        if let Some(op) = ops.iter().find(|op| matches!(op, Op::Progress | Op::From)) {
-            return Err(format!("expression op {op:?} cannot be used in pixel expressions"));
+        if let Some(op) = ops.iter().find(|op| !kind.allows(**op)) {
+            return Err(format!("expression op {op:?} cannot be used in {} expressions", kind.name()));
         }
-        if ops[..ops.len() - 1].contains(&Op::Pack4) {
-            return Err("the color op (Pack4) can only be the root of a pixel expression".into());
+        if ops[..ops.len() - 1].iter().any(|op| matches!(op, Op::Pack(_))) {
+            return Err("the packing op can only be the root of an expression".into());
         }
         // 1. DAG にする。
         let mut nodes: Vec<Node> = Vec::new();
@@ -80,7 +132,7 @@ impl PixelProgram {
                 return Err(format!("expression op #{i} ({op:?}) needs {n} values but the stack has {}", stack.len()));
             }
             let args_vec = stack.split_off(stack.len() - n);
-            let mut args = [0usize; 4];
+            let mut args = [0usize; 8];
             args[..n].copy_from_slice(&args_vec);
             let key = key_of(*op, &args_vec);
             let id = *index.entry(key).or_insert_with(|| {
@@ -92,12 +144,13 @@ impl PixelProgram {
         if stack.len() != 1 {
             return Err(format!("an expression must leave exactly 1 value (it leaves {})", stack.len()));
         }
-        let root = stack[0];
-        // 2. 今のピクセルに依るか。節は後置記法の順に並ぶので、引数は必ず先にある。
+        // 2. 今のピクセル (頂点・粒) に依るか。節は後置記法の順に並ぶので、引数は必ず先にある。
         let mut varying = vec![false; nodes.len()];
         for (i, node) in nodes.iter().enumerate() {
-            varying[i] = matches!(node.op, Op::U | Op::V | Op::Sample(_) | Op::Pack4)
-                || node.args().iter().any(|a| varying[*a]);
+            varying[i] = matches!(
+                node.op,
+                Op::U | Op::V | Op::Sample(_) | Op::Pack(_) | Op::Index | Op::CenterX | Op::CenterY | Op::Age | Op::Life
+            ) || node.args().iter().any(|a| varying[*a]);
         }
         // 依らない極大の部分式をスロットにする。
         let mut slot_of: HashMap<usize, usize> = HashMap::new();
@@ -110,7 +163,7 @@ impl PixelProgram {
                 if !varying[a] && !slot_of.contains_key(&a) {
                     if slots.len() >= MAX_SLOTS {
                         return Err(format!(
-                            "a pixel expression can have at most {MAX_SLOTS} parts that do not depend on the pixel"
+                            "an expression can have at most {MAX_SLOTS} parts that do not depend on the pixel, vertex or particle"
                         ));
                     }
                     let mut sub = Vec::new();
@@ -138,6 +191,11 @@ impl PixelProgram {
             let expr = match node.op {
                 Op::U => "u".to_string(),
                 Op::V => "v".to_string(),
+                Op::Index => "index".to_string(),
+                Op::CenterX => "cx".to_string(),
+                Op::CenterY => "cy".to_string(),
+                Op::Age => "age".to_string(),
+                Op::Life => "life".to_string(),
                 Op::Sample(ch) => {
                     let key = (node.args[0], node.args[1]);
                     let name = match samples.get(&key) {
@@ -151,16 +209,38 @@ impl PixelProgram {
                     };
                     format!("{name}[{ch}]")
                 }
-                Op::Pack4 => {
-                    let _ = writeln!(body, "    return finish({}, {}, {}, {});", a[0], a[1], a[2], a[3]);
+                Op::Pack(_) => {
+                    if kind == ProgramKind::Pixel {
+                        let _ = writeln!(body, "    return finish({}, {}, {}, {});", a[0], a[1], a[2], a[3]);
+                    } else {
+                        let mut outs = a.clone();
+                        outs.resize(8, "0.0".into());
+                        let outs: Vec<String> = outs.into_iter().map(|o| format!("finite({o})")).collect();
+                        let _ = writeln!(body, "    return array<f32, 8>({});", outs.join(", "));
+                    }
                     continue;
                 }
                 op => wgsl_op(op, &a),
             };
             let _ = writeln!(body, "    let n{i}: f32 = {expr};");
         }
-        let _ = root;
-        let wgsl: Arc<str> = format!("{PRELUDE}\nfn color(u: f32, v: f32) -> vec4<f32> {{\n{body}}}\n").into();
+        let wgsl: Arc<str> = match kind {
+            ProgramKind::Pixel => {
+                format!("{PIXEL_HEADER}\n{HELPERS}\n{PIXEL_TAIL}\nfn color(u: f32, v: f32) -> vec4<f32> {{\n{body}}}\n")
+            }
+            _ => {
+                let (header, tail) = match kind {
+                    ProgramKind::Mesh => (MESH_HEADER, MESH_TAIL),
+                    ProgramKind::Shard => (MESH_HEADER, SHARD_TAIL),
+                    _ => (PARTICLE_HEADER, PARTICLE_TAIL),
+                };
+                format!(
+                    "{header}\n{HELPERS}\nfn finite(x: f32) -> f32 {{\n    return select(0.0, x, x == x);\n}}\n\n\
+                     fn outputs(u: f32, v: f32, index: f32, cx: f32, cy: f32, age: f32, life: f32) -> array<f32, 8> {{\n{body}}}\n{tail}"
+                )
+            }
+        }
+        .into();
         let key = fnv1a(wgsl.as_bytes());
         Ok(Self { key, wgsl, slots })
     }
@@ -215,9 +295,20 @@ fn wgsl_op(op: Op, a: &[String]) -> String {
         Op::Hash => format!("hash2({}, {}, {})", a[0], a[1], a[2]),
         Op::Noise => format!("noise2({}, {}, {})", a[0], a[1], a[2]),
         // 定数・時間・パラメータは今のピクセルに依らないのでスロットになり、ここには来ない。
-        Op::Const(_) | Op::Time | Op::Param(_) | Op::Progress | Op::From | Op::U | Op::V | Op::Sample(_) | Op::Pack4 => {
-            "0.0".into()
-        }
+        Op::Const(_)
+        | Op::Time
+        | Op::Param(_)
+        | Op::Progress
+        | Op::From
+        | Op::U
+        | Op::V
+        | Op::Sample(_)
+        | Op::Pack(_)
+        | Op::Index
+        | Op::CenterX
+        | Op::CenterY
+        | Op::Age
+        | Op::Life => "0.0".into(),
     }
 }
 
@@ -233,7 +324,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 /// 生成する shader の共通の部分。効果の shader (`effects.wgsl`) と同じ置き方 (描く先の全面に 1 枚)。
 /// `box` は物体の箱の中心と大きさ (テクスチャのピクセル)。`slots` は CPU が求めた値。
-const PRELUDE: &str = r#"// ピクセルの式から作った shader (biwa-player-core の shader.rs が生成する)。
+const PIXEL_HEADER: &str = r#"// ピクセルの式から作った shader (biwa-player-core の shader.rs が生成する)。
 struct Params {
     box: vec4<f32>,
     slots: array<vec4<f32>, 16>,
@@ -262,7 +353,10 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
     return out;
 }
 
-fn slot(i: u32) -> f32 {
+"#;
+
+/// どの種類の shader にも入れる関数 (スロット・数の関数・hash / noise)。
+const HELPERS: &str = r#"fn slot(i: u32) -> f32 {
     return params.slots[i / 4u][i % 4u];
 }
 
@@ -355,7 +449,9 @@ fn noise2(x: f32, y: f32, s: f32) -> f32 {
     return top + (bottom - top) * sy;
 }
 
-// 物体の中の位置 (u, v。中央 0・端 ±50・v は上が正) の色 (乗算済みアルファを外した値)。描いた範囲の外は透明。
+"#;
+
+const PIXEL_TAIL: &str = r#"// 物体の中の位置 (u, v。中央 0・端 ±50・v は上が正) の色 (乗算済みアルファを外した値)。描いた範囲の外は透明。
 fn sample_at(u: f32, v: f32) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(src));
     let p = vec2(params.box.x + u / 100.0 * params.box.z, params.box.y - v / 100.0 * params.box.w);
@@ -384,6 +480,169 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// メッシュの効果の shader (格子の頂点を動かし、元の絵を貼る)。`dst` は (幅, 高さ, 列, 行)。
+const MESH_HEADER: &str = r#"// メッシュの式から作った shader (biwa-player-core の shader.rs が生成する)。
+struct Params {
+    box: vec4<f32>,
+    dst: vec4<f32>,
+    slots: array<vec4<f32>, 16>,
+};
+
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var src: texture_2d<f32>;
+@group(0) @binding(2) var aux: texture_2d<f32>;
+@group(0) @binding(3) var tex_sampler: sampler;
+
+struct VertexOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) alpha: f32,
+};
+"#;
+
+const MESH_TAIL: &str = r#"
+// 物体の中の位置 (中央 0・端 ±50・v は上が正) を、テクスチャのピクセルにする。
+fn to_px(u: f32, v: f32) -> vec2<f32> {
+    return vec2(params.box.x + u / 100.0 * params.box.z, params.box.y - v / 100.0 * params.box.w);
+}
+
+fn to_clip(px: vec2<f32>) -> vec4<f32> {
+    let size = params.dst.xy;
+    return vec4(px.x / size.x * 2.0 - 1.0, 1.0 - px.y / size.y * 2.0, 0.0, 1.0);
+}
+
+@vertex
+fn vs_main(@location(0) grid: vec2<f32>) -> VertexOut {
+    let u = -50.0 + 100.0 * grid.x;
+    let v = 50.0 - 100.0 * grid.y;
+    let o = outputs(u, v, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var out: VertexOut;
+    out.position = to_clip(to_px(o[0], o[1]));
+    out.uv = to_px(u, v) / params.dst.xy;
+    out.alpha = 1.0;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return textureSample(src, tex_sampler, in.uv) * in.alpha;
+}
+"#;
+
+/// 破片の効果の shader。頂点は (静止した位置 u, v、破片の中心 cx, cy、番号)。
+const SHARD_TAIL: &str = r#"
+fn to_px(u: f32, v: f32) -> vec2<f32> {
+    return vec2(params.box.x + u / 100.0 * params.box.z, params.box.y - v / 100.0 * params.box.w);
+}
+
+fn to_clip(px: vec2<f32>) -> vec4<f32> {
+    let size = params.dst.xy;
+    return vec4(px.x / size.x * 2.0 - 1.0, 1.0 - px.y / size.y * 2.0, 0.0, 1.0);
+}
+
+@vertex
+fn vs_main(@location(0) rest: vec2<f32>, @location(1) center: vec2<f32>, @location(2) index: f32) -> VertexOut {
+    let o = outputs(rest.x, rest.y, index, center.x, center.y, 0.0, 0.0);
+    // 破片の中心のまわりに回し (反時計回りが正。物体の中の座標は y が上)、拡大してからずらす。
+    let a = radians(o[2]);
+    let rel = (rest - center) * o[3];
+    let turned = vec2(rel.x * cos(a) - rel.y * sin(a), rel.x * sin(a) + rel.y * cos(a));
+    let p = center + turned + vec2(o[0], o[1]);
+    var out: VertexOut;
+    out.position = to_clip(to_px(p.x, p.y));
+    out.uv = to_px(rest.x, rest.y) / params.dst.xy;
+    out.alpha = clamp(o[4], 0.0, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return textureSample(src, tex_sampler, in.uv) * in.alpha;
+}
+"#;
+
+/// パーティクルの shader。粒 1 つが 1 つのインスタンス (四角形)。
+/// `m0` は物体の変換の 2x2、`m1` は (tx, ty, canvas の単位の横 px, 縦 px)、`e0` は (間隔, 寿命, 粒の数, 生む時間 (負ならずっと))、
+/// `e1` は (周期の中の時刻, 周期の番号, 粒の幅 px, 高さ px)、`e2` は (不透明度, -, -, -)。
+const PARTICLE_HEADER: &str = r#"// パーティクルの式から作った shader (biwa-player-core の shader.rs が生成する)。
+struct Globals {
+    size: vec2<f32>,
+    origin: vec2<f32>,
+};
+
+struct Params {
+    m0: vec4<f32>,
+    m1: vec4<f32>,
+    e0: vec4<f32>,
+    e1: vec4<f32>,
+    e2: vec4<f32>,
+    slots: array<vec4<f32>, 16>,
+};
+
+@group(0) @binding(0) var<uniform> globals: Globals;
+@group(1) @binding(0) var<uniform> params: Params;
+@group(1) @binding(1) var image: texture_2d<f32>;
+@group(1) @binding(2) var tex_sampler: sampler;
+
+struct VertexOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) alpha: f32,
+};
+"#;
+
+const PARTICLE_TAIL: &str = r#"
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VertexOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
+        vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
+    );
+    let corner = corners[vi];
+    let interval = params.e0.x;
+    let lifetime = params.e0.y;
+    let count = params.e0.z;
+    let emit_for = params.e0.w;
+    let cycle = interval * count;
+    let j = f32(ii);
+    var local = params.e1.x - j * interval;
+    var generation = params.e1.y;
+    if local < 0.0 {
+        local = local + cycle;
+        generation = generation - 1.0;
+    }
+    let birth = generation * cycle + j * interval;
+    let alive = generation >= 0.0 && local < lifetime && (emit_for < 0.0 || birth <= emit_for);
+    let index = j + generation * count;
+    let o = outputs(0.0, 0.0, index, 0.0, 0.0, local, local / max(lifetime, 1.0));
+    // 粒の中心 (発生源の中の px。y は下向き) と、回した四角形の角。
+    let a = radians(-o[3]);
+    let half = (corner - vec2(0.5, 0.5)) * params.e1.zw * o[2];
+    let turned = vec2(half.x * cos(a) - half.y * sin(a), half.x * sin(a) + half.y * cos(a));
+    let local_px = vec2(o[0] * params.m1.z, -o[1] * params.m1.w) + turned;
+    let m = params.m0;
+    let placed = vec2(m.x * local_px.x + m.y * local_px.y, m.z * local_px.x + m.w * local_px.y) + params.m1.xy;
+    let pixel = globals.origin + placed;
+    var out: VertexOut;
+    out.position = select(
+        vec4(2.0, 2.0, 0.0, 1.0),
+        vec4(pixel.x / globals.size.x * 2.0 - 1.0, 1.0 - pixel.y / globals.size.y * 2.0, 0.0, 1.0),
+        alive,
+    );
+    out.uv = corner;
+    out.alpha = clamp(o[4], 0.0, 1.0) * params.e2.x;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    let c = textureSample(image, tex_sampler, in.uv);
+    let a = c.a * in.alpha;
+    return vec4(c.rgb * a, a);
+}
+"#;
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,7 +669,7 @@ mod tests {
             ops.push(Op::V);
             ops.push(Op::Sample(ch));
         }
-        ops.push(Op::Pack4);
+        ops.push(Op::Pack(4));
         ops
     }
 
@@ -443,9 +702,12 @@ mod tests {
 
     #[test]
     fn rejects_animation_variables_and_misplaced_colors() {
-        assert!(PixelProgram::build(vec![Op::Progress, Op::U, Op::V, Op::U, Op::Pack4]).is_err());
+        assert!(PixelProgram::build(vec![Op::Progress, Op::U, Op::V, Op::U, Op::Pack(4)]).is_err());
         assert!(PixelProgram::build(vec![Op::U]).is_err());
-        assert!(PixelProgram::build(vec![Op::U, Op::U, Op::U, Op::U, Op::Pack4, Op::Pack4]).is_err());
+        assert!(PixelProgram::build(vec![Op::U, Op::U, Op::U, Op::U, Op::Pack(4), Op::Pack(4)]).is_err());
+        // 文脈に無い変数。
+        assert!(PixelProgram::build_kind(vec![Op::Age, Op::U, Op::Pack(2)], ProgramKind::Mesh).is_err());
+        assert!(PixelProgram::build_kind(vec![Op::U, Op::V, Op::Pack(2)], ProgramKind::Mesh).is_ok());
     }
 
     #[test]

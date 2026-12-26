@@ -59,8 +59,16 @@ pub enum Op {
     Noise,
     /// ピクセルの式: 物体の絵の位置 (x, y) の成分 (0 r・1 g・2 b・3 a)。乗算済みアルファを外した値。
     Sample(u8),
-    /// ピクセルの式の根: 色 (r, g, b, a) にまとめる。
-    Pack4,
+    /// 破片・パーティクルの式: 番号。
+    Index,
+    /// 破片の式: 破片の中心の x / y (物体の中の座標)。
+    CenterX,
+    CenterY,
+    /// パーティクルの式: 粒が生まれてからの時間 [ms] と、寿命の中の進み具合 (0〜1)。
+    Age,
+    Life,
+    /// ピクセル・メッシュ・破片・パーティクルの式の根: 出すもの (`n` 個) をまとめる (ピクセルの式なら色の 4 つ)。
+    Pack(u8),
 }
 
 impl Op {
@@ -102,7 +110,12 @@ impl Op {
             32 => Self::Hash,
             33 => Self::Noise,
             60 if (0.0..4.0).contains(&value) => Self::Sample(value as u8),
-            70 => Self::Pack4,
+            70 if (0.0..=8.0).contains(&value) => Self::Pack(if value == 0.0 { 4 } else { value as u8 }),
+            80 => Self::Index,
+            81 => Self::CenterX,
+            82 => Self::CenterY,
+            83 => Self::Age,
+            84 => Self::Life,
             _ => return None,
         })
     }
@@ -111,17 +124,30 @@ impl Op {
     pub fn arity(self) -> usize {
         match self {
             Self::Const(_) | Self::Time | Self::Progress | Self::From | Self::U | Self::V | Self::Param(_) => 0,
+            Self::Index | Self::CenterX | Self::CenterY | Self::Age | Self::Life => 0,
             Self::Add | Self::Sub | Self::Mul | Self::Div | Self::Pow | Self::Mod | Self::Min | Self::Max => 2,
             Self::Sample(_) => 2,
             Self::Clamp | Self::Mix | Self::Hash | Self::Noise => 3,
-            Self::Pack4 => 4,
+            Self::Pack(n) => usize::from(n),
             _ => 1,
         }
     }
 
     /// ピクセルの式だけで使える命令か (アニメーションの式には使えない)。
     pub fn is_pixel_only(self) -> bool {
-        matches!(self, Self::U | Self::V | Self::Param(_) | Self::Sample(_) | Self::Pack4)
+        matches!(
+            self,
+            Self::U
+                | Self::V
+                | Self::Param(_)
+                | Self::Sample(_)
+                | Self::Pack(_)
+                | Self::Index
+                | Self::CenterX
+                | Self::CenterY
+                | Self::Age
+                | Self::Life
+        )
     }
 }
 
@@ -214,7 +240,20 @@ impl Expr {
                 Op::From => vars.from,
                 Op::Param(i) => vars.params[usize::from(i).min(15)],
                 // CPU では評価しない (ピクセルの式は GPU で評価する。ここに来るのは積み方の誤り)。
-                Op::U | Op::V | Op::Sample(_) | Op::Pack4 => 0.0,
+                Op::U
+                | Op::V
+                | Op::Sample(_)
+                | Op::Pack(_)
+                | Op::Index
+                | Op::CenterX
+                | Op::CenterY
+                | Op::Age
+                | Op::Life => {
+                    for _ in 0..op.arity() {
+                        stack.pop();
+                    }
+                    0.0
+                }
                 Op::Hash | Op::Noise => {
                     let seed = stack.pop().unwrap_or(0.0);
                     let y = stack.pop().unwrap_or(0.0);

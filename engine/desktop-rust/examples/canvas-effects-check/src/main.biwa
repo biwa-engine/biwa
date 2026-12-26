@@ -1,0 +1,129 @@
+// canvas の効果・マスク・合成・メッシュ・破片・パーティクルの見え方の確かめ (ネイティブと Web で同じ絵になるか)。
+//
+// クリック (か Enter) で 1 場面ずつ進む。marker.png は左半分が赤・右半分が青で、上端に白い帯がある。
+//   1. そのまま。
+//   2. グレースケール: 赤は暗い灰色、青はほぼ黒 (sRGB の値に CSS と同じ行列)。白い帯は白のまま。
+//   3. 効果を外した: 1 と同じ (大きさも位置も)。
+//   4. ピクセルの式: 絵が左へ 10% ずれ、右端の 10% は透明。
+//   5. ぼかし: 縁と赤・青の境がぼける。ぼけは箱の外へも広がる。
+//   6. モザイク: 4% 角のブロック (境の列だけが混ざった色)。
+//   7. ワイプのマスク (進み具合 0.5・ぼかし 0.2): 左側が見え、中ほどから右へ消えていく。
+//   8. 差の合成: 背景の灰色との差で、白い帯は暗い灰、赤と青はくすむ。
+//   9. メッシュ: 縦に 2 周期波打つ。
+//  10. 破片: 3x3 が中心から外へ離れ、左上から順に 10 度ずつ反時計回りに回り、少し透ける。
+//  11. パーティクル: marker の粒が上から降り、生まれてから回り続ける (反時計回り)。
+//
+// ネイティブ: `biwa build --platform web` してから `biwa-runtime --wasm dist/web/game.wasm --assets assets`
+// (`biwa dev` でもよい)。Web: `biwa dev --platform web`。
+
+import std::string::String;
+import std::collections::Vec;
+import std::game::Game;
+import std::game::ui::WindowHandle;
+import std::game::image::Image;
+import std::game::color::Color;
+import std::game::color::Alpha;
+import std::time::Duration::ms;
+import std::convert::Into;
+import std::game::ui::UiElement;
+import std::game::ui::Window;
+import std::game::ui::Canvas;
+import std::game::ui::MessageArea;
+import std::game::ui::SelectorArea;
+import std::game::ui::Layers;
+import std::game::ui::ScenePage;
+import std::game::save::SaveData;
+import std::option::Option;
+import std::game::ui::vw;
+import std::game::ui::vh;
+import std::game::ui::percent;
+import std::game::canvas::CanvasSize;
+import std::game::canvas::Cx::cx;
+import std::game::canvas::Cy::cy;
+import std::game::canvas::Cw::cw;
+import std::game::canvas::Ch::ch;
+import std::game::canvas::Theta::theta;
+import std::game::canvas::ZIndex::z_index;
+import std::game::canvas::Effect;
+import std::game::canvas::Mask;
+import std::game::canvas::Blend;
+import std::game::canvas::MeshWarp;
+import std::game::canvas::Shatter;
+import std::game::canvas::ShardPattern;
+import std::game::canvas::ParticleEmitter;
+import std::game::animation::MeshExpr;
+import std::game::animation::PixelExpr;
+import std::game::animation::PixelVec2;
+import std::game::animation::PixelColor;
+import std::game::animation::MeshVec2;
+import std::game::animation::ShardExpr;
+import std::game::animation::ShardVec2;
+import std::game::animation::ParticleExpr;
+import std::game::animation::ParticleVec2;
+
+[[serialize]]
+struct CheckState {}
+
+type CheckGame = Game[CheckState];
+type CheckUi = UiElement;
+
+fn main() {
+    let canvas = Canvas::new().width(percent(100.0)).height(percent(100.0));
+    let message_area = MessageArea::new().
+        width(percent(100.0)).
+        height(percent(20.0)).
+        margin_top(vh(80.0)).
+        padding_top(percent(1.0)).
+        padding_left(percent(2.0)).
+        background_color(Color::new(0, 0, 0, 191));
+    let selector_area = SelectorArea::new();
+    let body: CheckUi = Layers::new(canvas.into(), message_area.into(), selector_area.into()).into();
+    let scene_page = ScenePage::new(canvas.canvas_id(), message_area.message_area_id(), selector_area.selector_area_id(), body);
+    // Page を渡さないので、ScenePage がすぐに見え、`start_game` が `None` で呼ばれる。
+    Window::new(scene_page.on_load(start_game)).show();
+}
+
+fn start_game(window: WindowHandle, save: Option[SaveData]) {
+    let g: CheckGame = Game::new(window, "canvaseffects", CheckState {});
+    g.exec(opening);
+}
+
+scene opening(g: CheckGame) -> CheckGame {{
+    #let panel = g.canvas().show(Image::new("panel.png"), z_index(0), cx(0.0), cy(0.0), CanvasSize::exact(cw(100.0), ch(100.0)), Alpha::opaque())
+    #let marker = g.canvas().show(Image::new("marker.png"), z_index(1), cx(0.0), cy(10.0), CanvasSize::width(cw(40.0)), Alpha::opaque())
+    そのまま。 >>
+    #let gray = marker.add_effect(Effect::Grayscale(1.0))
+    グレースケール。 >>
+    #gray.remove()
+    外した (元どおり)。 >>
+    #let shift = marker.add_effect(Effect::Shader(PixelColor::sample(PixelVec2::new(PixelExpr::u().add(PixelExpr::num(10.0)), PixelExpr::v()))))
+    ピクセル: 左へ 10% ずれる。 >>
+    #shift.remove()
+    #let blur = marker.add_effect(Effect::Blur(cw(1.0), ch(1.0)))
+    ぼかし。 >>
+    #blur.remove()
+    #let mosaic = marker.add_effect(Effect::Mosaic(cw(4.0), ch(4.0)))
+    モザイク。 >>
+    #mosaic.remove()
+    #let wipe = marker.mask_fill(Mask::wipe(0.2)).set_progress(0.5)
+    ワイプのマスク (左半分が見える)。 >>
+    #wipe.delete(ms(0))
+    #marker.set_blend(Blend::Difference)
+    差の合成。 >>
+    #marker.set_blend(Blend::Normal)
+    #let wave = MeshExpr::num(10.0).mul(MeshExpr::sin(MeshExpr::u().div(MeshExpr::num(8.0))))
+    #let mesh = marker.add_effect(Effect::Mesh(MeshWarp::new(MeshVec2::new(MeshExpr::u(), MeshExpr::v().add(wave))).margin(cw(5.0), ch(10.0))))
+    メッシュ: 縦に波打つ。 >>
+    #mesh.remove()
+    #let away = ShardVec2::new(ShardExpr::center_x(), ShardExpr::center_y()).scale(ShardExpr::num(0.4))
+    #let shards = Shatter::new(ShardPattern::Grid(3, 3)).offset(away).angle(ShardExpr::index().mul(ShardExpr::num(10.0))).alpha(ShardExpr::num(0.8))
+    #let glass = marker.add_effect(Effect::Shatter(shards.margin(cw(10.0), ch(10.0))))
+    破片: 3x3 が外へ離れる。 >>
+    #glass.remove()
+    #let px = ParticleExpr::rand(1.0, 3.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(90.0))
+    #let py = ParticleExpr::num(45.0).sub(ParticleExpr::life().mul(ParticleExpr::num(90.0)))
+    #let emitter = ParticleEmitter::new(ms(50), ms(3000)).height(ch(4.0)).position(ParticleVec2::new(px, py)).angle(ParticleExpr::age().div(ParticleExpr::num(10.0)))
+    #let p = g.canvas().particles(Image::new("marker.png"), z_index(2), cx(0.0), cy(0.0), emitter)
+    パーティクル。 >>
+    #endscene g
+}}

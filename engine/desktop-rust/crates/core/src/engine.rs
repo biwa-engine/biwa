@@ -13,7 +13,8 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use crate::canvas::{Canvas, Fit, MaskKind, Placement};
 use crate::draw::{Blend, DrawItem, DrawList, IDENTITY, RoundedMask, TransitionKind};
 use crate::effect::EffectKind;
-use crate::shader::PixelProgram;
+use crate::shader::{PixelProgram, ProgramKind};
+use crate::shards::ShardPattern;
 use crate::event::{self, CallValue, Event};
 use crate::expr::{Expr, Op};
 use crate::font::{FontStack, SharedFontStack};
@@ -403,6 +404,66 @@ impl Engine {
                     .map_err(UiError)?;
             }
             Syscall::DeleteEffect { id } => self.canvas.delete_effect(id).map_err(UiError)?,
+            Syscall::CreateMeshEffect { id, object, expr, cols, rows, margin } => {
+                let ops = self.take_expression(expr)?;
+                let program = PixelProgram::build_kind(ops, ProgramKind::Mesh).map_err(UiError)?;
+                let margin = (f64::from(margin[0]), f64::from(margin[1]));
+                self.canvas
+                    .create_mesh_effect(id, object, program, cols.max(0) as u32, rows.max(0) as u32, margin, self.now)
+                    .map_err(UiError)?;
+            }
+            Syscall::CreateShatterEffect { id, object, expr, kind, a, b, seed, margin } => {
+                let ops = self.take_expression(expr)?;
+                let program = PixelProgram::build_kind(ops, ProgramKind::Shard).map_err(UiError)?;
+                let pattern = ShardPattern::from_raw(kind, a.max(1) as u32, b.max(1) as u32, f64::from(seed))
+                    .ok_or_else(|| UiError(format!("unknown shard pattern: {kind}")))?;
+                let margin = (f64::from(margin[0]), f64::from(margin[1]));
+                self.canvas
+                    .create_shatter_effect(id, object, program, pattern, margin, self.now)
+                    .map_err(UiError)?;
+            }
+            Syscall::AddShatterPoint { effect, polygon, x, y } => self
+                .canvas
+                .add_shatter_point(effect, polygon.max(0) as u32, f64::from(x), f64::from(y))
+                .map_err(UiError)?,
+            Syscall::CreateParticles {
+                id,
+                canvas,
+                parent,
+                path,
+                z_index,
+                x,
+                y,
+                units,
+                expr,
+                interval,
+                lifetime,
+                emit_for,
+                height,
+            } => {
+                self.check_canvas(canvas)?;
+                let ops = self.take_expression(expr)?;
+                let program = PixelProgram::build_kind(ops, ProgramKind::Particle).map_err(UiError)?;
+                let image = register_image(&mut self.images, &mut self.image_requests, &path).map_err(UiError)?;
+                let natural = self.image_sizes.get(&image).copied();
+                self.canvas
+                    .create_particles(
+                        id,
+                        canvas,
+                        (parent != 0).then_some(parent),
+                        image,
+                        natural,
+                        z_index,
+                        f64::from(x),
+                        f64::from(y),
+                        units as u8,
+                        program,
+                        (f64::from(interval.max(1)), f64::from(lifetime.max(1)), f64::from(emit_for)),
+                        f64::from(height),
+                        self.now,
+                    )
+                    .map_err(UiError)?;
+            }
             Syscall::CreateShaderEffect { id, object, expr } => {
                 let ops = self
                     .expressions
@@ -1170,6 +1231,11 @@ impl Engine {
             .collect()
     }
 
+    /// 組み終えた式の命令の列を取り出す (使い切る)。
+    fn take_expression(&mut self, expr: u32) -> Result<Vec<Op>, UiError> {
+        self.expressions.remove(&expr).ok_or_else(|| UiError(format!("no such expression: {expr}")))
+    }
+
     /// 1 フレームぶんの描画の指示を組み立てる。
     pub fn frame(
         &mut self,
@@ -1183,6 +1249,7 @@ impl Engine {
             items: Vec::new(),
             shaders: Vec::new(),
             uniforms: Vec::new(),
+            geometries: Vec::new(),
         };
         self.hits.clear();
         self.drawn_paint = self.ui.paint_generation();
@@ -1202,7 +1269,7 @@ impl Engine {
             shaper,
             &mut list.items,
         );
-        (list.shaders, list.uniforms) = self.canvas.take_frame_data();
+        (list.shaders, list.uniforms, list.geometries) = self.canvas.take_frame_data();
         self.layout = Some(layout);
         // 木や配置が変われば、ポインタが動かなくても下の要素が変わる。
         if self.pointer_at.is_some() || self.hover_target.is_some() {

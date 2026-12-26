@@ -13,7 +13,7 @@
  */
 
 import { Filter, GlProgram, UniformGroup } from "pixi.js";
-import { Expr, Op, arity, type Instr } from "./expr";
+import { Expr, Op, arity, packCount, type Instr } from "./expr";
 
 /** スロットの数の上限 (uniform の vec4 が 16 個)。 */
 export const MAX_SLOTS = 64;
@@ -24,13 +24,42 @@ interface Node {
   args: number[];
 }
 
-/** 組み終えたピクセルの式。 */
+/** 式から作る shader の種類 (ネイティブの `ProgramKind`)。出す数と、使える変数が違う。 */
+export type ProgramKind = "pixel" | "mesh" | "shard" | "particle";
+
+const OUTPUTS: Record<ProgramKind, number> = { pixel: 4, mesh: 2, shard: 5, particle: 5 };
+
+function allows(kind: ProgramKind, op: number): boolean {
+  if (op === Op.Progress || op === Op.From) return false;
+  if (op === Op.Sample) return kind === "pixel";
+  if (op === Op.U || op === Op.V) return kind !== "particle";
+  if (op === Op.Index) return kind === "shard" || kind === "particle";
+  if (op === Op.CenterX || op === Op.CenterY) return kind === "shard";
+  if (op === Op.Age || op === Op.Life) return kind === "particle";
+  return true;
+}
+
+const VARYING = new Set<number>([Op.U, Op.V, Op.Sample, Op.Pack, Op.Index, Op.CenterX, Op.CenterY, Op.Age, Op.Life]);
+
+const VAR_NAMES: Record<number, string> = {
+  [Op.U]: "u",
+  [Op.V]: "v",
+  [Op.Index]: "index",
+  [Op.CenterX]: "cx",
+  [Op.CenterY]: "cy",
+  [Op.Age]: "age",
+  [Op.Life]: "life",
+};
+
+/** 組み終えた式 (ピクセル・メッシュ・破片・パーティクル)。 */
 export class PixelProgram {
-  /** shader の鍵 (生成した GLSL)。 */
+  readonly kind: ProgramKind;
+  /** 生成した GLSL (ピクセルの式ならフラグメント、それ以外は頂点の shader)。shader の鍵でもある。 */
   readonly glsl: string;
   private readonly slots: Expr[];
 
-  private constructor(glsl: string, slots: Expr[]) {
+  private constructor(kind: ProgramKind, glsl: string, slots: Expr[]) {
+    this.kind = kind;
     this.glsl = glsl;
     this.slots = slots;
   }
@@ -44,15 +73,17 @@ export class PixelProgram {
     return this.slots.map((e) => e.eval({ time, progress: 0, from: 0, params }));
   }
 
-  /** 命令の列からピクセルの式を組む。誤りなら理由の文字列を返す。 */
-  static build(instrs: readonly Instr[]): PixelProgram | string {
-    if (instrs.length === 0 || instrs[instrs.length - 1].op !== Op.Pack4) {
-      return "a pixel expression must end with the color op (Pack4)";
+  /** 命令の列から `kind` の式を組む。誤りなら理由の文字列を返す。 */
+  static build(instrs: readonly Instr[], kind: ProgramKind = "pixel"): PixelProgram | string {
+    const nOut = OUTPUTS[kind];
+    const last = instrs[instrs.length - 1];
+    if (last === undefined || last.op !== Op.Pack || packCount(last.value) !== nOut) {
+      return `a ${kind} expression must end with the op that packs ${nOut} outputs`;
     }
-    const bad = instrs.find((i) => i.op === Op.Progress || i.op === Op.From);
-    if (bad !== undefined) return `expression op ${bad.op} cannot be used in pixel expressions`;
-    if (instrs.slice(0, -1).some((i) => i.op === Op.Pack4)) {
-      return "the color op (Pack4) can only be the root of a pixel expression";
+    const bad = instrs.find((i) => !allows(kind, i.op));
+    if (bad !== undefined) return `expression op ${bad.op} cannot be used in ${kind} expressions`;
+    if (instrs.slice(0, -1).some((i) => i.op === Op.Pack)) {
+      return "the packing op can only be the root of an expression";
     }
     // 1. DAG にする。
     const nodes: Node[] = [];
@@ -61,10 +92,10 @@ export class PixelProgram {
     for (const [i, { op, value }] of instrs.entries()) {
       if (op === Op.Param && !(value >= 0 && value < 16)) return `bad effect parameter: ${value}`;
       if (op === Op.Sample && !(value >= 0 && value < 4)) return `bad color channel: ${value}`;
-      const n = arity(op);
+      const n = arity(op, value);
       if (stack.length < n) return `expression op #${i} (${op}) needs ${n} values but the stack has ${stack.length}`;
       const args = stack.splice(stack.length - n, n);
-      const usesValue = op === Op.Const || op === Op.Param || op === Op.Sample;
+      const usesValue = op === Op.Const || op === Op.Param || op === Op.Sample || op === Op.Pack;
       const key = `${op}:${usesValue ? value : 0}:${args.join(",")}`;
       let id = index.get(key);
       if (id === undefined) {
@@ -75,12 +106,10 @@ export class PixelProgram {
       stack.push(id);
     }
     if (stack.length !== 1) return `an expression must leave exactly 1 value (it leaves ${stack.length})`;
-    // 2. 今のピクセルに依るか。
+    // 2. 今のピクセル (頂点・粒) に依るか。
     const varying = nodes.map(() => false);
     nodes.forEach((node, i) => {
-      varying[i] =
-        node.op === Op.U || node.op === Op.V || node.op === Op.Sample || node.op === Op.Pack4 ||
-        node.args.some((a) => varying[a]);
+      varying[i] = VARYING.has(node.op) || node.args.some((a) => varying[a]);
     });
     const slotOf = new Map<number, number>();
     const slots: Expr[] = [];
@@ -89,7 +118,7 @@ export class PixelProgram {
       for (const a of nodes[i].args) {
         if (varying[a] || slotOf.has(a)) continue;
         if (slots.length >= MAX_SLOTS) {
-          return `a pixel expression can have at most ${MAX_SLOTS} parts that do not depend on the pixel`;
+          return `an expression can have at most ${MAX_SLOTS} parts that do not depend on the pixel, vertex or particle`;
         }
         const sub: Instr[] = [];
         postfix(nodes, a, sub);
@@ -111,27 +140,44 @@ export class PixelProgram {
       const node = nodes[i];
       const a = node.args.map(arg);
       let expr: string;
-      if (node.op === Op.U) expr = "u";
-      else if (node.op === Op.V) expr = "v";
+      const name = VAR_NAMES[node.op];
+      if (name !== undefined) expr = name;
       else if (node.op === Op.Sample) {
         const key = `${node.args[0]},${node.args[1]}`;
-        let name = samples.get(key);
-        if (name === undefined) {
-          name = `p${i}`;
-          body += `    vec4 ${name} = sampleAt(${a[0]}, ${a[1]});\n`;
-          samples.set(key, name);
+        let sample = samples.get(key);
+        if (sample === undefined) {
+          sample = `p${i}`;
+          body += `    vec4 ${sample} = sampleAt(${a[0]}, ${a[1]});\n`;
+          samples.set(key, sample);
         }
-        expr = `${name}[${node.value}]`;
-      } else if (node.op === Op.Pack4) {
-        body += `    return finish(${a[0]}, ${a[1]}, ${a[2]}, ${a[3]});\n`;
+        expr = `${sample}[${node.value}]`;
+      } else if (node.op === Op.Pack) {
+        if (kind === "pixel") {
+          body += `    return finish(${a[0]}, ${a[1]}, ${a[2]}, ${a[3]});\n`;
+        } else {
+          const outs = [...a];
+          while (outs.length < 8) outs.push("0.0");
+          body += `    return float[8](${outs.map((o) => `finite(${o})`).join(", ")});\n`;
+        }
         continue;
       } else {
         expr = glslOp(node.op, a);
       }
       body += `    float n${i} = ${expr};\n`;
     }
-    const glsl = `${PRELUDE}\nvec4 color(float u, float v)\n{\n${body}}\n${MAIN}`;
-    return new PixelProgram(glsl, slots);
+    let glsl: string;
+    if (kind === "pixel") {
+      glsl = `${PIXEL_HEADER}\n${HELPERS}\n${PIXEL_TAIL}\nvec4 color(float u, float v)\n{\n${body}}\n${MAIN}`;
+    } else {
+      const [header, main] =
+        kind === "mesh" ? [GEOMETRY_HEADER + GEOMETRY_COMMON, MESH_MAIN]
+        : kind === "shard" ? [GEOMETRY_HEADER + GEOMETRY_COMMON, SHARD_MAIN]
+        : [PARTICLE_HEADER, PARTICLE_MAIN];
+      glsl =
+        `${header}\n${HELPERS}\nfloat finite(float x) { return (x == x) ? x : 0.0; }\n\n` +
+        `float[8] outputs(float u, float v, float index, float cx, float cy, float age, float life)\n{\n${body}}\n${main}`;
+    }
+    return new PixelProgram(kind, glsl, slots);
   }
 }
 
@@ -175,7 +221,9 @@ function glslOp(op: number, a: string[]): string {
 }
 
 /** 生成する shader の共通の部分 (ネイティブの `shader.rs` の `PRELUDE` と同じ関数)。 */
-const PRELUDE = `in vec2 vTextureCoord;
+const PIXEL_HEADER = `#version 300 es
+precision highp float;
+in vec2 vTextureCoord;
 out vec4 finalColor;
 
 uniform sampler2D uTexture;
@@ -184,7 +232,10 @@ uniform vec4 uOutputFrame;
 uniform vec4 uBox;
 uniform vec4 uSlots[16];
 
-float slot(int i) { return uSlots[i / 4][i % 4]; }
+`;
+
+/** どの種類の shader にも入れる関数 (スロット・数の関数・hash / noise)。 */
+const HELPERS = `float slot(int i) { return uSlots[i / 4][i % 4]; }
 
 float safeDiv(float a, float b) { return b != 0.0 ? a / b : 0.0; }
 
@@ -262,7 +313,9 @@ float noise2(float x, float y, float s)
     return top + (bottom - top) * sy;
 }
 
-// 物体の中の位置 (u, v。中央 0・端 ±50・v は上が正) の色 (乗算済みアルファを外した値)。描いた範囲の外は透明。
+`;
+
+const PIXEL_TAIL = `// 物体の中の位置 (u, v。中央 0・端 ±50・v は上が正) の色 (乗算済みアルファを外した値)。描いた範囲の外は透明。
 vec4 sampleAt(float u, float v)
 {
     vec2 size = uOutputFrame.zw;
@@ -280,6 +333,140 @@ vec4 finish(float r, float g, float b, float a)
     return vec4(vec3(finite01(r), finite01(g), finite01(b)) * alpha, alpha);
 }
 `;
+
+/** メッシュ・破片の頂点 shader の頭 (PixiJS の Mesh。位置は描く先のピクセルで、投影は PixiJS の行列)。 */
+const GEOMETRY_HEADER = `#version 300 es
+precision highp float;
+uniform mat3 uProjectionMatrix;
+uniform mat3 uWorldTransformMatrix;
+uniform mat3 uTransformMatrix;
+uniform vec4 uBox;
+uniform vec4 uDst;
+uniform vec4 uSlots[16];
+
+out vec2 vUV;
+out float vAlpha;
+`;
+
+const GEOMETRY_COMMON = `
+vec2 toPx(float u, float v) { return vec2(uBox.x + u / 100.0 * uBox.z, uBox.y - v / 100.0 * uBox.w); }
+
+vec4 toClip(vec2 px)
+{
+    mat3 mvp = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
+    return vec4((mvp * vec3(px, 1.0)).xy, 0.0, 1.0);
+}
+`;
+
+const MESH_MAIN = `
+in vec2 aGrid;
+
+void main(void)
+{
+    float u = -50.0 + 100.0 * aGrid.x;
+    float v = 50.0 - 100.0 * aGrid.y;
+    float o[8] = outputs(u, v, 0.0, 0.0, 0.0, 0.0, 0.0);
+    gl_Position = toClip(toPx(o[0], o[1]));
+    vUV = toPx(u, v) / uDst.xy;
+    vAlpha = 1.0;
+}
+`;
+
+const SHARD_MAIN = `
+in vec2 aRest;
+in vec2 aCenter;
+in float aIndex;
+
+void main(void)
+{
+    float o[8] = outputs(aRest.x, aRest.y, aIndex, aCenter.x, aCenter.y, 0.0, 0.0);
+    float a = radians(o[2]);
+    vec2 rel = (aRest - aCenter) * o[3];
+    vec2 turned = vec2(rel.x * cos(a) - rel.y * sin(a), rel.x * sin(a) + rel.y * cos(a));
+    vec2 p = aCenter + turned + vec2(o[0], o[1]);
+    gl_Position = toClip(toPx(p.x, p.y));
+    vUV = toPx(aRest.x, aRest.y) / uDst.xy;
+    vAlpha = clamp(o[4], 0.0, 1.0);
+}
+`;
+
+/** メッシュ・破片の色 (描いたテクスチャの乗算済みアルファの色に不透明度を掛ける)。 */
+export const GEOMETRY_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 vUV;
+in float vAlpha;
+out vec4 finalColor;
+uniform sampler2D uTexture;
+
+void main()
+{
+    finalColor = texture(uTexture, vUV) * vAlpha;
+}
+`;
+
+/** パーティクルの頂点 shader。粒 1 つが 1 つのインスタンス。位置は発生源の中のピクセル (発生源の変換は PixiJS の行列)。 */
+const PARTICLE_HEADER = `#version 300 es
+precision highp float;
+uniform mat3 uProjectionMatrix;
+uniform mat3 uWorldTransformMatrix;
+uniform mat3 uTransformMatrix;
+uniform vec4 uM1;
+uniform vec4 uE0;
+uniform vec4 uE1;
+uniform vec4 uE2;
+uniform vec4 uSlots[16];
+
+in vec2 aCorner;
+in float aSlot;
+out vec2 vUV;
+out float vAlpha;
+`;
+
+const PARTICLE_MAIN = `
+void main(void)
+{
+    float interval = uE0.x;
+    float lifetime = uE0.y;
+    float count = uE0.z;
+    float emitFor = uE0.w;
+    float cycle = interval * count;
+    float local = uE1.x - aSlot * interval;
+    float generation = uE1.y;
+    if (local < 0.0) {
+        local += cycle;
+        generation -= 1.0;
+    }
+    float birth = generation * cycle + aSlot * interval;
+    bool alive = generation >= 0.0 && local < lifetime && (emitFor < 0.0 || birth <= emitFor);
+    float index = aSlot + generation * count;
+    float o[8] = outputs(0.0, 0.0, index, 0.0, 0.0, local, local / max(lifetime, 1.0));
+    float a = radians(-o[3]);
+    vec2 corner = (aCorner - vec2(0.5)) * uE1.zw * o[2];
+    vec2 turned = vec2(corner.x * cos(a) - corner.y * sin(a), corner.x * sin(a) + corner.y * cos(a));
+    vec2 px = vec2(o[0] * uM1.z, -o[1] * uM1.w) + turned;
+    mat3 mvp = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
+    gl_Position = alive ? vec4((mvp * vec3(px, 1.0)).xy, 0.0, 1.0) : vec4(2.0, 2.0, 0.0, 1.0);
+    vUV = aCorner;
+    vAlpha = clamp(o[4], 0.0, 1.0) * uE2.x;
+}
+`;
+
+/** パーティクルの色 (画像は乗算済みでない色。不透明度を掛けて乗算済みにする)。 */
+export const PARTICLE_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 vUV;
+in float vAlpha;
+out vec4 finalColor;
+uniform sampler2D uTexture;
+
+void main()
+{
+    vec4 c = texture(uTexture, vUV);
+    float a = c.a * vAlpha;
+    finalColor = vec4(c.rgb * a, a);
+}
+`;
+
 
 const MAIN = `
 void main()
