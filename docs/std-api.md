@@ -27,43 +27,76 @@ syscall を呼ぶところで初めて生の値に直す。命名と配置の規
 ## canvas オブジェクト
 
 ```biwa
-let bg = g.canvas().show(Image::new("background.jpg"), z_index(0), cx(0.0), cy(0.0), cw(100.0), Ch::Auto, Alpha::opaque());
+let bg = g.canvas().show(Image::new("background.jpg"), z_index(0), cx(0.0), cy(0.0), CanvasSize::height(ch(100.0)), Alpha::opaque());
 ```
 
-`CanvasHandle::show(image, z_index, x, y, w, h, alpha)`。`z_index` は同じ親の中での前後 (大きいほど手前)。
+`CanvasHandle::show(image, z_index, x, y, size, alpha)`。`z_index` は同じ親の中での前後 (大きいほど手前)。
 `canvas` は出力先 (UI Element `Canvas`) で、scene では `g.canvas()` (`Game::canvas`) で取れる。
 画像を直接描く API はいずれ std の抽象の内側に隠れる想定なので、この形は暫定である
 (`docs/ui-api-impl-status.md` §14 S6)。
 座標は出力先の Canvas の中央が原点で、x は右が正、**y は上が正**。
 Canvas の矩形からはみ出した部分は描かれない。
 
-### canvas の単位 (`std::game::canvas`)
+### 単位と受け口 (`std::game::canvas`)
 
-座標と大きさは **canvas の範囲が -50.0 から 50.0 になる単位**で表す
-(x と幅は canvas の幅の 1/100、y と高さは canvas の高さの 1/100 が 1)。
-`Cx` / `Cy` (中身は Float) と `Cw` / `Ch` (`Auto` か `Configured(Float)`) を使う。
-初期化関数は関連関数で、`import std::game::canvas::Cx::cx;` のように import して `cx(10.0)` と書く。
-syscall を直接呼ぶ所以外では、座標と大きさはすべてこの型で扱う。
+単位は 2 通りあり、どちらも中身は Float の struct である。初期化関数は関連関数で、
+`import std::game::canvas::Cx::cx;` のように import して `cx(10.0)` と書く。
 
-- 幅 100.0 / 高さ 100.0 が canvas 全体。canvas の大きさが変わると中身もそれに合わせて伸び縮みする
-- `Cw::Auto` / `Ch::Auto` は「指定しない」。片方だけ Auto なら、画像の縦横比を保つように
-  (canvas の縦横比も考えて) もう片方が決まる。両方 Auto なら画像の元の大きさ (px) で出る
-  (決めるのはエンジンで、最初に canvas の大きさが分かったときの値になる)
-- alpha は `Alpha` (0-255、`Alpha::opaque()` / `Alpha::transparent()`)、theta は `Theta` (度)
-位置も回転も画像の中心を基準にする。
-`w` / `h` が負なら「指定しない」で、画像の元のサイズから決まる。
-片方だけ正ならアスペクトを保つ。
+- canvas の単位 `Cx` / `Cy` / `Cw` / `Ch`: **canvas の範囲が -50.0 から 50.0**
+  (x と幅は canvas の幅の 1/100、y と高さは canvas の高さの 1/100 が 1)。グループの中では位置の原点はグループの位置。
+- グループの単位 `Gx` / `Gy` / `Gw` / `Gh`: 入っているグループの**箱**の範囲が -50.0 から 50.0 (原点は箱の中心)。
+  Canvas の直下では箱は Canvas で、canvas の単位と同じ。
 
-`CanvasObject` が覚えているのは 2 つだけである。
+引数はどちらの単位も受け取る。引数ごとに受け取れる単位の集まりを enum (受け口) にし、各単位にその enum への `Into` を
+実装してある (`PosX { Canvas(Cx), Group(Gx) }`・`PosY`・`SizeW`・`SizeH`)。関数は `[X: Into[PosX]]` のように受け取る。
 
-- **積んだ遷移の目標値** (`x`..`theta`)。つまりアニメーション後の値。
-  動いている画像の「今の位置」はエンジンからは取れないので、
-  立ち絵の差し替え (`Character::change_visual`) はこれを使って
-  アニメーションの行き先に新しい画像を出す。
-- **パラメータごとの、積んだ遷移の合計時間** (`*_after`)。
-  連続した遷移の開始時刻を計算するために持つ。
+大きさは `CanvasSize` で決める。
 
-遷移そのものはエンジン側に積まれるので、std は列を持たない。
+| | |
+| --- | --- |
+| `CanvasSize::auto()` | 画像の元の大きさ (px) |
+| `CanvasSize::width(w)` / `height(h)` | 片方を決め、もう片方は画像の縦横比を保つ |
+| `CanvasSize::exact(w, h)` | 両方決める |
+| `CanvasSize::contain(w, h)` | 縦横比を保って w × h の枠に収める (`object-fit: contain`) |
+
+決めるのはエンジンで、画像が読めて箱が分かったときに 1 度だけ値になる。alpha は `Alpha` (0-255)、theta は `Theta` (度)。
+
+`CanvasObject` は id と出力先だけを持つ。今の位置などの値は持たない (動いている途中の値は runtime にしか無い)。
+遷移そのものはエンジン側に積まれるので、std は列も持たない。
+
+### グループ
+
+| | |
+| --- | --- |
+| `CanvasHandle::group(z, x, y)` → `AutoCanvasGroup` | 箱は、canvas の単位で置いた中身の外接矩形 (アニメーションを除く)。軸はグループの位置 |
+| `CanvasHandle::sized_group(z, x, y, w, h)` → `SizedCanvasGroup` | 箱は決めた大きさの矩形。中身をグループの単位で置くと箱に合わせて並ぶ。`w_then` / `h_then` / `set_anchor` を持つ |
+| `CanvasGroup[A]::show` / `fill` / `group` / `sized_group` | 中身を置く (グループの単位はこのグループの箱が基準) |
+| `CanvasGroup::set_overflow(CanvasOverflow)` | `Visible` (既定。揺れて箱から出ても見切れない) か `Clip` (箱で切る) |
+| `CanvasGroup::freeze()` / `transition(t)` / `transition_free(t)` | 中身を写し取り、置き換えた後の中身へ `CanvasTransition` で替える |
+
+型引数 `A` は印の struct (`AutoArea` / `SizedArea`) で、共通の操作は `impl[A] CanvasGroup[A]`、大きさの操作は
+`impl SizedCanvasGroup` にある。Auto の箱の中でグループの単位で置いた中身は、箱を決めるのに使われない (循環しない)。
+グループの不透明度は中身をまとめてから掛かる (重なりが二重に透けない)。
+
+### 効果・マスク・合成
+
+```biwa
+#let sepia = world.add_effect(Effect::Sepia(0.0))
+#sepia.animate_with(EffectAnimation::new(EffectParam::Amount, Composite::Replace,
+    Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::progress()), Lasting::For(ms(800))))
+#let card = g.canvas().sized_group(z_index(6), cx(0.0), cy(25.0), cw(70.0), ch(24.0))
+#card.mask_fill(Mask::wipe(0.3)).reveal(ms(900))
+```
+
+| | |
+| --- | --- |
+| `add_effect(Effect)` → `CanvasEffect` | 効果の列の最後に足す (足した順に掛かる)。`Grayscale`・`Sepia`・`Saturate`・`HueRotate`・`Invert`・`Brightness`・`Contrast` (CSS の filter と同じ)、`Blur(Cw, Ch)`・`Mosaic(Cw, Ch)`・`ColorMatrix` |
+| `CanvasEffect::set(EffectParam, v)` / `animate_with(EffectAnimation...)` / `remove()` | パラメータを変える・動かす・外す |
+| `mask_with(Mask, x, y, size)` / `mask_fill(Mask)` → `CanvasMask` | 物体の中にマスクを置く。`Mask::alpha`・`luminance` (白が見える)・`rule(画像, ぼかし)`・`wipe(ぼかし)`、`.inverted()` |
+| `CanvasMask::reveal(d)` / `conceal(d)` / `animate_mask_with(MaskAnimation...)` / `delete(after)` | rule / wipe の進み具合を動かす・外す |
+| `set_blend(Blend)` | `Normal`・`Add`・`Multiply`・`Screen` と高度な合成 (`Overlay`・`SoftLight`・`HardLight`・`ColorDodge`・`ColorBurn`・`Darken`・`Lighten`・`Difference`・`Exclusion`・`Subtract`・`Hue`・`Saturation`・`Color`・`Luminosity`) |
+
+`CanvasAnimation` / `MaskAnimation` / `EffectAnimation` は `Animation[P]` の別名で、パラメータの種類だけが違う。
 
 ## 2 種類のチェーン
 
@@ -86,14 +119,13 @@ bg.alpha_then()
 | ----------------------------------------------------------------- | -------------------------------------------- |
 | `linear_then` / `easein_then` / `easeout_then` / `easeinout_then` | 一度限りの遷移                               |
 
-チェーンはパラメータごとに型が決まっている: `x_then()` は値に `Cx`、揺れ幅に `Cw` を取る
-(`y_then()` は `Cy` / `Ch`、`w_then()` は `Cw`、`h_then()` は `Ch`、`alpha_then()` は `Alpha`、
-`theta_then()` は `Theta`)。
+チェーンはパラメータごとに受け口が決まっている: `x_then()` は値に `PosX` (`Cx` / `Gx`)、揺れ幅に `SizeW` (`Cw` / `Gw`) を取る
+(`y_then()` は `PosY` / `SizeH`、`w_then()` は `SizeW`、`h_then()` は `SizeH`、`alpha_then()` は `Alpha`、
+`theta_then()` は `Theta`)。値の単位がオブジェクトの単位と違えば、エンジンが発火のときの箱で直す。
 
 チェーンは遷移を貯めておくだけで、`animate()` / `animate_free()` (`and()` 系は
 `animate_for()` / `animate_free_for()`) を呼んだときに初めてまとめて syscall を発行して発火する。
-`animate()` しないで捨てたチェーンの遷移は発火しない。発火したときに、一度限りの遷移の
-目標値が `CanvasObject` に書き込まれる (`Character::change_visual` が使う)。
+`animate()` しないで捨てたチェーンの遷移は発火しない。
 
 | `sin_then(振幅, 周期, 続ける時間)`                                | 揺らして、時間が来たら止める                 |
 | `sin_forever(振幅, 周期)`                                         | 次に同じパラメータを駆動するまで揺らし続ける |
@@ -107,7 +139,7 @@ bg.alpha_then()
 時間は最後の `animate_for()` でまとめて決まる。
 
 ```biwa
-biwa.appear(1, cx(54.7), cy(-2.8), Cw::Auto, ch(97.2), Alpha::transparent())  // 画面の外に透明で置いて
+biwa.appear(z_index(1), cx(54.7), cy(-2.8), CanvasSize::height(ch(97.2)), Alpha::transparent())  // 画面の外に透明で置いて
     .and()
     .easeout_x_and(cx(23.4))            // 滑り込ませつつ
     .be_visible_and()                   // 現れる
@@ -137,8 +169,9 @@ biwa.and()
 
 ```biwa
 let biwa = Character::new(g, "言葉 琵琶", "琵琶", BiwaProps {}, normal, normal);
-biwa.appear(1, cx(54.7), cy(-2.8), Cw::Auto, ch(97.2), Alpha::transparent());
-biwa.change_visual(smile);
+biwa.appear(z_index(1), cx(54.7), cy(-2.8), CanvasSize::height(ch(97.2)), Alpha::transparent());
+biwa.change_visual(smile);                                                   // 300 ms のクロスフェード
+biwa.change_visual_with(smile, CanvasTransition::Wipe(WipeDirection::LeftToRight, ms(500)));
 biwa.disappear(ms(1200));
 ```
 
@@ -146,12 +179,13 @@ biwa.disappear(ms(1200));
 (`WindowHandle`) だけを保持する (`appear` はその Canvas に出す)。
 `Game` の状態を共有・更新する形は std の API を安定させるときに決める。
 
-立ち絵は `Option[CanvasObject]` で持つ。
-まだ出ていないときは `visual()` が「何もしないオブジェクト」を返すので、
+立ち絵は、キャラクターごとのグループ (`AutoCanvasGroup`) の中の画像である (`Option[CharacterSprite]` で持つ)。
+位置・不透明度・回転・揺れはグループに、幅・高さは画像に掛かる。まだ出ていないときのチェーンは何もしないので、
 登場前に遷移を書いても落ちずに無視されるだけである。
 
-`change_visual` は、std が覚えている遷移の目標値の位置に新しい画像を出してから
-古いものを消す。走っている遷移の途中で呼ぶと、その遷移の行き先に飛ぶ。
+`change_visual` は、グループの中身を写し取り (`freeze`)、画像を置き換えてからグループの転換で替える。
+動きはグループに掛かっているので、動いている途中でも、呼吸を付けていても、そのまま続く。
+既定は 300 ms のクロスフェードで、`change_visual_with` でワイプ・ルール画像なども使える。
 
 ## 音 (`std::game::sound`)
 
@@ -422,7 +456,7 @@ let f = Flagged { on = TRUE };          // 条件式を抜ければ元どおり
 `Expected \`;\`, but found \`,\`` のような位置ずれしたエラーになる。
 専用の診断は用意していない。
 
-## 式のアニメーション・グループ・転換 (ABI 12)
+## 式のアニメーション・グループ・転換 (ABI 12〜13)
 
 設計と runtime の取り決めは `media-object-model.md`。
 
@@ -430,7 +464,7 @@ let f = Flagged { on = TRUE };          // 条件式を抜ければ元どおり
 // グループ: 中身の位置はグループからの相対。グループを動かせば中身が全部動く (画面の揺れ)。
 // z_index は同じ親の中での前後 (大きいほど手前)。グループの中身はグループの前後の位置にまとめて描かれる。
 #let world = g.canvas().group(z_index(0), cx(0.0), cy(0.0))
-#let pic = world.show(Image::new("chara.png"), z_index(1), cx(0.0), cy(-50.0), Cw::Auto, ch(85.0), Alpha::opaque()).
+#let pic = world.show(Image::new("chara.png"), z_index(1), cx(0.0), cy(-50.0), CanvasSize::height(ch(85.0)), Alpha::opaque()).
     set_anchor(ox(0.0), oy(-50.0))     // 足元を軸にする (位置はこの点を指す)
 
 // 式のアニメーション: 縦と横の拡大率に 1 + 0.005 sin(2π t / 4000) を掛け続ける (呼吸)。
@@ -454,8 +488,8 @@ let f = Flagged { on = TRUE };          // 条件式を抜ければ元どおり
 | `CanvasObject::animate_with(..)` / `animate_free_with(..)` | 一斉に始める (presentations か、物語の進行と無関係か)。始めたもの全部を指すハンドルを 1 つ返す |
 | `CanvasAnimationHandle::stop()` / `split()` / `join(other)` | 全部すぐ止める・1 つずつのハンドルに分ける・別々に始めたものを合わせる |
 | `ZIndex::z_index(n)` | 同じ親の中での前後 (CSS の z-index と同じく兄弟の間だけで比べる。負でもよい) |
-| `CanvasHandle::show` / `fill` / `group`、`CanvasGroup::show` / `fill` / `group` | 画像・単色の面・グループ (`CanvasGroup`)。`CanvasGroup` の版はグループの中に置く |
-| `CanvasGroup::animate_with` / `set_blend` / `x_then` など | グループそのものを動かす (中身ごと)。大きさは持たない |
+| `CanvasHandle::show` / `fill` / `group` / `sized_group`、`CanvasGroup` の同名のもの | 画像・単色の面・グループ (`AutoCanvasGroup` / `SizedCanvasGroup`)。`CanvasGroup` の版はグループの中に置く |
+| `CanvasGroup::animate_with` / `set_blend` / `x_then` など | グループそのものを動かす (中身ごと)。大きさは `SizedCanvasGroup` だけが持つ |
 | `CanvasObject::set_blend(Blend)` / `set_anchor(Ox, Oy)` | 合成方法・軸 (`ox` / `oy` はオブジェクトの中の位置で、中央 0・端 ±50) |
 | `Game::transition_canvas(CanvasTransition)` | `Crossfade(d)`・`Wipe(WipeDirection, d)`・`Rule(Image, ぼかし, d)` |
 

@@ -1,5 +1,7 @@
 // 塗りの矩形・グリフ・画像を、どれも「中心・大きさ・変換 (2x2 の行列) を持つインスタンスの矩形」として描く。
 // mode 0: 色で塗る。mode 1: グリフのアトラスのアルファに色を掛ける。mode 2: 画像に不透明度を掛ける。
+// mode 3: 乗算済みアルファのテクスチャ (canvas の物体を描いたテクスチャ) に不透明度を掛ける。
+// 色はどれも sRGB の値のまま扱う (合成も sRGB の値の上で行う。Web と同じ)。
 
 struct Globals {
     // 描画先の大きさ (物理ピクセル)。
@@ -21,7 +23,7 @@ struct Instance {
     @location(1) size: vec2<f32>,
     // テクスチャの u0, v0, u1, v1。
     @location(2) uv: vec4<f32>,
-    // 線形の RGBA (アルファは乗算していない)。画像では a だけを使う (不透明度)。
+    // sRGB の値の RGBA (0〜1。アルファは乗算していない)。画像では a だけを使う (不透明度)。
     @location(3) color: vec4<f32>,
     @location(4) mode: u32,
     // 中心からの位置に掛ける 2x2 の行列 (a, b, c, d: x' = a x + b y, y' = c x + d y)。回転・拡大・せん断。
@@ -103,6 +105,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if in.mode == 2u {
         let a = texel.a * in.color.a * mask;
         return vec4(texel.rgb * a, a);
+    }
+    if in.mode == 3u {
+        return texel * (in.color.a * mask);
     }
     var coverage = mask;
     if in.mode == 1u {

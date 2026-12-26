@@ -114,6 +114,26 @@ export class Expr {
     return new Expr([{ op: Op.Const, value }]);
   }
 
+  /**
+   * 値の単位を一次変換した式 (`a · v + b`)。単位の違うアニメーションをパラメータの単位に揃えるのに使う
+   * (ネイティブの `Expr::affine` と同じ)。`offset` が真 (replace) なら、始まった瞬間の値 (`From`) も
+   * 式の単位へ戻してから使い、結果に `b` を足す。偽 (add の差分) なら `a` を掛けるだけにする。
+   */
+  affine(a: number, b: number, offset: boolean): Expr {
+    const k = (value: number): Instr => ({ op: Op.Const, value });
+    const instrs: Instr[] = [];
+    for (const instr of this.instrs) {
+      if (offset && instr.op === Op.From) {
+        instrs.push(instr, k(b), { op: Op.Sub, value: 0 }, k(a), { op: Op.Div, value: 0 });
+      } else {
+        instrs.push(instr);
+      }
+    }
+    instrs.push(k(a), { op: Op.Mul, value: 0 });
+    if (offset) instrs.push(k(b), { op: Op.Add, value: 0 });
+    return new Expr(instrs);
+  }
+
   /** 評価する。数でない結果 (0 での割り算など) は 0 にする。 */
   eval(vars: Vars): number {
     const stack: number[] = [];

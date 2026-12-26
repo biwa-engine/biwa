@@ -1,0 +1,369 @@
+//! 実際の GPU のパイプラインで canvas を描き、画素を確かめる (`Renderer::headless`)。
+//!
+//! core の `Canvas` で場面を組み、その描画の指示を描く。GPU (ソフトウェアの実装、Mesa の lavapipe など) が無い環境では
+//! 何も確かめずに通る (CI に GPU が無くても落ちないように)。色は sRGB の値 (0〜255) で比べる。
+
+use biwa_player_core::canvas::{Canvas, Fit, MaskKind, Param, UNIT_H, UNIT_W, UNIT_X, UNIT_Y};
+use biwa_player_core::draw::{Blend, DrawList, TransitionKind};
+use biwa_player_core::effect::EffectKind;
+use biwa_player_core::expr::{Expr, Op};
+use biwa_player_core::geometry::{Color, Rect};
+use biwa_player_core::text::{GlyphImage, GlyphKey, GlyphRasterizer};
+use biwa_player_render::Renderer;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+const W: u32 = 100;
+const H: u32 = 100;
+const CANVAS: u32 = 1;
+
+struct NoGlyphs;
+
+impl GlyphRasterizer for NoGlyphs {
+    fn rasterize(&mut self, _key: GlyphKey) -> Option<GlyphImage> {
+        None
+    }
+}
+
+/// GPU のテストを 1 つずつにする鍵。Windows の CI (WARP) は、いくつもの装置を同時に使うとアクセス違反で落ちる。
+static GPU: Mutex<()> = Mutex::new(());
+
+/// 描画器と、それを使う間 GPU を独り占めする鍵。`Renderer` として使える。
+struct Gpu {
+    renderer: Renderer,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl Deref for Gpu {
+    type Target = Renderer;
+
+    fn deref(&self) -> &Renderer {
+        &self.renderer
+    }
+}
+
+impl DerefMut for Gpu {
+    fn deref_mut(&mut self) -> &mut Renderer {
+        &mut self.renderer
+    }
+}
+
+/// GPU が無ければ `None` (テストは何もせずに通る)。
+fn renderer() -> Option<Gpu> {
+    // 前のテストが落ちて鍵が毒されていても、GPU は使える。
+    let lock = GPU.lock().unwrap_or_else(PoisonError::into_inner);
+    match Renderer::headless(W, H) {
+        Ok(renderer) => Some(Gpu { renderer, _lock: lock }),
+        Err(e) => {
+            eprintln!("skipping GPU test: {e}");
+            None
+        }
+    }
+}
+
+/// canvas を描いて画素を返す。背景は黒。
+fn draw(renderer: &mut Renderer, canvas: &mut Canvas, now: f64) -> Vec<u8> {
+    let area = Rect::new(0.0, 0.0, W as f32, H as f32);
+    let mut items = Vec::new();
+    canvas.begin_frame();
+    canvas.draw(CANVAS, area, now, &mut items);
+    if std::env::var("GPU_DEBUG").is_ok() {
+        eprintln!("{items:#?}");
+    }
+    let list = DrawList {
+        clear: Color::BLACK,
+        items,
+    };
+    renderer
+        .render_offscreen(&list, &mut NoGlyphs, area)
+        .expect("render")
+}
+
+fn pixel(frame: &[u8], x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * W + x) * 4) as usize;
+    [frame[i], frame[i + 1], frame[i + 2], frame[i + 3]]
+}
+
+fn assert_near(actual: [u8; 4], expected: [u8; 3], tolerance: i32) {
+    for c in 0..3 {
+        assert!(
+            (i32::from(actual[c]) - i32::from(expected[c])).abs() <= tolerance,
+            "pixel {actual:?} is not near {expected:?}"
+        );
+    }
+}
+
+/// x, y, w, h, alpha, theta (canvas の単位。canvas は 100 x 100 px なので 1 単位が 1 px)。
+fn place(x: f64, y: f64, w: f64, h: f64, alpha: f64) -> [f64; 6] {
+    [x, y, w, h, alpha, 0.0]
+}
+
+#[test]
+fn blending_happens_on_srgb_values() {
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    // 半透明の白を黒の上に: sRGB の値で混ぜるので 128 前後 (線形で混ぜると 188 前後になる)。
+    c.create_color(
+        1,
+        CANVAS,
+        None,
+        Color::WHITE,
+        0,
+        place(0.0, 0.0, 100.0, 100.0, 128.0),
+        0,
+    )
+    .unwrap();
+    let frame = draw(&mut r, &mut c, 0.0);
+    assert_near(pixel(&frame, 50, 50), [128, 128, 128], 3);
+}
+
+#[test]
+fn translucent_groups_do_not_show_overlaps_twice() {
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    c.create_group(1, CANVAS, None, 0, place(0.0, 0.0, -1.0, -1.0, 128.0), 0)
+        .unwrap();
+    // 重なった 2 枚の白 (x 0..60 と 40..100)。
+    c.create_color(
+        2,
+        CANVAS,
+        Some(1),
+        Color::WHITE,
+        0,
+        place(-20.0, 0.0, 60.0, 40.0, 255.0),
+        0,
+    )
+    .unwrap();
+    c.create_color(
+        3,
+        CANVAS,
+        Some(1),
+        Color::WHITE,
+        0,
+        place(20.0, 0.0, 60.0, 40.0, 255.0),
+        0,
+    )
+    .unwrap();
+    let frame = draw(&mut r, &mut c, 0.0);
+    let single = pixel(&frame, 10, 50);
+    let overlap = pixel(&frame, 50, 50);
+    assert_near(single, [128, 128, 128], 3);
+    assert_near(overlap, [single[0], single[1], single[2]], 2);
+}
+
+#[test]
+fn grayscale_and_invert_follow_css() {
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    c.create_color(
+        1,
+        CANVAS,
+        None,
+        Color::rgba(255, 0, 0, 255),
+        0,
+        place(0.0, 0.0, 100.0, 100.0, 255.0),
+        0,
+    )
+    .unwrap();
+    c.create_effect(10, 1, EffectKind::Grayscale, [1.0, 0.0, 0.0, 0.0])
+        .unwrap();
+    let frame = draw(&mut r, &mut c, 0.0);
+    // 0.2126 × 255 ≈ 54。
+    assert_near(pixel(&frame, 50, 50), [54, 54, 54], 3);
+    c.create_effect(11, 1, EffectKind::Invert, [1.0, 0.0, 0.0, 0.0])
+        .unwrap();
+    let frame = draw(&mut r, &mut c, 0.0);
+    assert_near(pixel(&frame, 50, 50), [201, 201, 201], 3);
+}
+
+#[test]
+fn blur_spreads_outside_the_object() {
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    // 中央の 20 x 20 の白。
+    c.create_color(
+        1,
+        CANVAS,
+        None,
+        Color::WHITE,
+        0,
+        place(0.0, 0.0, 20.0, 20.0, 255.0),
+        0,
+    )
+    .unwrap();
+    let sharp = draw(&mut r, &mut c, 0.0);
+    assert_eq!(
+        pixel(&sharp, 50, 63)[0],
+        0,
+        "outside the square is black before blurring"
+    );
+    c.create_effect(10, 1, EffectKind::Blur, [3.0, 3.0, 0.0, 0.0])
+        .unwrap();
+    let blurred = draw(&mut r, &mut c, 0.0);
+    let just_outside = pixel(&blurred, 50, 63)[0];
+    assert!(just_outside > 10, "blur did not spread: {just_outside}");
+    assert!(pixel(&blurred, 50, 50)[0] > 200, "the center stays bright");
+}
+
+#[test]
+fn mosaic_makes_blocks() {
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    // 黒 (x 0..60) と白 (x 60..100) の境目を、幅 20 のブロックで包む。
+    c.create_group(2, CANVAS, None, 0, place(0.0, 0.0, 100.0, 100.0, 255.0), 0)
+        .unwrap();
+    c.create_color(
+        3,
+        CANVAS,
+        Some(2),
+        Color::BLACK,
+        0,
+        place(-20.0, 0.0, 60.0, 100.0, 255.0),
+        0,
+    )
+    .unwrap();
+    c.create_color(
+        4,
+        CANVAS,
+        Some(2),
+        Color::WHITE,
+        0,
+        place(30.0, 0.0, 40.0, 100.0, 255.0),
+        0,
+    )
+    .unwrap();
+    c.create_effect(10, 2, EffectKind::Mosaic, [20.0, 20.0, 0.0, 0.0])
+        .unwrap();
+    let frame = draw(&mut r, &mut c, 0.0);
+    // 格子は軸 (中央 x = 50) に揃うので、x 50..70 は境目 (60) をまたぐ 1 つのブロックで、全部同じ色。
+    let left = pixel(&frame, 52, 50);
+    let right = pixel(&frame, 68, 50);
+    assert_eq!(left, right, "one block has one color");
+    // 隣のブロック (x 30..50) は黒だけ。
+    assert_eq!(pixel(&frame, 35, 50)[0], 0);
+}
+
+#[test]
+fn wipe_masks_show_the_left_part_first() {
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    c.create_color(
+        1,
+        CANVAS,
+        None,
+        Color::WHITE,
+        0,
+        place(0.0, 0.0, 100.0, 100.0, 255.0),
+        0,
+    )
+    .unwrap();
+    c.create_mask(
+        20,
+        1,
+        None,
+        None,
+        MaskKind::Wipe,
+        false,
+        place(0.0, 0.0, 100.0, 100.0, 255.0),
+        UNIT_X | UNIT_Y | UNIT_W | UNIT_H,
+        Fit::Exact,
+    )
+    .unwrap();
+    c.set_param(20, Param::MaskProgress as i32, 0.5).unwrap();
+    c.set_param(20, Param::MaskVague as i32, 0.0).unwrap();
+    let frame = draw(&mut r, &mut c, 0.0);
+    assert!(pixel(&frame, 10, 50)[0] > 240, "left is shown");
+    assert!(pixel(&frame, 90, 50)[0] < 15, "right is hidden");
+}
+
+#[test]
+fn difference_reads_the_backdrop() {
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    c.create_color(
+        1,
+        CANVAS,
+        None,
+        Color::rgba(255, 0, 0, 255),
+        0,
+        place(0.0, 0.0, 100.0, 100.0, 255.0),
+        0,
+    )
+    .unwrap();
+    c.create_color(
+        2,
+        CANVAS,
+        None,
+        Color::WHITE,
+        1,
+        place(0.0, 0.0, 50.0, 50.0, 255.0),
+        0,
+    )
+    .unwrap();
+    c.set_blend(2, Blend::Difference).unwrap();
+    let frame = draw(&mut r, &mut c, 0.0);
+    // |赤 - 白| = シアン。外は赤のまま。
+    assert_near(pixel(&frame, 50, 50), [0, 255, 255], 3);
+    assert_near(pixel(&frame, 5, 5), [255, 0, 0], 3);
+}
+
+#[test]
+fn group_transitions_crossfade_the_contents() {
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    c.create_group(1, CANVAS, None, 0, place(0.0, 0.0, -1.0, -1.0, 255.0), 0)
+        .unwrap();
+    c.create_color(
+        2,
+        CANVAS,
+        Some(1),
+        Color::BLACK,
+        0,
+        place(0.0, 0.0, 100.0, 100.0, 255.0),
+        0,
+    )
+    .unwrap();
+    c.freeze_group(1).unwrap();
+    c.remove(2, 0, 0.0).unwrap();
+    c.update(0.0);
+    c.create_color(
+        3,
+        CANVAS,
+        Some(1),
+        Color::WHITE,
+        0,
+        place(0.0, 0.0, 100.0, 100.0, 255.0),
+        0,
+    )
+    .unwrap();
+    c.add_group_transition(1, TransitionKind::Crossfade, None, 0.0, 1000)
+        .unwrap();
+    c.start(true, 0.0);
+    let frame = draw(&mut r, &mut c, 500.0);
+    assert_near(pixel(&frame, 50, 50), [128, 128, 128], 4);
+}
+
+#[test]
+fn animated_effect_parameters_are_drawn() {
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    c.create_color(
+        1,
+        CANVAS,
+        None,
+        Color::rgba(200, 100, 50, 255),
+        0,
+        place(0.0, 0.0, 100.0, 100.0, 255.0),
+        0,
+    )
+    .unwrap();
+    c.create_effect(10, 1, EffectKind::Brightness, [1.0, 0.0, 0.0, 0.0])
+        .unwrap();
+    // 明るさを 1 から 0 へ 1000 ms で。
+    let to_zero = Expr::new(vec![Op::From, Op::Const(0.0), Op::Progress, Op::Mix]).unwrap();
+    c.attach(1, 10, 0, 0, to_zero, 0, 1000, 0).unwrap();
+    c.start(false, 0.0);
+    c.update(500.0);
+    let frame = draw(&mut r, &mut c, 500.0);
+    assert_near(pixel(&frame, 50, 50), [100, 50, 25], 3);
+}

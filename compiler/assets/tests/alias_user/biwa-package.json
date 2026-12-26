@@ -1,0 +1,21 @@
+{
+  "name": "alias_user",
+  "version": "0.1.0",
+  "description": "passes its own types as trait objects to alias_lib",
+  "dependencies": [
+    {
+      "name": "std",
+      "version": {
+        "min": "0.1.0",
+        "max": "0.2.0"
+      }
+    },
+    {
+      "name": "alias_lib",
+      "version": {
+        "min": "0.1.0",
+        "max": "0.2.0"
+      }
+    }
+  ]
+}

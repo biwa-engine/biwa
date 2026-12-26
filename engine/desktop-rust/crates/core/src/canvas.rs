@@ -1,20 +1,26 @@
-//! canvas オブジェクト・グループ・アニメーション・転換 (ABI 12。`docs/media-object-model.md`)。
+//! canvas オブジェクト・グループ・効果・マスク・アニメーション・転換 (ABI 13。`docs/media-object-model.md`)。
 //!
 //! 規則は Web 版 (`engine/nodejs/src/engine/canvas/CanvasObjects.ts`) と同じである。
 //!
 //! - biwa 側のパラメータを正とし、描くときに毎回 px に射影する。
-//!   x / y / w / h は canvas の範囲が -50..50 の単位で持つので、canvas の大きさが変われば追従する。
-//! - オブジェクトは画像・単色の面・グループの 3 種類。グループは子の入れ物で、自分の位置・回転・拡大・不透明度を
-//!   子に掛ける (子の x / y はグループの位置からの相対)。合成方法 (blend) は、子が normal なら親のものを受け継ぐ。
-//! - パラメータのアニメーションは [`Animations`] (replace / add / multiply の層とハンドル)。
-//! - 転換: `freeze` で今の canvas を写し取り (オブジェクトと値の写し。描くのは毎フレーム)、以後は写しを描く。
-//!   発火すると、写し (前) と今の canvas (後) をそれぞれテクスチャに描いて混ぜる。終わると今の canvas に戻る。
-//! - 大きさを指定しない (負の) `w` / `h` は、画像の元の大きさと canvas の大きさから 1 度だけ決める。
+//!   x / y / w / h は canvas の単位 (canvas の範囲が -50..50) か、グループの単位 (入っているグループの箱の範囲が -50..50。
+//!   原点は箱の中心) で持つ。どちらかはパラメータごとに作るときに決める (`units`)。根の箱は canvas。
+//! - オブジェクトは画像・単色の面・グループ・マスクの 4 種類。グループは子の入れ物で、自分の変換を子に掛ける。
+//!   グループの箱は、大きさを指定したもの (Sized) なら自分の矩形、そうでなければ (Auto) canvas の単位で置いた子の
+//!   落ち着いた値 (アニメーションを除く) の外接矩形。
+//! - 効果・マスク・不透明度 < 1 のグループ・normal 以外の合成のグループ・高度な合成・箱で切るもの・転換中のグループは、
+//!   テクスチャに描いてから合成する ([`Painter::draw_offscreen`])。テクスチャは物体の中の座標 (軸が原点、
+//!   自分の回転・拡大の前) で、画面の上の拡大率に合わせた解像度で描く。
+//! - パラメータのアニメーションは [`Animations`] (replace / add / multiply の層とハンドル)。効果のパラメータも同じ表に入る。
+//! - 転換: `freeze` で今の canvas (またはグループの中身) を写し取り (オブジェクトと値の写し。描くのは毎フレーム)、
+//!   以後は写しを描く。発火すると、写し (前) と今 (後) をそれぞれテクスチャに描いて混ぜる。終わると今に戻る。
+//! - 大きさを指定しない (負の) `w` / `h` と Contain は、画像の元の大きさと箱の大きさから 1 度だけ決める。
 
 use std::collections::{BTreeMap, HashMap};
 
 use crate::animation::{Animations, Composite, Handle};
-use crate::draw::{Blend, DrawItem, TransitionKind};
+use crate::draw::{Blend, DrawItem, FilterOp, MaskMode, TransitionKind};
+use crate::effect::{self, ColorMatrix, EffectKind};
 use crate::expr::Expr;
 use crate::geometry::{Color, Rect};
 use crate::image::ImageHandle;
@@ -23,13 +29,13 @@ use crate::syscall::UiId;
 /// アニメーションできるパラメータ。値はオブジェクトの状態の添字でもある。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Param {
-    /// 位置の x。canvas の中央 (グループの中ではグループの位置) が原点で右が正。canvas の範囲が -50..50 の単位。
+    /// 位置の x。右が正。canvas の単位なら親の原点 (グループの位置) から、グループの単位なら親の箱の中心から測る。
     X = 0,
     /// 位置の y。**上が正**。
     Y = 1,
-    /// 幅。100 が canvas の幅。負なら「指定しない」(画像の元の大きさから決める)。グループでは使わない。
+    /// 幅。canvas の単位なら 100 が canvas の幅、グループの単位なら親の箱の幅。負なら「指定しない」。
     W = 2,
-    /// 高さ。100 が canvas の高さ。
+    /// 高さ。
     H = 3,
     /// 不透明度。0 (透明) 〜 255 (不透明)。
     Alpha = 4,
@@ -42,9 +48,11 @@ pub enum Param {
     /// 拡大率 (1 が等倍)。軸のまわりに掛ける。
     ScaleX = 8,
     ScaleY = 9,
+    /// マスクの rule / wipe の進み具合 (0〜1)。マスクだけが持つ。
+    MaskProgress = 10,
+    /// マスクの rule / wipe の境目のぼかし (0〜1)。マスクだけが持つ。
+    MaskVague = 11,
 }
-
-pub const PARAM_COUNT: usize = 10;
 
 impl Param {
     pub fn from_raw(raw: i32) -> Option<Self> {
@@ -59,13 +67,78 @@ impl Param {
             7 => Self::AnchorY,
             8 => Self::ScaleX,
             9 => Self::ScaleY,
+            10 => Self::MaskProgress,
+            11 => Self::MaskVague,
+            _ => return None,
+        })
+    }
+
+    /// `units` の中で、このパラメータがグループの単位かを表すビット (x / y / w / h 以外は 0)。
+    fn unit_bit(self) -> u8 {
+        match self {
+            Self::X => UNIT_X,
+            Self::Y => UNIT_Y,
+            Self::W => UNIT_W,
+            Self::H => UNIT_H,
+            _ => 0,
+        }
+    }
+}
+
+/// `units` のビット: x / y / w / h がグループの単位 (入っているグループの箱が基準)。
+pub const UNIT_X: u8 = 1;
+pub const UNIT_Y: u8 = 2;
+pub const UNIT_W: u8 = 4;
+pub const UNIT_H: u8 = 8;
+
+/// `sys_canvas_animation_attach` の flags: 式の値がグループの単位 (x / y / w / h のとき。違えばパラメータの単位に直す)。
+pub const GROUP_UNITS: i32 = 4;
+
+/// 作るときの値 (x, y, w, h, alpha, theta)。anchor は 0、拡大率は 1 から始まる。
+pub type Placement = [f64; 6];
+
+/// 大きさの決め方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fit {
+    /// 決めた幅・高さ。負 (指定しない) の方は画像の縦横比から、両方負なら画像の元の大きさ (px)。
+    #[default]
+    Exact,
+    /// 縦横比を保って w × h の枠に収める。
+    Contain,
+}
+
+impl Fit {
+    pub fn from_raw(raw: i32) -> Option<Self> {
+        Some(match raw {
+            0 => Self::Exact,
+            1 => Self::Contain,
             _ => return None,
         })
     }
 }
 
-/// 作るときの値 (x, y, w, h, alpha, theta)。anchor は 0、拡大率は 1 から始まる。
-pub type Placement = [f64; 6];
+/// マスクの種類 (`sys_canvas_mask_create` の `kind`)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaskKind {
+    Alpha,
+    Luminance,
+    /// 輝度をしきい値にして、進み具合 (`MaskProgress`) で暗い所から先に見せる。
+    Rule,
+    /// マスクの物体の中の x が -50 から 50 の順に見せる (回せば向きが変わる)。
+    Wipe,
+}
+
+impl MaskKind {
+    pub fn from_raw(raw: i32) -> Option<Self> {
+        Some(match raw {
+            0 => Self::Alpha,
+            1 => Self::Luminance,
+            2 => Self::Rule,
+            3 => Self::Wipe,
+            _ => return None,
+        })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 enum Kind {
@@ -73,11 +146,22 @@ enum Kind {
         image: ImageHandle,
         /// 画像の元の大きさ [px]。読み込みが終わるまで `None` (その間は描かない)。
         natural: Option<(u32, u32)>,
-        /// 負の w / h を決め終えたか。
-        auto_size_resolved: bool,
+        /// 負の w / h と Contain を決め終えたか。
+        resolved: bool,
     },
     Color(Color),
-    Group,
+    Group {
+        /// 大きさを指定したグループ (箱が自分の矩形)。偽なら箱は子から決まる。
+        sized: bool,
+    },
+    /// 親の物体のマスク。それ自体は描かない。
+    Mask {
+        image: Option<ImageHandle>,
+        natural: Option<(u32, u32)>,
+        resolved: bool,
+        kind: MaskKind,
+        invert: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -91,12 +175,34 @@ struct CanvasObject {
     blend: Blend,
     /// 消える予定の時刻。
     delete_at: Option<f64>,
+    /// x / y / w / h のどれがグループの単位か (`UNIT_*`)。
+    units: u8,
+    fit: Fit,
+    /// 箱の外を切る。
+    clip: bool,
+    /// 効果の列 (掛ける順)。
+    effects: Vec<UiId>,
+    /// マスクの物体。
+    mask: Option<UiId>,
 }
 
-/// 写し取った canvas (転換の前の画面)。
+impl CanvasObject {
+    fn is_mask(&self) -> bool {
+        matches!(self.kind, Kind::Mask { .. })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Effect {
+    object: UiId,
+    kind: EffectKind,
+}
+
+/// 写し取った画面 (転換の前)。canvas 全体か、グループの子孫。
 #[derive(Debug, Clone, Default)]
 struct Snapshot {
     objects: BTreeMap<UiId, CanvasObject>,
+    effects: BTreeMap<UiId, Effect>,
     values: HashMap<(UiId, u8), f64>,
 }
 
@@ -122,13 +228,33 @@ struct Screen {
     running: Option<Running>,
 }
 
+impl Screen {
+    fn progress(&self, now: f64) -> Option<(Running, f64)> {
+        let r = self.running?;
+        let p = if r.spec.duration > 0.0 {
+            ((now - r.start_at) / r.spec.duration).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        Some((r, p))
+    }
+}
+
 /// canvas オブジェクトの全体。時刻はエンジン時計 [ms] を外から受け取る。
 #[derive(Debug, Default)]
 pub struct Canvas {
     objects: BTreeMap<UiId, CanvasObject>,
+    effects: BTreeMap<UiId, Effect>,
     params: Animations<UiId>,
+    /// 出力先の canvas ごとの転換。
     screens: BTreeMap<UiId, Screen>,
+    /// グループごとの転換。
+    group_screens: BTreeMap<UiId, Screen>,
     next_order: u64,
+    /// 最後に描いたときの canvas の範囲 (単位の違うアニメーションを直すのに使う)。
+    areas: HashMap<UiId, Rect>,
+    /// このフレームで使ったテクスチャの番号 (`begin_frame` で 0 に戻す)。
+    layer_seq: u32,
 }
 
 /// 物理ピクセルの上の 2x3 のアフィン変換 (`x' = a x + b y + tx`, `y' = c x + d y + ty`)。
@@ -143,8 +269,29 @@ struct Affine {
 }
 
 impl Affine {
+    const IDENTITY: Self = Self {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        tx: 0.0,
+        ty: 0.0,
+    };
+
     fn translate(x: f64, y: f64) -> Self {
-        Self { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: x, ty: y }
+        Self {
+            tx: x,
+            ty: y,
+            ..Self::IDENTITY
+        }
+    }
+
+    fn scale(s: f64) -> Self {
+        Self {
+            a: s,
+            d: s,
+            ..Self::IDENTITY
+        }
     }
 
     /// `self` の後に `rhs` を掛ける前の変換 (`self · rhs`: 先に rhs、次に self)。
@@ -163,6 +310,16 @@ impl Affine {
         (self.a * x + self.b * y + self.tx, self.c * x + self.d * y + self.ty)
     }
 
+    /// 2x2 の部分 (`DrawItem` の `transform`)。
+    fn linear(self) -> [f32; 4] {
+        [self.a as f32, self.b as f32, self.c as f32, self.d as f32]
+    }
+
+    /// 画面の上の拡大率 (縦横の大きい方)。
+    fn magnitude(self) -> f64 {
+        (self.a.hypot(self.c)).max(self.b.hypot(self.d))
+    }
+
     /// 位置 (px, py)・回転 (biwa の度。正は反時計回り)・拡大率。
     fn place(px: f64, py: f64, theta: f64, sx: f64, sy: f64) -> Self {
         // 描画は y が下向きなので、反時計回りは負の角度になる。
@@ -171,21 +328,868 @@ impl Affine {
     }
 }
 
+/// 物体の中の座標 (px、y は下向き、原点は軸の点) の上の矩形。箱や描く範囲。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Bounds {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
+
+impl Bounds {
+    fn centered(cx: f64, cy: f64, w: f64, h: f64) -> Self {
+        Self {
+            x0: cx - w / 2.0,
+            y0: cy - h / 2.0,
+            x1: cx + w / 2.0,
+            y1: cy + h / 2.0,
+        }
+    }
+
+    fn width(self) -> f64 {
+        self.x1 - self.x0
+    }
+
+    fn height(self) -> f64 {
+        self.y1 - self.y0
+    }
+
+    fn center(self) -> (f64, f64) {
+        ((self.x0 + self.x1) / 2.0, (self.y0 + self.y1) / 2.0)
+    }
+
+    fn union(self, o: Self) -> Self {
+        Self {
+            x0: self.x0.min(o.x0),
+            y0: self.y0.min(o.y0),
+            x1: self.x1.max(o.x1),
+            y1: self.y1.max(o.y1),
+        }
+    }
+
+    fn pad(self, x: f64, y: f64) -> Self {
+        Self {
+            x0: self.x0 - x,
+            y0: self.y0 - y,
+            x1: self.x1 + x,
+            y1: self.y1 + y,
+        }
+    }
+
+    fn scaled(self, s: f64) -> Self {
+        Self {
+            x0: self.x0 * s,
+            y0: self.y0 * s,
+            x1: self.x1 * s,
+            y1: self.y1 * s,
+        }
+    }
+
+    /// 中心が `center`、半分の大きさが `half` の矩形を `m` で写した外接矩形。
+    fn of_quad(m: Affine, center: (f64, f64), half: (f64, f64)) -> Self {
+        let mut b = Self {
+            x0: f64::INFINITY,
+            y0: f64::INFINITY,
+            x1: f64::NEG_INFINITY,
+            y1: f64::NEG_INFINITY,
+        };
+        for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let (x, y) = m.apply(center.0 + sx * half.0, center.1 + sy * half.1);
+            b = Self {
+                x0: b.x0.min(x),
+                y0: b.y0.min(y),
+                x1: b.x1.max(x),
+                y1: b.y1.max(y),
+            };
+        }
+        b
+    }
+}
+
+/// 箱 (グループの単位の基準)。物体の中の座標で、中心と大きさ。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BoxPx {
+    cx: f64,
+    cy: f64,
+    w: f64,
+    h: f64,
+}
+
+impl BoxPx {
+    fn bounds(self) -> Bounds {
+        Bounds::centered(self.cx, self.cy, self.w, self.h)
+    }
+}
+
+/// テクスチャの 1 辺の上限 [px] (WebGL2 でも大抵使える大きさ)。
+const MAX_TEXTURE: f64 = 4096.0;
+
 /// 描くときのパラメータの読み方 (今の値か、写し取った値か)。
 trait Values {
-    fn value(&self, id: UiId, param: Param) -> f64;
+    fn value(&self, id: UiId, param: u8) -> f64;
+    /// 落ち着いた値 (Auto の箱に使う)。写しでは今の値と同じ。
+    fn base(&self, id: UiId, param: u8) -> f64;
 }
 
 impl Values for Animations<UiId> {
-    fn value(&self, id: UiId, param: Param) -> f64 {
-        self.get(id, param as u8).unwrap_or(0.0)
+    fn value(&self, id: UiId, param: u8) -> f64 {
+        self.get(id, param).unwrap_or(0.0)
+    }
+
+    fn base(&self, id: UiId, param: u8) -> f64 {
+        Animations::base(self, id, param).unwrap_or(0.0)
     }
 }
 
 impl Values for HashMap<(UiId, u8), f64> {
-    fn value(&self, id: UiId, param: Param) -> f64 {
-        self.get(&(id, param as u8)).copied().unwrap_or(0.0)
+    fn value(&self, id: UiId, param: u8) -> f64 {
+        self.get(&(id, param)).copied().unwrap_or(0.0)
     }
+
+    fn base(&self, id: UiId, param: u8) -> f64 {
+        self.value(id, param)
+    }
+}
+
+/// オブジェクトの木と値の読み方。大きさ・位置・箱を px で求める。
+struct Frame<'a> {
+    objects: &'a BTreeMap<UiId, CanvasObject>,
+    values: &'a dyn Values,
+    /// canvas の単位 1 つが何 px か (横, 縦)。
+    unit: (f64, f64),
+}
+
+impl Frame<'_> {
+    fn v(&self, id: UiId, p: Param, base: bool) -> f64 {
+        if base {
+            self.values.base(id, p as u8)
+        } else {
+            self.values.value(id, p as u8)
+        }
+    }
+
+    /// 親 `parent` の子 (マスクを除く) を、描く順 (z_index, 作った順) に並べる。
+    fn children(&self, canvas: UiId, parent: Option<UiId>) -> Vec<UiId> {
+        let mut ids: Vec<UiId> = self
+            .objects
+            .iter()
+            .filter(|(_, o)| o.canvas == canvas && o.parent == parent && !o.is_mask())
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_by_key(|id| (self.objects[id].z_index, self.objects[id].order));
+        ids
+    }
+
+    /// 位置 [px] (親の中の座標)。`pb` は親の箱。
+    fn position(&self, id: UiId, pb: BoxPx, base: bool) -> (f64, f64) {
+        let units = self.objects[&id].units;
+        let x = self.v(id, Param::X, base);
+        let y = self.v(id, Param::Y, base);
+        let px = if units & UNIT_X != 0 {
+            pb.cx + x / 100.0 * pb.w
+        } else {
+            x * self.unit.0
+        };
+        let py = if units & UNIT_Y != 0 {
+            pb.cy - y / 100.0 * pb.h
+        } else {
+            -y * self.unit.1
+        };
+        (px, py)
+    }
+
+    /// w / h の値 [px] (負なら指定しない)。
+    fn raw_size(&self, id: UiId, pb: BoxPx, base: bool) -> (f64, f64) {
+        let units = self.objects[&id].units;
+        let w = self.v(id, Param::W, base);
+        let h = self.v(id, Param::H, base);
+        let to_px = |v: f64, group: bool, box_len: f64, unit: f64| {
+            if v < 0.0 {
+                -1.0
+            } else if group {
+                v / 100.0 * box_len
+            } else {
+                v * unit
+            }
+        };
+        (
+            to_px(w, units & UNIT_W != 0, pb.w, self.unit.0),
+            to_px(h, units & UNIT_H != 0, pb.h, self.unit.1),
+        )
+    }
+
+    /// 自分の矩形の大きさ [px]。画像がまだ読めていなければ `None`。Auto のグループは `None`。
+    fn size(&self, id: UiId, pb: BoxPx, base: bool) -> Option<(f64, f64)> {
+        let (w, h) = self.raw_size(id, pb, base);
+        match self.objects[&id].kind {
+            Kind::Image { natural, .. }
+            | Kind::Mask {
+                natural,
+                image: Some(_),
+                ..
+            } => natural.map(|n| auto_size(w, h, n)),
+            Kind::Mask { image: None, .. } => Some((
+                if w < 0.0 { pb.w } else { w },
+                if h < 0.0 { pb.h } else { h },
+            )),
+            Kind::Color(_) | Kind::Group { sized: true } => Some((w.max(0.0), h.max(0.0))),
+            Kind::Group { sized: false } => None,
+        }
+    }
+
+    /// 自分の中の座標 (原点は軸の点) での箱。
+    fn own_box(&self, canvas: UiId, id: UiId, pb: BoxPx, base: bool) -> Option<BoxPx> {
+        if let Kind::Group { sized: false } = self.objects[&id].kind {
+            return Some(self.auto_box(canvas, id, base));
+        }
+        let (w, h) = self.size(id, pb, base)?;
+        let (ax, ay) = (
+            self.v(id, Param::AnchorX, base),
+            self.v(id, Param::AnchorY, base),
+        );
+        // 軸 (anchor) が原点に来るよう、矩形の中心を軸の反対へずらす。
+        Some(BoxPx {
+            cx: -ax / 100.0 * w,
+            cy: ay / 100.0 * h,
+            w,
+            h,
+        })
+    }
+
+    /// 子から決まる箱 (canvas の単位で置いた子の落ち着いた値の外接矩形)。子が無ければ原点の大きさ 0 の箱。
+    fn auto_box(&self, canvas: UiId, id: UiId, base: bool) -> BoxPx {
+        // 子の canvas の単位の位置は箱に依らないので、仮の箱で求めてよい。
+        let dummy = BoxPx {
+            cx: 0.0,
+            cy: 0.0,
+            w: 0.0,
+            h: 0.0,
+        };
+        let mut all: Option<Bounds> = None;
+        for child in self.children(canvas, Some(id)) {
+            let o = &self.objects[&child];
+            if o.units != 0 {
+                continue;
+            }
+            let Some(cb) = self.own_box(canvas, child, dummy, base) else {
+                continue;
+            };
+            let (px, py) = self.position(child, dummy, base);
+            let m = Affine::place(
+                px,
+                py,
+                self.v(child, Param::Theta, base),
+                self.v(child, Param::ScaleX, base),
+                self.v(child, Param::ScaleY, base),
+            );
+            let b = Bounds::of_quad(m, (cb.cx, cb.cy), (cb.w / 2.0, cb.h / 2.0));
+            all = Some(all.map_or(b, |a| a.union(b)));
+        }
+        match all {
+            Some(b) => {
+                let (cx, cy) = b.center();
+                BoxPx {
+                    cx,
+                    cy,
+                    w: b.width(),
+                    h: b.height(),
+                }
+            }
+            None => BoxPx {
+                cx: 0.0,
+                cy: 0.0,
+                w: 0.0,
+                h: 0.0,
+            },
+        }
+    }
+
+    /// 親の中での変換 (位置・回転・拡大率)。
+    fn local(&self, id: UiId, pb: BoxPx) -> Affine {
+        let (px, py) = self.position(id, pb, false);
+        Affine::place(
+            px,
+            py,
+            self.v(id, Param::Theta, false),
+            self.v(id, Param::ScaleX, false),
+            self.v(id, Param::ScaleY, false),
+        )
+    }
+
+    /// 根 (canvas) から `id` の親までたどって、親の箱を求める。
+    fn parent_box(&self, canvas: UiId, id: UiId, root: BoxPx) -> BoxPx {
+        let mut chain = Vec::new();
+        let mut at = self.objects.get(&id).and_then(|o| o.parent);
+        while let Some(p) = at {
+            chain.push(p);
+            at = self.objects.get(&p).and_then(|o| o.parent);
+        }
+        let mut pb = root;
+        for g in chain.into_iter().rev() {
+            pb = self.own_box(canvas, g, pb, false).unwrap_or(pb);
+        }
+        pb
+    }
+}
+
+/// 画像の大きさ [px]。負の w / h (指定しない) は元の大きさから決める (`Canvas::resolve_sizes` と同じ規則。
+/// 写し取った canvas は値を決め直さないので、描くときにも求める)。
+fn auto_size(w: f64, h: f64, natural: (u32, u32)) -> (f64, f64) {
+    let (nw, nh) = (f64::from(natural.0), f64::from(natural.1));
+    if nw <= 0.0 || nh <= 0.0 {
+        return (0.0, 0.0);
+    }
+    match (w < 0.0, h < 0.0) {
+        (true, true) => (nw, nh),
+        (true, false) => (nw * (h / nh), h),
+        (false, true) => (w, nh * (w / nw)),
+        (false, false) => (w, h),
+    }
+}
+
+/// 描く物体の木 (今の canvas か、写し)。
+struct Tree<'a> {
+    objects: &'a BTreeMap<UiId, CanvasObject>,
+    effects: &'a BTreeMap<UiId, Effect>,
+    values: &'a dyn Values,
+}
+
+/// 描画の指示を組み立てる。
+struct Painter<'a> {
+    canvas: UiId,
+    unit: (f64, f64),
+    now: f64,
+    tree: Tree<'a>,
+    /// グループごとの転換 (今の canvas を描くときだけ)。
+    group_screens: Option<&'a BTreeMap<UiId, Screen>>,
+    layer_seq: &'a mut u32,
+}
+
+impl<'a> Painter<'a> {
+    fn frame(&self) -> Frame<'a> {
+        Frame {
+            objects: self.tree.objects,
+            values: self.tree.values,
+            unit: self.unit,
+        }
+    }
+
+    fn alloc(&mut self) -> u32 {
+        *self.layer_seq += 1;
+        *self.layer_seq
+    }
+
+    fn draw_children(
+        &mut self,
+        parent: Option<UiId>,
+        pb: BoxPx,
+        world: Affine,
+        alpha: f64,
+        out: &mut Vec<DrawItem>,
+    ) {
+        for id in self.frame().children(self.canvas, parent) {
+            self.draw_object(id, pb, world, alpha, out);
+        }
+    }
+
+    /// テクスチャに描いてから合成するか。
+    fn needs_layer(&self, id: UiId) -> bool {
+        let o = &self.tree.objects[&id];
+        if !o.effects.is_empty() || o.mask.is_some() || o.blend.is_advanced() {
+            return true;
+        }
+        match o.kind {
+            Kind::Group { .. } => {
+                o.blend != Blend::Normal
+                    || o.clip
+                    || self.tree.values.value(id, Param::Alpha as u8) < 255.0
+                    || self.group_screen(id).is_some_and(|s| s.frozen.is_some())
+            }
+            _ => false,
+        }
+    }
+
+    fn group_screen(&self, id: UiId) -> Option<&'a Screen> {
+        self.group_screens.and_then(|s| s.get(&id))
+    }
+
+    fn draw_object(
+        &mut self,
+        id: UiId,
+        pb: BoxPx,
+        world: Affine,
+        alpha: f64,
+        out: &mut Vec<DrawItem>,
+    ) {
+        let frame = self.frame();
+        let alpha = alpha * (frame.v(id, Param::Alpha, false).clamp(0.0, 255.0) / 255.0);
+        if alpha <= 0.0 {
+            return;
+        }
+        let m = world.then(frame.local(id, pb));
+        if self.needs_layer(id) {
+            self.draw_offscreen(id, pb, m, alpha, out);
+            return;
+        }
+        let object = &self.tree.objects[&id];
+        let Some(own) = frame.own_box(self.canvas, id, pb, false) else {
+            return;
+        };
+        match object.kind {
+            Kind::Group { .. } => self.draw_children(Some(id), own, m, alpha, out),
+            _ => emit_plain(object, own, m, alpha, object.blend, out),
+        }
+    }
+
+    /// テクスチャに描いてから合成する。`m` は自分の変換まで含めた、描く先の上の変換。
+    fn draw_offscreen(
+        &mut self,
+        id: UiId,
+        pb: BoxPx,
+        m: Affine,
+        alpha: f64,
+        out: &mut Vec<DrawItem>,
+    ) {
+        let frame = self.frame();
+        let object = self.tree.objects[&id].clone();
+        let Some(own) = frame.own_box(self.canvas, id, pb, false) else {
+            return;
+        };
+        // マスクの画像が読めるまでは描かない (中身が一瞬だけ全部見えないように)。
+        let mask = object
+            .mask
+            .filter(|mid| self.tree.objects.contains_key(mid));
+        if let Some(mid) = mask
+            && let Kind::Mask {
+                image: Some(_),
+                natural: None,
+                ..
+            } = self.tree.objects[&mid].kind
+        {
+            return;
+        }
+        let pad = self.blur_padding(&object);
+        let mut s = m.magnitude().max(1e-6);
+        for _ in 0..2 {
+            // 前の中身 (グループの転換の写し) と今の中身を、倍率 s の自分の中の座標で描く。
+            let screen = match object.kind {
+                Kind::Group { .. } => self.group_screen(id).filter(|s| s.frozen.is_some()),
+                _ => None,
+            };
+            let mut content = Vec::new();
+            let mut old = Vec::new();
+            let inner = Affine::scale(s);
+            match object.kind {
+                Kind::Group { .. } => {
+                    match screen.map(|sc| (sc, sc.progress(self.now))) {
+                        Some((sc, Some(_))) => {
+                            self.draw_snapshot(
+                                sc.frozen.as_ref().expect("filtered"),
+                                id,
+                                own,
+                                inner,
+                                &mut old,
+                            );
+                            self.draw_children(Some(id), own, inner, 1.0, &mut content);
+                        }
+                        // 写し取ってまだ発火していない間は、前の中身だけを見せる。
+                        Some((sc, None)) => self.draw_snapshot(
+                            sc.frozen.as_ref().expect("filtered"),
+                            id,
+                            own,
+                            inner,
+                            &mut content,
+                        ),
+                        None => self.draw_children(Some(id), own, inner, 1.0, &mut content),
+                    }
+                }
+                _ => emit_plain(&object, own, inner, 1.0, Blend::Normal, &mut content),
+            }
+            let boxed = own.bounds().scaled(s);
+            let mut region = boxed;
+            if !object.clip {
+                for b in [items_bounds(&content), items_bounds(&old)]
+                    .into_iter()
+                    .flatten()
+                {
+                    region = region.union(b);
+                }
+            }
+            let region = region.pad(pad.0 * s, pad.1 * s);
+            if !(region.width() > 0.0 && region.height() > 0.0) {
+                return;
+            }
+            let longest = region.width().max(region.height());
+            if longest > MAX_TEXTURE && s > 1e-6 {
+                // 大きすぎるので解像度を落として描き直す。
+                s *= MAX_TEXTURE / longest;
+                continue;
+            }
+            let size = (
+                region.width().ceil().max(1.0),
+                region.height().ceil().max(1.0),
+            );
+            let shift = Affine::translate(-region.x0, -region.y0);
+            let rect = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+            let mut current = self.alloc();
+            out.push(DrawItem::BeginLayer {
+                layer: current,
+                rect,
+            });
+            out.extend(translate_items(content, shift));
+            out.push(DrawItem::EndLayer);
+            if let Some((running, progress)) = screen.and_then(|sc| sc.progress(self.now)) {
+                let before = self.alloc();
+                out.push(DrawItem::BeginLayer {
+                    layer: before,
+                    rect,
+                });
+                out.extend(translate_items(old, shift));
+                out.push(DrawItem::EndLayer);
+                let mixed = self.alloc();
+                out.push(DrawItem::BeginLayer { layer: mixed, rect });
+                out.push(DrawItem::Transition {
+                    old: before,
+                    new: current,
+                    rect,
+                    kind: running.spec.kind,
+                    progress: progress as f32,
+                    param: running.spec.param as f32,
+                    rule: running.spec.rule,
+                    alpha: 1.0,
+                });
+                out.push(DrawItem::EndLayer);
+                current = mixed;
+            }
+            current = self.apply_effects(&object, current, s, (-region.x0, -region.y0), out);
+            if let Some(mid) = mask {
+                let target = self.alloc();
+                out.push(DrawItem::BeginLayer {
+                    layer: target,
+                    rect,
+                });
+                let mask_object = &self.tree.objects[&mid];
+                let mframe = self.frame();
+                if let Some(mb) = mframe.own_box(self.canvas, mid, own, false) {
+                    let mm = shift.then(inner).then(mframe.local(mid, own));
+                    emit_plain(mask_object, mb, mm, 1.0, Blend::Normal, out);
+                }
+                out.push(DrawItem::EndLayer);
+                let Kind::Mask { kind, invert, .. } = mask_object.kind else {
+                    unreachable!("masks are Kind::Mask")
+                };
+                let dst = self.alloc();
+                out.push(DrawItem::Mask {
+                    src: current,
+                    mask: target,
+                    dst,
+                    mode: match kind {
+                        MaskKind::Alpha => MaskMode::Alpha,
+                        MaskKind::Luminance => MaskMode::Luminance,
+                        MaskKind::Rule | MaskKind::Wipe => MaskMode::Rule,
+                    },
+                    invert,
+                    progress: mframe.v(mid, Param::MaskProgress, false) as f32,
+                    vague: mframe.v(mid, Param::MaskVague, false) as f32,
+                });
+                current = dst;
+            }
+            let (cx, cy) = region.center();
+            let (cx, cy) = m.apply(cx / s, cy / s);
+            out.push(DrawItem::Layer {
+                layer: current,
+                center_x: cx as f32,
+                center_y: cy as f32,
+                width: (region.width() / s) as f32,
+                height: (region.height() / s) as f32,
+                transform: m.linear(),
+                alpha: alpha as f32,
+                blend: object.blend,
+            });
+            return;
+        }
+    }
+
+    /// グループの転換の写しから、そのグループの中身を描く。
+    fn draw_snapshot(
+        &mut self,
+        snapshot: &'a Snapshot,
+        group: UiId,
+        own: BoxPx,
+        world: Affine,
+        out: &mut Vec<DrawItem>,
+    ) {
+        let mut inner = Painter {
+            canvas: self.canvas,
+            unit: self.unit,
+            now: self.now,
+            tree: Tree {
+                objects: &snapshot.objects,
+                effects: &snapshot.effects,
+                values: &snapshot.values,
+            },
+            group_screens: None,
+            layer_seq: self.layer_seq,
+        };
+        inner.draw_children(Some(group), own, world, 1.0, out);
+    }
+
+    /// ぼかしが外へ広がる幅 [物体の中の px] (横, 縦)。
+    fn blur_padding(&self, object: &CanvasObject) -> (f64, f64) {
+        let mut pad = (0.0, 0.0);
+        for e in &object.effects {
+            if let Some(Effect {
+                kind: EffectKind::Blur,
+                ..
+            }) = self.tree.effects.get(e)
+            {
+                let sx = self.tree.values.value(*e, 0).max(0.0) * self.unit.0;
+                let sy = self.tree.values.value(*e, 1).max(0.0) * self.unit.1;
+                pad.0 += sx * effect::BLUR_EXTENT;
+                pad.1 += sy * effect::BLUR_EXTENT;
+            }
+        }
+        pad
+    }
+
+    /// 効果を順に掛け、最後のテクスチャの番号を返す。続いた色の効果は 1 つの行列にまとめる。
+    fn apply_effects(
+        &mut self,
+        object: &CanvasObject,
+        mut current: u32,
+        s: f64,
+        origin: (f64, f64),
+        out: &mut Vec<DrawItem>,
+    ) -> u32 {
+        let mut pending: Option<ColorMatrix> = None;
+        let flush = |painter: &mut Self,
+                     pending: &mut Option<ColorMatrix>,
+                     current: &mut u32,
+                     out: &mut Vec<DrawItem>| {
+            if let Some(m) = pending.take()
+                && m != effect::IDENTITY
+            {
+                let dst = painter.alloc();
+                out.push(DrawItem::Filter {
+                    src: *current,
+                    dst,
+                    op: FilterOp::ColorMatrix(m),
+                });
+                *current = dst;
+            }
+        };
+        for e in &object.effects {
+            let Some(effect) = self.tree.effects.get(e).copied() else {
+                continue;
+            };
+            let params: Vec<f64> = (0..effect.kind.param_count())
+                .map(|p| self.tree.values.value(*e, p))
+                .collect();
+            if let Some(m) = effect::color_matrix(effect.kind, &params) {
+                pending = Some(match pending {
+                    Some(prev) => effect::compose(&m, &prev),
+                    None => m,
+                });
+                continue;
+            }
+            flush(self, &mut pending, &mut current, out);
+            match effect.kind {
+                EffectKind::Blur => {
+                    for (i, (dx, dy)) in [(1.0, 0.0), (0.0, 1.0)].into_iter().enumerate() {
+                        let unit = if i == 0 { self.unit.0 } else { self.unit.1 };
+                        let sigma = params[i].max(0.0) * unit * s;
+                        if sigma < 0.05 {
+                            continue;
+                        }
+                        let dst = self.alloc();
+                        out.push(DrawItem::Filter {
+                            src: current,
+                            dst,
+                            op: FilterOp::Blur {
+                                dx,
+                                dy,
+                                sigma: sigma as f32,
+                            },
+                        });
+                        current = dst;
+                    }
+                }
+                EffectKind::Mosaic => {
+                    let bw = params[0].max(0.0) * self.unit.0 * s;
+                    let bh = params[1].max(0.0) * self.unit.1 * s;
+                    if bw >= 1.0 || bh >= 1.0 {
+                        let dst = self.alloc();
+                        out.push(DrawItem::Filter {
+                            src: current,
+                            dst,
+                            op: FilterOp::Mosaic {
+                                block_w: bw.max(1.0) as f32,
+                                block_h: bh.max(1.0) as f32,
+                                origin_x: origin.0 as f32,
+                                origin_y: origin.1 as f32,
+                            },
+                        });
+                        current = dst;
+                    }
+                }
+                _ => {}
+            }
+        }
+        flush(self, &mut pending, &mut current, out);
+        current
+    }
+}
+
+/// 画像・単色の面・マスクを 1 つ描く (テクスチャを使わない描き方)。`own` は自分の箱、`m` は自分の変換まで含めた変換。
+fn emit_plain(
+    object: &CanvasObject,
+    own: BoxPx,
+    m: Affine,
+    alpha: f64,
+    blend: Blend,
+    out: &mut Vec<DrawItem>,
+) {
+    let (cx, cy) = m.apply(own.cx, own.cy);
+    let transform = m.linear();
+    let (center_x, center_y, width, height) = (cx as f32, cy as f32, own.w as f32, own.h as f32);
+    match object.kind {
+        Kind::Image {
+            image,
+            natural: Some(_),
+            ..
+        }
+        | Kind::Mask {
+            image: Some(image),
+            natural: Some(_),
+            ..
+        } => out.push(DrawItem::Image {
+            image,
+            center_x,
+            center_y,
+            width,
+            height,
+            transform,
+            alpha: alpha as f32,
+            mask: None,
+            blend,
+        }),
+        Kind::Mask { image: None, .. } => out.push(DrawItem::Ramp {
+            center_x,
+            center_y,
+            width,
+            height,
+            transform,
+        }),
+        Kind::Color(color) => out.push(DrawItem::Solid {
+            center_x,
+            center_y,
+            width,
+            height,
+            transform,
+            color: Color {
+                a: (f64::from(color.a) * alpha).round() as u8,
+                ..color
+            },
+            blend,
+        }),
+        // 読み込み前は大きさが分からないので描かない。グループはここに来ない。
+        _ => {}
+    }
+}
+
+/// 描く先に直接描かれるもの (入れ子のテクスチャの中身を除く) の外接矩形。
+fn items_bounds(items: &[DrawItem]) -> Option<Bounds> {
+    let mut depth = 0usize;
+    let mut all: Option<Bounds> = None;
+    for item in items {
+        let quad = match *item {
+            DrawItem::BeginLayer { .. } => {
+                depth += 1;
+                None
+            }
+            DrawItem::EndLayer => {
+                depth = depth.saturating_sub(1);
+                None
+            }
+            _ if depth > 0 => None,
+            DrawItem::Image {
+                center_x,
+                center_y,
+                width,
+                height,
+                transform,
+                ..
+            }
+            | DrawItem::Solid {
+                center_x,
+                center_y,
+                width,
+                height,
+                transform,
+                ..
+            }
+            | DrawItem::Layer {
+                center_x,
+                center_y,
+                width,
+                height,
+                transform,
+                ..
+            }
+            | DrawItem::Ramp {
+                center_x,
+                center_y,
+                width,
+                height,
+                transform,
+            } => Some((center_x, center_y, width, height, transform)),
+            _ => None,
+        };
+        if let Some((cx, cy, w, h, t)) = quad {
+            let m = Affine {
+                a: f64::from(t[0]),
+                b: f64::from(t[1]),
+                c: f64::from(t[2]),
+                d: f64::from(t[3]),
+                tx: f64::from(cx),
+                ty: f64::from(cy),
+            };
+            let b = Bounds::of_quad(m, (0.0, 0.0), (f64::from(w) / 2.0, f64::from(h) / 2.0));
+            all = Some(all.map_or(b, |a| a.union(b)));
+        }
+    }
+    all
+}
+
+/// 描く先に直接描かれるものを平行移動する (入れ子のテクスチャの中身はそれ自身の座標なので触らない)。
+fn translate_items(mut items: Vec<DrawItem>, shift: Affine) -> Vec<DrawItem> {
+    let mut depth = 0usize;
+    for item in &mut items {
+        match item {
+            DrawItem::BeginLayer { .. } => depth += 1,
+            DrawItem::EndLayer => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            DrawItem::Image {
+                center_x, center_y, ..
+            }
+            | DrawItem::Solid {
+                center_x, center_y, ..
+            }
+            | DrawItem::Layer {
+                center_x, center_y, ..
+            }
+            | DrawItem::Ramp {
+                center_x, center_y, ..
+            } => {
+                let (x, y) = shift.apply(f64::from(*center_x), f64::from(*center_y));
+                *center_x = x as f32;
+                *center_y = y as f32;
+            }
+            _ => {}
+        }
+    }
+    items
 }
 
 impl Canvas {
@@ -199,12 +1203,28 @@ impl Canvas {
         image: ImageHandle,
         z_index: i32,
         values: Placement,
+        units: u8,
+        fit: Fit,
         natural: Option<(u32, u32)>,
     ) -> Result<(), String> {
-        self.insert(id, canvas, parent, Kind::Image { image, natural, auto_size_resolved: false }, z_index, values)
+        self.insert(
+            id,
+            canvas,
+            parent,
+            Kind::Image {
+                image,
+                natural,
+                resolved: false,
+            },
+            z_index,
+            values,
+            units,
+            fit,
+        )
     }
 
     /// 単色の面を置く。
+    #[allow(clippy::too_many_arguments)]
     pub fn create_color(
         &mut self,
         id: UiId,
@@ -213,11 +1233,21 @@ impl Canvas {
         color: Color,
         z_index: i32,
         values: Placement,
+        units: u8,
     ) -> Result<(), String> {
-        self.insert(id, canvas, parent, Kind::Color(color), z_index, values)
+        self.insert(
+            id,
+            canvas,
+            parent,
+            Kind::Color(color),
+            z_index,
+            values,
+            units,
+            Fit::Exact,
+        )
     }
 
-    /// グループを置く (`w` / `h` は使わない)。
+    /// グループを置く。`w` / `h` が負なら箱は子から決まる (Auto)。
     pub fn create_group(
         &mut self,
         id: UiId,
@@ -225,10 +1255,71 @@ impl Canvas {
         parent: Option<UiId>,
         z_index: i32,
         values: Placement,
+        units: u8,
     ) -> Result<(), String> {
-        self.insert(id, canvas, parent, Kind::Group, z_index, values)
+        let sized = values[2] >= 0.0 && values[3] >= 0.0;
+        let values = if sized {
+            values
+        } else {
+            [values[0], values[1], -1.0, -1.0, values[4], values[5]]
+        };
+        self.insert(
+            id,
+            canvas,
+            parent,
+            Kind::Group { sized },
+            z_index,
+            values,
+            units,
+            Fit::Exact,
+        )
     }
 
+    /// 物体 `object` のマスクを置く (前のマスクは消える)。位置は `object` の中の座標 (グループの単位は `object` の箱が基準)。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_mask(
+        &mut self,
+        id: UiId,
+        object: UiId,
+        image: Option<ImageHandle>,
+        natural: Option<(u32, u32)>,
+        kind: MaskKind,
+        invert: bool,
+        values: Placement,
+        units: u8,
+        fit: Fit,
+    ) -> Result<(), String> {
+        let canvas = self
+            .objects
+            .get(&object)
+            .ok_or_else(|| format!("no such canvas object: {object}"))?
+            .canvas;
+        if self.objects[&object].is_mask() {
+            return Err(format!(
+                "canvas object {object} is a mask and cannot have a mask"
+            ));
+        }
+        if let Some(old) = self.objects[&object].mask {
+            self.remove_now(old);
+        }
+        let natural = if image.is_some() { natural } else { None };
+        let kind = Kind::Mask {
+            image,
+            natural,
+            resolved: false,
+            kind,
+            invert,
+        };
+        self.insert(id, canvas, Some(object), kind, 0, values, units, fit)?;
+        self.params.define(id, Param::MaskProgress as u8, 0.0);
+        self.params.define(id, Param::MaskVague as u8, 0.0);
+        if let Some(o) = self.objects.get_mut(&object) {
+            o.mask = Some(id);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn insert(
         &mut self,
         id: UiId,
@@ -237,20 +1328,44 @@ impl Canvas {
         kind: Kind,
         z_index: i32,
         values: Placement,
+        units: u8,
+        fit: Fit,
     ) -> Result<(), String> {
-        if self.objects.contains_key(&id) {
+        if self.objects.contains_key(&id) || self.effects.contains_key(&id) {
             return Err(format!("canvas object {id} already exists"));
         }
+        let is_mask = matches!(kind, Kind::Mask { .. });
         if let Some(p) = parent {
             match self.objects.get(&p) {
-                Some(o) if o.kind == Kind::Group && o.canvas == canvas => {}
-                Some(_) => return Err(format!("canvas object {p} is not a group of the same Canvas")),
+                Some(o) if o.canvas != canvas => {
+                    return Err(format!("canvas object {p} is not on the same Canvas"));
+                }
+                Some(o) if !is_mask && !matches!(o.kind, Kind::Group { .. }) => {
+                    return Err(format!("canvas object {p} is not a group"));
+                }
+                Some(_) => {}
                 None => return Err(format!("no such canvas group: {p}")),
             }
         }
         let order = self.next_order;
         self.next_order += 1;
-        self.objects.insert(id, CanvasObject { canvas, parent, kind, z_index, order, blend: Blend::Normal, delete_at: None });
+        self.objects.insert(
+            id,
+            CanvasObject {
+                canvas,
+                parent,
+                kind,
+                z_index,
+                order,
+                blend: Blend::Normal,
+                delete_at: None,
+                units: units & (UNIT_X | UNIT_Y | UNIT_W | UNIT_H),
+                fit,
+                clip: false,
+                effects: Vec::new(),
+                mask: None,
+            },
+        );
         for (param, value) in values.into_iter().enumerate() {
             self.params.define(id, param as u8, value);
         }
@@ -261,15 +1376,93 @@ impl Canvas {
         Ok(())
     }
 
+    fn object_mut(&mut self, id: UiId) -> Result<&mut CanvasObject, String> {
+        self.objects
+            .get_mut(&id)
+            .ok_or_else(|| format!("no such canvas object: {id}"))
+    }
+
     /// 合成方法を変える。
     pub fn set_blend(&mut self, id: UiId, blend: Blend) -> Result<(), String> {
-        self.objects.get_mut(&id).ok_or_else(|| format!("no such canvas object: {id}"))?.blend = blend;
+        self.object_mut(id)?.blend = blend;
         Ok(())
     }
 
-    /// `after` ミリ秒後に消す (グループなら中身ごと)。
+    /// 箱の外を切るか。
+    pub fn set_overflow(&mut self, id: UiId, clip: bool) -> Result<(), String> {
+        self.object_mut(id)?.clip = clip;
+        Ok(())
+    }
+
+    /// パラメータの落ち着いた値をすぐ変える (オブジェクトでも効果でもよい)。
+    pub fn set_param(&mut self, id: UiId, param: i32, value: f64) -> Result<(), String> {
+        let p = self.param_index(id, param)?;
+        self.params.set_base(id, p, value);
+        Ok(())
+    }
+
+    /// `id` (オブジェクトか効果) のパラメータ番号を確かめる。
+    fn param_index(&self, id: UiId, param: i32) -> Result<u8, String> {
+        if let Some(e) = self.effects.get(&id) {
+            return u8::try_from(param)
+                .ok()
+                .filter(|p| *p < e.kind.param_count())
+                .ok_or_else(|| format!("effect {:?} has no parameter {param}", e.kind));
+        }
+        let object = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| format!("no such canvas object or effect: {id}"))?;
+        let p = Param::from_raw(param).ok_or_else(|| format!("unknown canvas param: {param}"))?;
+        if matches!(p, Param::MaskProgress | Param::MaskVague) && !object.is_mask() {
+            return Err(format!(
+                "canvas object {id} is not a mask (param {param} belongs to masks)"
+            ));
+        }
+        Ok(p as u8)
+    }
+
+    /// 効果を物体の列の末尾に足す。
+    pub fn create_effect(
+        &mut self,
+        id: UiId,
+        object: UiId,
+        kind: EffectKind,
+        given: [f64; 4],
+    ) -> Result<(), String> {
+        if self.objects.contains_key(&id) || self.effects.contains_key(&id) {
+            return Err(format!("canvas effect {id} already exists"));
+        }
+        let o = self.object_mut(object)?;
+        if o.is_mask() {
+            return Err(format!(
+                "canvas object {object} is a mask and cannot have effects"
+            ));
+        }
+        o.effects.push(id);
+        self.effects.insert(id, Effect { object, kind });
+        for (p, v) in kind.initial(given).into_iter().enumerate() {
+            self.params.define(id, p as u8, v);
+        }
+        Ok(())
+    }
+
+    /// 効果を外す。
+    pub fn delete_effect(&mut self, id: UiId) -> Result<(), String> {
+        let e = self
+            .effects
+            .remove(&id)
+            .ok_or_else(|| format!("no such canvas effect: {id}"))?;
+        if let Some(o) = self.objects.get_mut(&e.object) {
+            o.effects.retain(|x| *x != id);
+        }
+        self.params.remove(id);
+        Ok(())
+    }
+
+    /// `after` ミリ秒後に消す (グループなら中身ごと。マスクなら親のマスクが外れる)。
     pub fn remove(&mut self, id: UiId, after: i32, now: f64) -> Result<(), String> {
-        let object = self.objects.get_mut(&id).ok_or_else(|| format!("no such canvas object: {id}"))?;
+        let object = self.object_mut(id)?;
         object.delete_at = Some(now + f64::from(after.max(0)));
         Ok(())
     }
@@ -279,8 +1472,20 @@ impl Canvas {
         for child in children {
             self.remove_now(child);
         }
-        self.objects.remove(&id);
+        if let Some(object) = self.objects.remove(&id) {
+            for e in object.effects {
+                self.effects.remove(&e);
+                self.params.remove(e);
+            }
+            if let Some(p) = object.parent
+                && let Some(parent) = self.objects.get_mut(&p)
+                && parent.mask == Some(id)
+            {
+                parent.mask = None;
+            }
+        }
         self.params.remove(id);
+        self.group_screens.remove(&id);
     }
 
     /// 出力先 `canvas` のオブジェクトをすべて今すぐ消す (std が scene の切れ目で呼ぶ)。消す予定のものも消す。
@@ -288,12 +1493,19 @@ impl Canvas {
     pub fn clear(&mut self, canvas: UiId) {
         let ids: Vec<UiId> = self.objects.iter().filter(|(_, o)| o.canvas == canvas).map(|(id, _)| *id).collect();
         for id in ids {
-            self.objects.remove(&id);
+            if let Some(object) = self.objects.remove(&id) {
+                for e in object.effects {
+                    self.effects.remove(&e);
+                    self.params.remove(e);
+                }
+            }
             self.params.remove(id);
+            self.group_screens.remove(&id);
         }
     }
 
     /// 次の `start` に備えてアニメーションを積む。`duration` が負ならずっと続く。
+    /// `id` は物体か効果。式の単位 (`GROUP_UNITS`) がパラメータの単位と違えば、今の箱で直す。
     #[allow(clippy::too_many_arguments)]
     pub fn attach(
         &mut self,
@@ -306,13 +1518,82 @@ impl Canvas {
         duration: i32,
         flags: i32,
     ) -> Result<(), String> {
-        if !self.objects.contains_key(&id) {
-            return Err(format!("no such canvas object: {id}"));
-        }
-        let param = Param::from_raw(param).ok_or_else(|| format!("unknown canvas param: {param}"))?;
-        let composite = Composite::from_raw(composite).ok_or_else(|| format!("unknown animation composite: {composite}"))?;
+        let p = self.param_index(id, param)?;
+        let composite = Composite::from_raw(composite)
+            .ok_or_else(|| format!("unknown animation composite: {composite}"))?;
+        let expr = match (self.objects.get(&id), Param::from_raw(param)) {
+            (Some(object), Some(param))
+                if param.unit_bit() != 0 && composite != Composite::Multiply =>
+            {
+                let from_group = flags & GROUP_UNITS != 0;
+                let to_group = object.units & param.unit_bit() != 0;
+                if from_group == to_group {
+                    expr
+                } else {
+                    let (a, b) = self.unit_conversion(id, param, from_group)?;
+                    expr.affine(a, b, composite == Composite::Replace)
+                }
+            }
+            _ => expr,
+        };
         let duration = (duration >= 0).then(|| f64::from(duration));
-        self.params.attach(handle, id, param as u8, composite, expr, f64::from(after), duration, flags)
+        self.params.attach(
+            handle,
+            id,
+            p,
+            composite,
+            expr,
+            f64::from(after),
+            duration,
+            flags,
+        )
+    }
+
+    /// 単位を直す一次変換 (`v_param = a · v_expr + b`)。`from_group` は式の単位がグループの単位か。
+    fn unit_conversion(
+        &self,
+        id: UiId,
+        param: Param,
+        from_group: bool,
+    ) -> Result<(f64, f64), String> {
+        let canvas = self.objects[&id].canvas;
+        let area = self.areas.get(&canvas).copied().ok_or_else(|| {
+            format!("canvas object {id}: cannot convert units before the Canvas is drawn for the first time")
+        })?;
+        let unit = (
+            f64::from(area.width) / 100.0,
+            f64::from(area.height) / 100.0,
+        );
+        let frame = Frame {
+            objects: &self.objects,
+            values: &self.params,
+            unit,
+        };
+        let root = BoxPx {
+            cx: 0.0,
+            cy: 0.0,
+            w: f64::from(area.width),
+            h: f64::from(area.height),
+        };
+        let pb = frame.parent_box(canvas, id, root);
+        // (px = a · v + b) を canvas の単位とグループの単位で求める。
+        let (canvas_ab, group_ab) = match param {
+            Param::X => ((unit.0, 0.0), (pb.w / 100.0, pb.cx)),
+            Param::Y => ((-unit.1, 0.0), (-pb.h / 100.0, pb.cy)),
+            Param::W => ((unit.0, 0.0), (pb.w / 100.0, 0.0)),
+            _ => ((unit.1, 0.0), (pb.h / 100.0, 0.0)),
+        };
+        let (from, to) = if from_group {
+            (group_ab, canvas_ab)
+        } else {
+            (canvas_ab, group_ab)
+        };
+        if to.0.abs() < 1e-9 {
+            return Err(format!(
+                "canvas object {id}: the box of its group has no size, so units cannot be converted"
+            ));
+        }
+        Ok((from.0 / to.0, (from.1 - to.1) / to.0))
     }
 
     /// アニメーションをすぐ止める。
@@ -323,28 +1604,66 @@ impl Canvas {
     /// 今の canvas を写し取る。以後、転換が終わるまで写しを描く (その間に置いたものは転換の後の画面になる)。
     /// すでに写し取っていれば何もしない (最初に写したものが転換の前の画面)。
     pub fn freeze(&mut self, canvas: UiId) {
-        let snapshot = self.snapshot(canvas);
+        let snapshot = self.snapshot(|o, _| o.canvas == canvas);
         let screen = self.screens.entry(canvas).or_default();
-        if screen.running.is_some() {
-            // 走っている転換は終わらせ、今の canvas を前の画面にする。
-            screen.running = None;
-            screen.frozen = None;
-        }
-        if screen.frozen.is_none() {
-            screen.frozen = Some(snapshot);
-        }
+        freeze_screen(screen, snapshot);
     }
 
-    fn snapshot(&self, canvas: UiId) -> Snapshot {
-        let objects: BTreeMap<UiId, CanvasObject> =
-            self.objects.iter().filter(|(_, o)| o.canvas == canvas).map(|(id, o)| (*id, o.clone())).collect();
+    /// グループの中身を写し取る (グループの転換の前)。規則は `freeze` と同じ。
+    pub fn freeze_group(&mut self, group: UiId) -> Result<(), String> {
+        match self.objects.get(&group) {
+            Some(CanvasObject {
+                kind: Kind::Group { .. },
+                ..
+            }) => {}
+            Some(_) => return Err(format!("canvas object {group} is not a group")),
+            None => return Err(format!("no such canvas group: {group}")),
+        }
+        let descendants = self.descendants(group);
+        let snapshot = self.snapshot(|_, id| descendants.contains(&id));
+        let screen = self.group_screens.entry(group).or_default();
+        freeze_screen(screen, snapshot);
+        Ok(())
+    }
+
+    fn descendants(&self, group: UiId) -> Vec<UiId> {
+        let mut out = Vec::new();
+        let mut stack = vec![group];
+        while let Some(p) = stack.pop() {
+            for (id, o) in &self.objects {
+                if o.parent == Some(p) {
+                    out.push(*id);
+                    stack.push(*id);
+                }
+            }
+        }
+        out
+    }
+
+    fn snapshot(&self, keep: impl Fn(&CanvasObject, UiId) -> bool) -> Snapshot {
+        let objects: BTreeMap<UiId, CanvasObject> = self
+            .objects
+            .iter()
+            .filter(|(id, o)| keep(o, **id))
+            .map(|(id, o)| (*id, o.clone()))
+            .collect();
+        let effects: BTreeMap<UiId, Effect> = self
+            .effects
+            .iter()
+            .filter(|(_, e)| objects.contains_key(&e.object))
+            .map(|(id, e)| (*id, *e))
+            .collect();
         let mut values = HashMap::new();
-        for id in objects.keys() {
+        for id in objects.keys().chain(effects.keys()) {
             for (param, value) in self.params.values_of(*id) {
                 values.insert((*id, param), value);
             }
         }
-        Snapshot { objects, values }
+        Snapshot {
+            objects,
+            effects,
+            values,
+        }
     }
 
     /// 次の `start` で始める転換を決める。
@@ -356,8 +1675,30 @@ impl Canvas {
         param: f32,
         duration: i32,
     ) {
-        let spec = TransitionSpec { kind, rule, param: f64::from(param), duration: f64::from(duration.max(0)) };
-        self.screens.entry(canvas).or_default().pending = Some(spec);
+        self.screens.entry(canvas).or_default().pending = Some(spec(kind, rule, param, duration));
+    }
+
+    /// 次の `start` で始めるグループの転換を決める。
+    pub fn add_group_transition(
+        &mut self,
+        group: UiId,
+        kind: TransitionKind,
+        rule: Option<ImageHandle>,
+        param: f32,
+        duration: i32,
+    ) -> Result<(), String> {
+        if !matches!(
+            self.objects.get(&group),
+            Some(CanvasObject {
+                kind: Kind::Group { .. },
+                ..
+            })
+        ) {
+            return Err(format!("no such canvas group: {group}"));
+        }
+        self.group_screens.entry(group).or_default().pending =
+            Some(spec(kind, rule, param, duration));
+        Ok(())
     }
 
     /// 積まれたアニメーションと転換を発火する。オブジェクトを跨いで一斉に始まる。
@@ -365,26 +1706,53 @@ impl Canvas {
         self.params.start(sync, now);
         let canvases: Vec<UiId> = self.screens.iter().filter(|(_, s)| s.pending.is_some()).map(|(c, _)| *c).collect();
         for canvas in canvases {
-            let snapshot = self.snapshot(canvas);
-            let screen = self.screens.get_mut(&canvas).expect("listed above");
-            let spec = screen.pending.take().expect("listed above");
-            if screen.frozen.is_none() {
-                screen.frozen = Some(snapshot);
-            }
-            screen.running = Some(Running { spec, start_at: now, sync });
+            let snapshot = self.snapshot(|o, _| o.canvas == canvas);
+            start_screen(
+                self.screens.get_mut(&canvas).expect("listed above"),
+                snapshot,
+                sync,
+                now,
+            );
+        }
+        let groups: Vec<UiId> = self
+            .group_screens
+            .iter()
+            .filter(|(_, s)| s.pending.is_some())
+            .map(|(g, _)| *g)
+            .collect();
+        for group in groups {
+            let descendants = self.descendants(group);
+            let snapshot = self.snapshot(|_, id| descendants.contains(&id));
+            start_screen(
+                self.group_screens.get_mut(&group).expect("listed above"),
+                snapshot,
+                sync,
+                now,
+            );
         }
         self.finish_transitions(now);
     }
 
+    fn all_screens(&self) -> impl Iterator<Item = &Screen> {
+        self.screens.values().chain(self.group_screens.values())
+    }
+
     /// 完了していない sync 印の演出があるか。
     pub fn has_sync(&self) -> bool {
-        self.params.has_sync() || self.screens.values().any(|s| s.running.is_some_and(|r| r.sync))
+        self.params.has_sync()
+            || self
+                .all_screens()
+                .any(|s| s.running.is_some_and(|r| r.sync))
     }
 
     /// 進行中の sync 印の演出を終わりまで飛ばす。飛ばすものがあったかを返す。
     pub fn skip_sync(&mut self, now: f64) -> bool {
         let mut skipped = self.params.skip_sync(now);
-        for screen in self.screens.values_mut() {
+        for screen in self
+            .screens
+            .values_mut()
+            .chain(self.group_screens.values_mut())
+        {
             if screen.running.is_some_and(|r| r.sync) {
                 screen.running = None;
                 screen.frozen = None;
@@ -395,7 +1763,11 @@ impl Canvas {
     }
 
     fn finish_transitions(&mut self, now: f64) {
-        for screen in self.screens.values_mut() {
+        for screen in self
+            .screens
+            .values_mut()
+            .chain(self.group_screens.values_mut())
+        {
             if let Some(r) = screen.running
                 && now >= r.start_at + r.spec.duration
             {
@@ -403,7 +1775,9 @@ impl Canvas {
                 screen.frozen = None;
             }
         }
-        self.screens.retain(|_, s| s.frozen.is_some() || s.pending.is_some() || s.running.is_some());
+        let keep = |s: &Screen| s.frozen.is_some() || s.pending.is_some() || s.running.is_some();
+        self.screens.retain(|_, s| keep(s));
+        self.group_screens.retain(|_, s| keep(s));
     }
 
     /// 時計を `now` まで進める。
@@ -419,12 +1793,25 @@ impl Canvas {
 
     /// 画像が読めた。その画像を使うオブジェクトが描けるようになる。
     pub fn image_loaded(&mut self, image: ImageHandle, width: u32, height: u32) {
-        let snapshots = self.screens.values_mut().filter_map(|s| s.frozen.as_mut()).flat_map(|s| s.objects.values_mut());
+        let snapshots = self
+            .screens
+            .values_mut()
+            .chain(self.group_screens.values_mut())
+            .filter_map(|s| s.frozen.as_mut())
+            .flat_map(|s| s.objects.values_mut());
         for object in self.objects.values_mut().chain(snapshots) {
-            if let Kind::Image { image: i, natural, .. } = &mut object.kind
-                && *i == image
-            {
-                *natural = Some((width, height));
+            match &mut object.kind {
+                Kind::Image {
+                    image: i, natural, ..
+                }
+                | Kind::Mask {
+                    image: Some(i),
+                    natural,
+                    ..
+                } if *i == image => {
+                    *natural = Some((width, height));
+                }
+                _ => {}
             }
         }
     }
@@ -433,12 +1820,17 @@ impl Canvas {
     pub fn is_animating(&self) -> bool {
         self.objects.values().any(|o| o.delete_at.is_some())
             || self.params.is_animating()
-            || self.screens.values().any(|s| s.running.is_some())
+            || self.all_screens().any(|s| s.running.is_some())
     }
 
     #[cfg(test)]
     fn at(&self, id: UiId, param: Param) -> f64 {
-        self.params.value(id, param)
+        self.params.value(id, param as u8)
+    }
+
+    /// フレームの始めに呼ぶ (テクスチャの番号を振り直す)。
+    pub fn begin_frame(&mut self) {
+        self.layer_seq = 0;
     }
 
     /// `canvas` に置かれたオブジェクトを描く。`area` は canvas の範囲 (物理ピクセル)。
@@ -446,160 +1838,325 @@ impl Canvas {
         if area.width <= 0.0 || area.height <= 0.0 {
             return;
         }
-        self.resolve_auto_sizes(canvas, area);
-        let Some(screen) = self.screens.get(&canvas) else {
-            draw_tree(&self.objects, &self.params, canvas, area, out);
-            return;
+        self.areas.insert(canvas, area);
+        self.resolve_sizes(canvas, area);
+        let unit = (
+            f64::from(area.width) / 100.0,
+            f64::from(area.height) / 100.0,
+        );
+        let origin = Affine::translate(
+            f64::from(area.x) + f64::from(area.width) / 2.0,
+            f64::from(area.y) + f64::from(area.height) / 2.0,
+        );
+        let root = BoxPx {
+            cx: 0.0,
+            cy: 0.0,
+            w: f64::from(area.width),
+            h: f64::from(area.height),
         };
-        match (&screen.frozen, screen.running) {
-            (Some(frozen), Some(r)) => {
-                let (old, new) = (canvas.wrapping_mul(2), canvas.wrapping_mul(2).wrapping_add(1));
-                out.push(DrawItem::BeginLayer { layer: old, rect: area });
-                draw_tree(&frozen.objects, &frozen.values, canvas, area, out);
+        let live = Tree {
+            objects: &self.objects,
+            effects: &self.effects,
+            values: &self.params,
+        };
+        let screen = self.screens.get(&canvas);
+        let mut painter = Painter {
+            canvas,
+            unit,
+            now,
+            tree: live,
+            group_screens: Some(&self.group_screens),
+            layer_seq: &mut self.layer_seq,
+        };
+        match screen.map(|s| (s, s.progress(now))) {
+            Some((s, Some((running, progress)))) => {
+                let frozen = s
+                    .frozen
+                    .as_ref()
+                    .expect("a running transition has a snapshot");
+                let old = painter.alloc();
+                out.push(DrawItem::BeginLayer {
+                    layer: old,
+                    rect: area,
+                });
+                painter.draw_snapshot_canvas(frozen, root, origin, out);
                 out.push(DrawItem::EndLayer);
-                out.push(DrawItem::BeginLayer { layer: new, rect: area });
-                draw_tree(&self.objects, &self.params, canvas, area, out);
+                let new = painter.alloc();
+                out.push(DrawItem::BeginLayer {
+                    layer: new,
+                    rect: area,
+                });
+                painter.draw_children(None, root, origin, 1.0, out);
                 out.push(DrawItem::EndLayer);
-                let progress = if r.spec.duration > 0.0 { ((now - r.start_at) / r.spec.duration).clamp(0.0, 1.0) } else { 1.0 };
                 out.push(DrawItem::Transition {
                     old,
                     new,
                     rect: area,
-                    kind: r.spec.kind,
+                    kind: running.spec.kind,
                     progress: progress as f32,
-                    param: r.spec.param as f32,
-                    rule: r.spec.rule,
+                    param: running.spec.param as f32,
+                    rule: running.spec.rule,
                     alpha: 1.0,
                 });
             }
-            (Some(frozen), None) => draw_tree(&frozen.objects, &frozen.values, canvas, area, out),
-            _ => draw_tree(&self.objects, &self.params, canvas, area, out),
+            Some((s, None)) if s.frozen.is_some() => {
+                let frozen = s.frozen.as_ref().expect("checked");
+                painter.wrapped(area, out, |p, out| {
+                    p.draw_snapshot_canvas(frozen, root, origin, out)
+                });
+            }
+            _ => painter.wrapped(area, out, |p, out| {
+                p.draw_children(None, root, origin, 1.0, out)
+            }),
         }
     }
 
-    /// 負の w / h (= 指定しない) を、画像の元の大きさと canvas の大きさ [px] から canvas の単位で決める。
+    /// 負の w / h (= 指定しない) と Contain を、画像の元の大きさと箱の大きさから、その物体の単位の値で決める。
     ///
     /// - 両方負: 画像の元の大きさ (px) で出る
-    /// - 片方だけ負: 画像の縦横比を保つ (canvas の単位は縦横で尺度が違うので、一度 px に直して比を取る)
+    /// - 片方だけ負: 画像の縦横比を保つ (単位は縦横で尺度が違うので、一度 px に直して比を取る)
+    /// - Contain: 縦横比を保って枠に収める
+    /// - 画像の無いマスク (ワイプ): 負なら親の箱の大きさ
     ///
-    /// 決めるのは最初の 1 回だけで、以降は canvas の単位の値としてアニメーションの起点にもなる。
-    fn resolve_auto_sizes(&mut self, canvas: UiId, area: Rect) {
-        let (width, height) = (f64::from(area.width), f64::from(area.height));
-        let todo: Vec<(UiId, (u32, u32))> = self
-            .objects
-            .iter()
-            .filter(|(_, o)| o.canvas == canvas)
-            .filter_map(|(id, o)| match o.kind {
-                Kind::Image { natural: Some(n), auto_size_resolved: false, .. } => Some((*id, n)),
-                _ => None,
-            })
-            .collect();
-        for (id, natural) in todo {
-            let (nw, nh) = (f64::from(natural.0), f64::from(natural.1));
-            if nw <= 0.0 || nh <= 0.0 {
-                continue;
+    /// 決めるのは最初の 1 回だけで、以降は値としてアニメーションの起点にもなる。グループの単位の大きさは、
+    /// 親の箱が決まってから (Auto の箱なら、canvas の単位の子が全部決まってから) 決める。
+    fn resolve_sizes(&mut self, canvas: UiId, area: Rect) {
+        let unit = (
+            f64::from(area.width) / 100.0,
+            f64::from(area.height) / 100.0,
+        );
+        let root = BoxPx {
+            cx: 0.0,
+            cy: 0.0,
+            w: f64::from(area.width),
+            h: f64::from(area.height),
+        };
+        for _ in 0..8 {
+            let mut todo: Vec<(UiId, f64, f64)> = Vec::new();
+            {
+                let frame = Frame {
+                    objects: &self.objects,
+                    values: &self.params,
+                    unit,
+                };
+                collect_resolutions(&frame, canvas, None, root, true, &mut todo);
             }
-            if let Some(CanvasObject { kind: Kind::Image { auto_size_resolved, .. }, .. }) = self.objects.get_mut(&id) {
-                *auto_size_resolved = true;
+            if todo.is_empty() {
+                return;
             }
-            let w = self.params.value(id, Param::W);
-            let h = self.params.value(id, Param::H);
-            let to_x = |px: f64| px / width * 100.0;
-            let to_y = |px: f64| px / height * 100.0;
-            let (pw, ph) = (Param::W as u8, Param::H as u8);
-            if w < 0.0 && h < 0.0 {
-                self.params.set_base(id, pw, to_x(nw));
-                self.params.set_base(id, ph, to_y(nh));
-            } else if w < 0.0 {
-                let h_px = h / 100.0 * height;
-                self.params.set_base(id, pw, to_x(nw * (h_px / nh)));
-            } else if h < 0.0 {
-                let w_px = w / 100.0 * width;
-                self.params.set_base(id, ph, to_y(nh * (w_px / nw)));
+            for (id, w, h) in todo {
+                if let Some(o) = self.objects.get_mut(&id) {
+                    match &mut o.kind {
+                        Kind::Image { resolved, .. } | Kind::Mask { resolved, .. } => {
+                            *resolved = true
+                        }
+                        _ => {}
+                    }
+                }
+                self.params.set_base(id, Param::W as u8, w);
+                self.params.set_base(id, Param::H as u8, h);
             }
         }
     }
 }
 
-/// `canvas` の木を描く。兄弟を (z_index, 作った順) に並べ、グループの中身はグループの位置にまとめて描く。
-fn draw_tree(objects: &BTreeMap<UiId, CanvasObject>, values: &dyn Values, canvas: UiId, area: Rect, out: &mut Vec<DrawItem>) {
-    let unit = (f64::from(area.width) / 100.0, f64::from(area.height) / 100.0);
-    let origin = Affine::translate(
-        f64::from(area.x) + f64::from(area.width) / 2.0,
-        f64::from(area.y) + f64::from(area.height) / 2.0,
-    );
-    draw_children(objects, values, canvas, None, origin, 1.0, Blend::Normal, unit, out);
+fn spec(
+    kind: TransitionKind,
+    rule: Option<ImageHandle>,
+    param: f32,
+    duration: i32,
+) -> TransitionSpec {
+    TransitionSpec {
+        kind,
+        rule,
+        param: f64::from(param),
+        duration: f64::from(duration.max(0)),
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_children(
-    objects: &BTreeMap<UiId, CanvasObject>,
-    values: &dyn Values,
+fn freeze_screen(screen: &mut Screen, snapshot: Snapshot) {
+    if screen.running.is_some() {
+        // 走っている転換は終わらせ、今の状態を前の画面にする。
+        screen.running = None;
+        screen.frozen = None;
+    }
+    if screen.frozen.is_none() {
+        screen.frozen = Some(snapshot);
+    }
+}
+
+fn start_screen(screen: &mut Screen, snapshot: Snapshot, sync: bool, now: f64) {
+    let spec = screen
+        .pending
+        .take()
+        .expect("only screens with a pending transition start");
+    if screen.frozen.is_none() {
+        screen.frozen = Some(snapshot);
+    }
+    screen.running = Some(Running {
+        spec,
+        start_at: now,
+        sync,
+    });
+}
+
+/// 大きさを決める物体を集める (`Canvas::resolve_sizes`)。`settled` は、親の箱が確かなもの (Auto の箱なら canvas の単位の子が全部決まった) か。
+fn collect_resolutions(
+    frame: &Frame<'_>,
     canvas: UiId,
     parent: Option<UiId>,
-    world: Affine,
-    alpha: f64,
-    blend: Blend,
-    unit: (f64, f64),
-    out: &mut Vec<DrawItem>,
+    pb: BoxPx,
+    settled: bool,
+    todo: &mut Vec<(UiId, f64, f64)>,
 ) {
-    let mut ids: Vec<UiId> =
-        objects.iter().filter(|(_, o)| o.canvas == canvas && o.parent == parent).map(|(id, _)| *id).collect();
-    ids.sort_by_key(|id| (objects[id].z_index, objects[id].order));
+    let mut ids = frame.children(canvas, parent);
+    // マスクも決める (親は物体)。
+    if let Some(p) = parent
+        && let Some(m) = frame.objects[&p].mask
+    {
+        ids.push(m);
+    }
     for id in ids {
-        let object = &objects[&id];
-        let v = |p: Param| values.value(id, p);
-        let local = Affine::place(v(Param::X) * unit.0, -v(Param::Y) * unit.1, v(Param::Theta), v(Param::ScaleX), v(Param::ScaleY));
-        let m = world.then(local);
-        let alpha = alpha * (v(Param::Alpha).clamp(0.0, 255.0) / 255.0);
-        let blend = if object.blend == Blend::Normal { blend } else { object.blend };
-        let size = match object.kind {
-            Kind::Image { natural: Some(n), .. } => auto_size(v(Param::W), v(Param::H), n, unit),
-            _ => (v(Param::W).max(0.0) * unit.0, v(Param::H).max(0.0) * unit.1),
-        };
-        // 軸 (anchor) が位置に来るよう、四角形の中心を軸の反対へずらす。
-        let (cx, cy) = m.apply(-v(Param::AnchorX) / 100.0 * size.0, v(Param::AnchorY) / 100.0 * size.1);
-        let transform = [m.a as f32, m.b as f32, m.c as f32, m.d as f32];
-        match object.kind {
-            Kind::Group => draw_children(objects, values, canvas, Some(id), m, alpha, blend, unit, out),
-            Kind::Image { image, natural: Some(_), .. } => out.push(DrawItem::Image {
-                image,
-                center_x: cx as f32,
-                center_y: cy as f32,
-                width: size.0 as f32,
-                height: size.1 as f32,
-                transform,
-                alpha: alpha as f32,
-                mask: None,
-                blend,
-            }),
-            // 読み込み前は大きさが分からないので描かない。
-            Kind::Image { .. } => {}
-            Kind::Color(color) => out.push(DrawItem::Solid {
-                center_x: cx as f32,
-                center_y: cy as f32,
-                width: size.0 as f32,
-                height: size.1 as f32,
-                transform,
-                color: Color { a: (f64::from(color.a) * alpha).round() as u8, ..color },
-                blend,
-            }),
+        let o = &frame.objects[&id];
+        let group_sized = o.units & (UNIT_W | UNIT_H) != 0;
+        let ready = settled || !group_sized;
+        match o.kind {
+            Kind::Image {
+                natural: Some(n),
+                resolved: false,
+                ..
+            }
+            | Kind::Mask {
+                image: Some(_),
+                natural: Some(n),
+                resolved: false,
+                ..
+            } if ready => {
+                let (w, h) = frame.raw_size(id, pb, true);
+                let (nw, nh) = (f64::from(n.0), f64::from(n.1));
+                if nw > 0.0 && nh > 0.0 {
+                    let (pw, ph) = match o.fit {
+                        Fit::Contain if w >= 0.0 && h >= 0.0 => {
+                            let k = (w / nw).min(h / nh);
+                            (nw * k, nh * k)
+                        }
+                        _ => auto_size(w, h, n),
+                    };
+                    let (rw, rh) = to_units(o.units, pw, ph, pb, frame.unit);
+                    todo.push((id, rw, rh));
+                }
+            }
+            Kind::Mask {
+                image: None,
+                resolved: false,
+                ..
+            } if ready => {
+                let (w, h) = frame.raw_size(id, pb, true);
+                let (pw, ph) = (
+                    if w < 0.0 { pb.w } else { w },
+                    if h < 0.0 { pb.h } else { h },
+                );
+                let (rw, rh) = to_units(o.units, pw, ph, pb, frame.unit);
+                todo.push((id, rw, rh));
+            }
+            _ => {}
+        }
+        // 子 (グループの中身・物体のマスク) の箱。
+        let has_mask = o.mask.is_some();
+        if (matches!(o.kind, Kind::Group { .. }) || has_mask)
+            && let Some(own) = frame.own_box(canvas, id, pb, true)
+        {
+            let child_settled = match o.kind {
+                // Auto の箱は、canvas の単位の子 (画像) が全部決まってから確かになる。
+                Kind::Group { sized: false } => !frame.children(canvas, Some(id)).iter().any(|c| {
+                    let co = &frame.objects[c];
+                    co.units == 0
+                        && matches!(
+                            co.kind,
+                            Kind::Image {
+                                resolved: false,
+                                ..
+                            }
+                        )
+                }),
+                _ => true,
+            } && (settled || !group_sized);
+            collect_resolutions(frame, canvas, Some(id), own, child_settled, todo);
         }
     }
 }
 
-/// 画像の大きさ [px]。負の w / h (指定しない) は元の大きさから決める (`Canvas::resolve_auto_sizes` と同じ規則。
-/// 写し取った canvas は値を決め直さないので、描くときにも求める)。
-fn auto_size(w: f64, h: f64, natural: (u32, u32), unit: (f64, f64)) -> (f64, f64) {
-    let (nw, nh) = (f64::from(natural.0), f64::from(natural.1));
-    if nw <= 0.0 || nh <= 0.0 {
-        return (0.0, 0.0);
+/// px の大きさを、その物体の単位の値に直す。
+fn to_units(units: u8, pw: f64, ph: f64, pb: BoxPx, unit: (f64, f64)) -> (f64, f64) {
+    let w = if units & UNIT_W != 0 {
+        if pb.w > 0.0 { pw / pb.w * 100.0 } else { 0.0 }
+    } else {
+        pw / unit.0
+    };
+    let h = if units & UNIT_H != 0 {
+        if pb.h > 0.0 { ph / pb.h * 100.0 } else { 0.0 }
+    } else {
+        ph / unit.1
+    };
+    (w, h)
+}
+
+impl<'a> Painter<'a> {
+    /// 写し取った canvas 全体を描く。
+    fn draw_snapshot_canvas(
+        &mut self,
+        snapshot: &'a Snapshot,
+        root: BoxPx,
+        origin: Affine,
+        out: &mut Vec<DrawItem>,
+    ) {
+        let mut inner = Painter {
+            canvas: self.canvas,
+            unit: self.unit,
+            now: self.now,
+            tree: Tree {
+                objects: &snapshot.objects,
+                effects: &snapshot.effects,
+                values: &snapshot.values,
+            },
+            group_screens: None,
+            layer_seq: self.layer_seq,
+        };
+        inner.draw_children(None, root, origin, 1.0, out);
     }
-    match (w < 0.0, h < 0.0) {
-        (true, true) => (nw, nh),
-        (true, false) => (nw * (h * unit.1 / nh), h * unit.1),
-        (false, true) => (w * unit.0, nh * (w * unit.0 / nw)),
-        (false, false) => (w * unit.0, h * unit.1),
+
+    /// 高度な合成 (背景を読む) を使う物体があれば、canvas 全体を 1 枚のテクスチャに描いてから出す
+    /// (画面そのものからは背景を読めないため)。
+    fn wrapped(
+        &mut self,
+        area: Rect,
+        out: &mut Vec<DrawItem>,
+        draw: impl FnOnce(&mut Self, &mut Vec<DrawItem>),
+    ) {
+        let canvas = self.canvas;
+        let advanced = self
+            .tree
+            .objects
+            .values()
+            .any(|o| o.canvas == canvas && o.blend.is_advanced());
+        if !advanced {
+            draw(self, out);
+            return;
+        }
+        let layer = self.alloc();
+        out.push(DrawItem::BeginLayer { layer, rect: area });
+        draw(self, out);
+        out.push(DrawItem::EndLayer);
+        out.push(DrawItem::Layer {
+            layer,
+            center_x: area.x + area.width / 2.0,
+            center_y: area.y + area.height / 2.0,
+            width: area.width,
+            height: area.height,
+            transform: crate::draw::IDENTITY,
+            alpha: 1.0,
+            blend: Blend::Normal,
+        });
     }
 }
 
@@ -614,7 +2171,18 @@ mod tests {
     fn canvas_with_object() -> Canvas {
         let mut c = Canvas::default();
         // x=0, y=0, w=10, h=10, alpha=255, theta=0
-        c.create_image(1, 100, None, IMG, 0, [0.0, 0.0, 10.0, 10.0, 255.0, 0.0], Some((64, 64))).unwrap();
+        c.create_image(
+            1,
+            100,
+            None,
+            IMG,
+            0,
+            [0.0, 0.0, 10.0, 10.0, 255.0, 0.0],
+            0,
+            Fit::Exact,
+            Some((64, 64)),
+        )
+        .unwrap();
         c
     }
 
@@ -624,6 +2192,7 @@ mod tests {
 
     fn draw(c: &mut Canvas, now: f64) -> Vec<DrawItem> {
         let mut out = Vec::new();
+        c.begin_frame();
         c.draw(100, Rect::new(0.0, 0.0, 1000.0, 500.0), now, &mut out);
         out
     }
@@ -631,13 +2200,16 @@ mod tests {
     #[test]
     fn clear_removes_only_the_objects_of_that_canvas() {
         let mut c = canvas_with_object();
-        c.create_image(2, 100, None, IMG, 0, [0.0; 6], None).unwrap();
-        c.create_image(3, 200, None, IMG, 0, [0.0; 6], None).unwrap();
+        c.create_image(2, 100, None, IMG, 0, [0.0; 6], 0, Fit::Exact, None)
+            .unwrap();
+        c.create_image(3, 200, None, IMG, 0, [0.0; 6], 0, Fit::Exact, None)
+            .unwrap();
         c.clear(100);
         assert!(c.attach(1, 1, Param::X as i32, 0, to(1.0), 0, 0, 0).is_err());
         assert!(c.attach(2, 3, Param::X as i32, 0, to(1.0), 0, 0, 0).is_ok());
         // 消したものの id は使い直せる。
-        c.create_image(1, 100, None, IMG, 0, [0.0; 6], None).unwrap();
+        c.create_image(1, 100, None, IMG, 0, [0.0; 6], 0, Fit::Exact, None)
+            .unwrap();
     }
 
     #[test]
@@ -667,8 +2239,10 @@ mod tests {
     #[test]
     fn deletes_after_delay_with_children() {
         let mut c = Canvas::default();
-        c.create_group(1, 100, None, 0, [0.0; 6]).unwrap();
-        c.create_image(2, 100, Some(1), IMG, 0, [0.0; 6], None).unwrap();
+        c.create_group(1, 100, None, 0, [0.0, 0.0, -1.0, -1.0, 255.0, 0.0], 0)
+            .unwrap();
+        c.create_image(2, 100, Some(1), IMG, 0, [0.0; 6], 0, Fit::Exact, None)
+            .unwrap();
         c.remove(1, 300, 0.0).unwrap();
         c.update(200.0);
         assert!(c.objects.contains_key(&2));
@@ -680,7 +2254,18 @@ mod tests {
     fn auto_size_keeps_aspect_and_projects_to_pixels() {
         let mut c = Canvas::default();
         // 幅だけ 50 (canvas の半分) を指定。画像は 200x100 なので高さは px で幅の半分。
-        c.create_image(1, 100, None, IMG, 0, [0.0, 10.0, 50.0, -1.0, 255.0, 90.0], Some((200, 100))).unwrap();
+        c.create_image(
+            1,
+            100,
+            None,
+            IMG,
+            0,
+            [0.0, 10.0, 50.0, -1.0, 255.0, 90.0],
+            0,
+            Fit::Exact,
+            Some((200, 100)),
+        )
+        .unwrap();
         let out = draw(&mut c, 0.0);
         let DrawItem::Image { center_x, center_y, width, height, transform, .. } = out[0] else { panic!("not an image") };
         assert_eq!((center_x, center_y), (500.0, 200.0));
@@ -693,26 +2278,140 @@ mod tests {
     }
 
     #[test]
+    fn contain_fits_inside_the_box_keeping_the_aspect() {
+        let mut c = Canvas::default();
+        // 枠は 50 x 50 (500px x 250px)。画像は 200x100 なので、幅 500px・高さ 250px でちょうど収まる。
+        c.create_image(
+            1,
+            100,
+            None,
+            IMG,
+            0,
+            [0.0, 0.0, 50.0, 50.0, 255.0, 0.0],
+            0,
+            Fit::Contain,
+            Some((100, 100)),
+        )
+        .unwrap();
+        let out = draw(&mut c, 0.0);
+        let DrawItem::Image { width, height, .. } = out[0] else {
+            panic!()
+        };
+        // 正方形の画像は短い辺 (250px) に合わせる。
+        assert_eq!((width, height), (250.0, 250.0));
+    }
+
+    #[test]
     fn groups_place_children_relative_to_themselves() {
         let mut c = Canvas::default();
         // グループを右へ 10 (= 100px)、拡大率 2。子はその中で上へ 10 (= 50px の 2 倍 = 100px)。
-        c.create_group(1, 100, None, 0, [10.0, 0.0, 0.0, 0.0, 128.0, 0.0]).unwrap();
-        c.create_color(2, 100, Some(1), Color::rgba(255, 0, 0, 255), 0, [0.0, 10.0, 10.0, 10.0, 255.0, 0.0]).unwrap();
+        c.create_group(1, 100, None, 0, [10.0, 0.0, -1.0, -1.0, 255.0, 0.0], 0)
+            .unwrap();
+        c.create_color(
+            2,
+            100,
+            Some(1),
+            Color::rgba(255, 0, 0, 255),
+            0,
+            [0.0, 10.0, 10.0, 10.0, 255.0, 0.0],
+            0,
+        )
+        .unwrap();
         c.params.define(1, Param::ScaleX as u8, 2.0);
         c.params.define(1, Param::ScaleY as u8, 2.0);
         let out = draw(&mut c, 0.0);
         let DrawItem::Solid { center_x, center_y, transform, color, .. } = out[0] else { panic!("not a solid") };
         assert_eq!((center_x, center_y), (600.0, 150.0));
         assert_eq!(transform, [2.0, 0.0, 0.0, 2.0]);
-        // 不透明度は親から掛かる。
-        assert_eq!(color.a, 128);
+        assert_eq!(color.a, 255);
+    }
+
+    #[test]
+    fn group_units_are_relative_to_the_box_of_the_group() {
+        let mut c = Canvas::default();
+        // 大きさ 40 x 40 (400px x 200px) のグループ。子は箱の右端 (gx 50) に、箱の半分の幅 (gw 50) で置く。
+        c.create_group(1, 100, None, 0, [0.0, 0.0, 40.0, 40.0, 255.0, 0.0], 0)
+            .unwrap();
+        c.create_color(
+            2,
+            100,
+            Some(1),
+            Color::BLACK,
+            0,
+            [50.0, 0.0, 50.0, 100.0, 255.0, 0.0],
+            UNIT_X | UNIT_W | UNIT_H,
+        )
+        .unwrap();
+        let out = draw(&mut c, 0.0);
+        let DrawItem::Solid {
+            center_x,
+            center_y,
+            width,
+            height,
+            ..
+        } = out[0]
+        else {
+            panic!("{out:?}")
+        };
+        assert_eq!((center_x, center_y), (700.0, 250.0));
+        assert_eq!((width, height), (200.0, 200.0));
+    }
+
+    #[test]
+    fn auto_box_comes_from_children_in_canvas_units() {
+        let mut c = Canvas::default();
+        // 子 (canvas の単位) は x 10..30 (100px..300px) を占める。G の子はその箱の中心 (200px) に来る。
+        c.create_group(1, 100, None, 0, [0.0, 0.0, -1.0, -1.0, 255.0, 0.0], 0)
+            .unwrap();
+        c.create_color(
+            2,
+            100,
+            Some(1),
+            Color::BLACK,
+            0,
+            [20.0, 0.0, 20.0, 10.0, 255.0, 0.0],
+            0,
+        )
+        .unwrap();
+        c.create_color(
+            3,
+            100,
+            Some(1),
+            Color::WHITE,
+            1,
+            [0.0, 0.0, 10.0, 100.0, 255.0, 0.0],
+            UNIT_X | UNIT_Y | UNIT_W | UNIT_H,
+        )
+        .unwrap();
+        let out = draw(&mut c, 0.0);
+        let DrawItem::Solid {
+            center_x,
+            width,
+            height,
+            ..
+        } = out[1]
+        else {
+            panic!("{out:?}")
+        };
+        assert_eq!(center_x, 700.0);
+        // 箱の幅 200px の 10% と、箱の高さ 50px の 100%。
+        assert_eq!((width, height), (20.0, 50.0));
     }
 
     #[test]
     fn anchor_is_the_point_the_position_names() {
         let mut c = Canvas::default();
         // 下端の中央を軸にし、その点を canvas の中央に置く。四角形の中心はその上 (高さの半分)。
-        c.create_color(1, 100, None, Color::rgba(0, 0, 0, 255), 0, [0.0, 0.0, 10.0, 20.0, 255.0, 0.0]).unwrap();
+        c.create_color(
+            1,
+            100,
+            None,
+            Color::rgba(0, 0, 0, 255),
+            0,
+            [0.0, 0.0, 10.0, 20.0, 255.0, 0.0],
+            0,
+        )
+        .unwrap();
         c.params.define(1, Param::AnchorY as u8, -50.0);
         let out = draw(&mut c, 0.0);
         let DrawItem::Solid { center_x, center_y, height, .. } = out[0] else { panic!() };
@@ -721,11 +2420,187 @@ mod tests {
     }
 
     #[test]
+    fn translucent_groups_are_drawn_through_a_texture() {
+        let mut c = Canvas::default();
+        c.create_group(1, 100, None, 0, [0.0, 0.0, -1.0, -1.0, 128.0, 0.0], 0)
+            .unwrap();
+        c.create_color(
+            2,
+            100,
+            Some(1),
+            Color::BLACK,
+            0,
+            [0.0, 0.0, 10.0, 10.0, 255.0, 0.0],
+            0,
+        )
+        .unwrap();
+        c.create_color(
+            3,
+            100,
+            Some(1),
+            Color::WHITE,
+            0,
+            [5.0, 0.0, 10.0, 10.0, 255.0, 0.0],
+            0,
+        )
+        .unwrap();
+        let out = draw(&mut c, 0.0);
+        assert!(matches!(out[0], DrawItem::BeginLayer { .. }), "{out:?}");
+        // 中身は不透明のまま描き、最後に不透明度を掛ける (重なりが二重に透けない)。
+        let solids: Vec<u8> = out
+            .iter()
+            .filter_map(|i| {
+                if let DrawItem::Solid { color, .. } = i {
+                    Some(color.a)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(solids, vec![255, 255]);
+        let Some(DrawItem::Layer {
+            alpha,
+            width,
+            height,
+            center_x,
+            ..
+        }) = out.last()
+        else {
+            panic!("{out:?}")
+        };
+        assert!((alpha - 128.0 / 255.0).abs() < 1e-6);
+        // 描く範囲は 2 つの子の和 (x 0..150 の 100px 幅 + 50px のずれ)。
+        assert_eq!((*width, *height), (150.0, 50.0));
+        assert_eq!(*center_x, 525.0);
+    }
+
+    #[test]
+    fn effects_are_applied_in_order_and_colors_are_merged() {
+        let mut c = canvas_with_object();
+        c.create_effect(10, 1, EffectKind::Grayscale, [1.0, 0.0, 0.0, 0.0])
+            .unwrap();
+        c.create_effect(11, 1, EffectKind::Invert, [1.0, 0.0, 0.0, 0.0])
+            .unwrap();
+        c.create_effect(12, 1, EffectKind::Blur, [1.0, 0.0, 0.0, 0.0])
+            .unwrap();
+        c.image_loaded(IMG, 64, 64);
+        let out = draw(&mut c, 0.0);
+        let filters: Vec<FilterOp> = out
+            .iter()
+            .filter_map(|i| {
+                if let DrawItem::Filter { op, .. } = i {
+                    Some(*op)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(filters.len(), 2, "{filters:?}");
+        assert!(matches!(filters[0], FilterOp::ColorMatrix(_)));
+        // 横のぼかし (σ = 1 × 10px)。縦は 0 なので掛けない。
+        assert!(
+            matches!(filters[1], FilterOp::Blur { dx: 1.0, dy: 0.0, sigma } if (sigma - 10.0).abs() < 1e-4)
+        );
+        // ぼかしの分 (3σ = 30px) だけ広く描く。
+        let Some(DrawItem::Layer { width, .. }) = out.last() else {
+            panic!()
+        };
+        assert_eq!(*width, 100.0 + 60.0);
+        // 効果のパラメータはアニメーションできる。
+        assert!(c.attach(5, 12, 1, 0, to(2.0), 0, 100, 0).is_ok());
+        assert!(c.attach(6, 12, 2, 0, to(2.0), 0, 100, 0).is_err());
+        c.delete_effect(12).unwrap();
+        assert!(c.attach(7, 12, 0, 0, to(2.0), 0, 100, 0).is_err());
+    }
+
+    #[test]
+    fn masks_are_drawn_into_their_own_texture() {
+        let mut c = canvas_with_object();
+        c.create_mask(
+            20,
+            1,
+            None,
+            None,
+            MaskKind::Wipe,
+            false,
+            [0.0, 0.0, -1.0, -1.0, 255.0, 0.0],
+            0,
+            Fit::Exact,
+        )
+        .unwrap();
+        let out = draw(&mut c, 0.0);
+        assert!(
+            out.iter()
+                .any(|i| matches!(i, DrawItem::Ramp { width, .. } if *width == 100.0)),
+            "{out:?}"
+        );
+        assert!(out.iter().any(|i| matches!(
+            i,
+            DrawItem::Mask {
+                mode: MaskMode::Rule,
+                ..
+            }
+        )));
+        assert!(
+            c.attach(8, 20, Param::MaskProgress as i32, 0, to(1.0), 0, 100, 0)
+                .is_ok()
+        );
+        assert!(
+            c.attach(9, 1, Param::MaskProgress as i32, 0, to(1.0), 0, 100, 0)
+                .is_err()
+        );
+        // マスクを消すと元に戻る。
+        c.remove(20, 0, 0.0).unwrap();
+        c.update(0.0);
+        assert!(matches!(
+            draw(&mut c, 0.0).as_slice(),
+            [DrawItem::Image { .. }]
+        ));
+    }
+
+    #[test]
+    fn animations_in_other_units_are_converted() {
+        let mut c = Canvas::default();
+        c.create_group(1, 100, None, 0, [0.0, 0.0, 40.0, 40.0, 255.0, 0.0], 0)
+            .unwrap();
+        c.create_color(
+            2,
+            100,
+            Some(1),
+            Color::BLACK,
+            0,
+            [0.0, 0.0, 10.0, 10.0, 255.0, 0.0],
+            0,
+        )
+        .unwrap();
+        // 最初に描くまでは単位を直せない。
+        assert!(
+            c.attach(1, 2, Param::X as i32, 0, to(50.0), 0, 0, GROUP_UNITS)
+                .is_err()
+        );
+        draw(&mut c, 0.0);
+        // グループの単位の 50 (箱の右端 = 200px) は、canvas の単位では 20。
+        c.attach(1, 2, Param::X as i32, 0, to(50.0), 0, 0, GROUP_UNITS)
+            .unwrap();
+        c.start(false, 0.0);
+        assert!((c.at(2, Param::X) - 20.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn freeze_draws_the_snapshot_and_the_transition_mixes_both() {
         let mut c = canvas_with_object();
         c.freeze(100);
         c.clear(100);
-        c.create_color(5, 100, None, Color::rgba(0, 0, 0, 255), 0, [0.0, 0.0, 100.0, 100.0, 255.0, 0.0]).unwrap();
+        c.create_color(
+            5,
+            100,
+            None,
+            Color::rgba(0, 0, 0, 255),
+            0,
+            [0.0, 0.0, 100.0, 100.0, 255.0, 0.0],
+            0,
+        )
+        .unwrap();
         // 固定の間は前の画面 (画像) だけが見える。
         let out = draw(&mut c, 0.0);
         assert!(matches!(out.as_slice(), [DrawItem::Image { .. }]));
@@ -743,6 +2618,92 @@ mod tests {
     }
 
     #[test]
+    fn group_transitions_mix_the_old_and_new_contents() {
+        let mut c = Canvas::default();
+        c.create_group(1, 100, None, 0, [0.0, 0.0, -1.0, -1.0, 255.0, 0.0], 0)
+            .unwrap();
+        c.create_color(
+            2,
+            100,
+            Some(1),
+            Color::BLACK,
+            0,
+            [0.0, 0.0, 10.0, 10.0, 255.0, 0.0],
+            0,
+        )
+        .unwrap();
+        c.freeze_group(1).unwrap();
+        c.remove(2, 0, 0.0).unwrap();
+        c.update(0.0);
+        c.create_color(
+            3,
+            100,
+            Some(1),
+            Color::WHITE,
+            0,
+            [0.0, 0.0, 10.0, 10.0, 255.0, 0.0],
+            0,
+        )
+        .unwrap();
+        // 発火の前は前の中身 (黒) だけ。
+        let out = draw(&mut c, 0.0);
+        let colors: Vec<Color> = out
+            .iter()
+            .filter_map(|i| {
+                if let DrawItem::Solid { color, .. } = i {
+                    Some(*color)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(colors, vec![Color::BLACK]);
+        c.add_group_transition(1, TransitionKind::Crossfade, None, 0.0, 1000)
+            .unwrap();
+        c.start(true, 0.0);
+        let out = draw(&mut c, 250.0);
+        let Some(DrawItem::Transition { progress, .. }) = out
+            .iter()
+            .find(|i| matches!(i, DrawItem::Transition { .. }))
+        else {
+            panic!("{out:?}")
+        };
+        assert_eq!(*progress, 0.25);
+        assert!(c.has_sync());
+        c.update(1000.0);
+        let out = draw(&mut c, 1000.0);
+        assert!(
+            matches!(
+                out.as_slice(),
+                [DrawItem::Solid {
+                    color: Color::WHITE,
+                    ..
+                }]
+            ),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn advanced_blends_wrap_the_canvas_in_a_texture() {
+        let mut c = canvas_with_object();
+        c.set_blend(1, Blend::Overlay).unwrap();
+        let out = draw(&mut c, 0.0);
+        assert!(matches!(out.first(), Some(DrawItem::BeginLayer { .. })));
+        let layers: Vec<Blend> = out
+            .iter()
+            .filter_map(|i| {
+                if let DrawItem::Layer { blend, .. } = i {
+                    Some(*blend)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(layers, vec![Blend::Overlay, Blend::Normal]);
+    }
+
+    #[test]
     fn sync_transitions_are_skippable() {
         let mut c = canvas_with_object();
         c.freeze(100);
@@ -756,8 +2717,30 @@ mod tests {
     #[test]
     fn not_drawn_until_loaded_and_sorted_by_z_index() {
         let mut c = Canvas::default();
-        c.create_image(1, 100, None, ImageHandle(1), 2, [0.0, 0.0, 10.0, 10.0, 255.0, 0.0], None).unwrap();
-        c.create_image(2, 100, None, ImageHandle(2), 0, [0.0, 0.0, 10.0, 10.0, 255.0, 0.0], Some((1, 1))).unwrap();
+        c.create_image(
+            1,
+            100,
+            None,
+            ImageHandle(1),
+            2,
+            [0.0, 0.0, 10.0, 10.0, 255.0, 0.0],
+            0,
+            Fit::Exact,
+            None,
+        )
+        .unwrap();
+        c.create_image(
+            2,
+            100,
+            None,
+            ImageHandle(2),
+            0,
+            [0.0, 0.0, 10.0, 10.0, 255.0, 0.0],
+            0,
+            Fit::Exact,
+            Some((1, 1)),
+        )
+        .unwrap();
         assert_eq!(draw(&mut c, 0.0).len(), 1);
         c.image_loaded(ImageHandle(1), 1, 1);
         let images: Vec<_> = draw(&mut c, 0.0)
@@ -773,9 +2756,18 @@ mod tests {
     #[test]
     fn parents_must_be_groups_of_the_same_canvas() {
         let mut c = canvas_with_object();
-        assert!(c.create_image(2, 100, Some(1), IMG, 0, [0.0; 6], None).is_err());
-        c.create_group(3, 200, None, 0, [0.0; 6]).unwrap();
-        assert!(c.create_image(4, 100, Some(3), IMG, 0, [0.0; 6], None).is_err());
-        assert!(c.create_image(5, 100, Some(9), IMG, 0, [0.0; 6], None).is_err());
+        assert!(
+            c.create_image(2, 100, Some(1), IMG, 0, [0.0; 6], 0, Fit::Exact, None)
+                .is_err()
+        );
+        c.create_group(3, 200, None, 0, [0.0; 6], 0).unwrap();
+        assert!(
+            c.create_image(4, 100, Some(3), IMG, 0, [0.0; 6], 0, Fit::Exact, None)
+                .is_err()
+        );
+        assert!(
+            c.create_image(5, 100, Some(9), IMG, 0, [0.0; 6], 0, Fit::Exact, None)
+                .is_err()
+        );
     }
 }

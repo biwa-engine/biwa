@@ -38,9 +38,12 @@
     オブジェクトごとに生やすとリークするし、
     ポーズ・オート・スキップが 1 箇所で効かなくなる。
   - 時間は `performance.now()` ではなくエンジン時計 (Ticker の差分の累積) で測る。
-  - canvas のパラメータ・式の命令・合成方法の番号は `src/engine/canvas/` (`CanvasObjects.ts`・`expr.ts`・`Animations.ts`) にあり、
-    ネイティブの `crates/core/src/canvas.rs`・`expr.rs`・`animation.rs` と同じ。std の `game::runtime::canvas` が写しているので、
+  - canvas のパラメータ・単位・式の命令・効果・合成方法の番号は `src/engine/canvas/` (`geometry.ts`・`effects.ts`・`expr.ts`・
+    `Animations.ts`・`AdvancedBlends.ts`) にあり、ネイティブの `crates/core/src/canvas.rs`・`effect.rs`・`expr.rs`・`animation.rs`・
+    `draw.rs` と同じ。効果とマスクの shader (`EffectFilters.ts`) と高度な合成 (`AdvancedBlends.ts`) は
+    ネイティブの `crates/render/src/effects.wgsl`・`blend.wgsl` と同じ式。std の `game::runtime::canvas` が写しているので、
     変えるなら 3 か所を合わせて動かす。音と UI の遷移の kind は `src/engine/api/transition.ts`。
+  - `geometry.ts` などで `then` という名前の関数を export しないこと (モジュールが thenable になり、動的 import が終わらない)。
 - 音は `src/engine/sound/` が持つ。規約と設計は `docs/sound.md`。
   - **論理状態 (`Mixer.ts`) が正で、Web Audio (`WebAudioOutput.ts`) は写し**である。時間・遷移・ダッキング・削除は
     論理状態で決め、Web Audio にはその結果 (`AudioCommand`) を当てるだけにする。Web Audio の時計で何かを決めないこと

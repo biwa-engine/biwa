@@ -1,0 +1,13 @@
+// 型エイリアスで、ジェネリックな型を具体の型として見せるライブラリ。`alias_user` が別名から関連関数を呼ぶ。
+
+pub enum Axis { X, Y }
+
+pub struct Anim[P] { param: P, amount: Int }
+
+impl[P] Anim[P] {
+  pub fn new(param: P, amount: Int) -> Self { Self { param = param, amount = amount } }
+
+  pub fn amount(self) -> Int { self.amount }
+}
+
+pub type AxisAnim = Anim[Axis];

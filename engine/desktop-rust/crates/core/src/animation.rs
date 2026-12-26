@@ -192,6 +192,11 @@ impl<K: Ord + Copy> Animations<K> {
         self.tracks.get(&(owner, param)).map(|t| t.value)
     }
 
+    /// 落ち着いた値 (アニメーションを除いた値)。無いパラメータは `None`。
+    pub fn base(&self, owner: K, param: u8) -> Option<f64> {
+        self.tracks.get(&(owner, param)).map(|t| t.base)
+    }
+
     /// 落ち着いた値を書き換える (画像の大きさが分かって `w` / `h` を決めたときなど)。
     pub fn set_base(&mut self, owner: K, param: u8, value: f64) {
         if let Some(track) = self.tracks.get_mut(&(owner, param)) {

@@ -42,9 +42,51 @@ pub enum DrawItem {
         blend: Blend,
     },
     /// ここから [`DrawItem::EndLayer`] までを、画面ではなくテクスチャ `layer` に描く (`rect` の範囲。透明から始める)。
-    /// 描いたテクスチャは同じフレームの [`DrawItem::Transition`] が使う。入れ子にはしない。
-    BeginLayer { layer: u32, rect: Rect },
+    /// 入れ子にしてよい (内側から先に描き終わる)。描いたテクスチャは、同じフレームの後ろの
+    /// [`DrawItem::Transition`]・[`DrawItem::Filter`]・[`DrawItem::Mask`]・[`DrawItem::Layer`] が使う。
+    BeginLayer {
+        layer: u32,
+        rect: Rect,
+    },
     EndLayer,
+    /// テクスチャ `src` に効果を掛けて、同じ大きさのテクスチャ `dst` に描く。
+    Filter {
+        src: u32,
+        dst: u32,
+        op: FilterOp,
+    },
+    /// テクスチャ `src` にマスク `mask` (同じ大きさ) を掛けて `dst` に描く。
+    Mask {
+        src: u32,
+        mask: u32,
+        dst: u32,
+        mode: MaskMode,
+        invert: bool,
+        /// rule の進み具合 (0〜1)。
+        progress: f32,
+        /// rule の境目のぼかし (0〜1)。
+        vague: f32,
+    },
+    /// テクスチャ `layer` (乗算済みアルファ) を、`Image` と同じ置き方で描く。
+    /// 4 以上の合成方法 ([`Blend::is_advanced`]) では、描く先の今の中身を写して読む (描く先はテクスチャであること)。
+    Layer {
+        layer: u32,
+        center_x: f32,
+        center_y: f32,
+        width: f32,
+        height: f32,
+        transform: [f32; 4],
+        alpha: f32,
+        blend: Blend,
+    },
+    /// 左が黒・右が白の横のグラデーション (ワイプのマスク)。置き方は `Image` と同じ。
+    Ramp {
+        center_x: f32,
+        center_y: f32,
+        width: f32,
+        height: f32,
+        transform: [f32; 4],
+    },
     /// 2 枚のテクスチャ (転換の前と後) を `rect` に合わせて描く。
     Transition {
         old: u32,
@@ -70,13 +112,23 @@ impl DrawItem {
         match self {
             Self::Rect { color, .. } | Self::RoundedRect { color, .. } | Self::Glyph { color, .. } => fade(color),
             Self::Solid { color, .. } => fade(color),
-            Self::Image { alpha, .. } | Self::Transition { alpha, .. } => *alpha *= opacity,
-            Self::Clip(_) | Self::BeginLayer { .. } | Self::EndLayer => {}
+            Self::Image { alpha, .. }
+            | Self::Transition { alpha, .. }
+            | Self::Layer { alpha, .. } => *alpha *= opacity,
+            Self::Clip(_)
+            | Self::BeginLayer { .. }
+            | Self::EndLayer
+            | Self::Filter { .. }
+            | Self::Mask { .. }
+            | Self::Ramp { .. } => {}
         }
     }
 }
 
 /// 重ね方 (下に描いてあるものとの合わせ方)。乗算済みアルファの上での式は描画 (`biwa-player-render`) にある。
+///
+/// 0〜3 は GPU の合成で描ける。4 以上 (高度な合成) は W3C の Compositing and Blending Level 1 の式で、
+/// 下の絵 (背景) を読んで描画のシェーダで混ぜる。どれも sRGB の値の上で計算する。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum Blend {
     #[default]
@@ -87,6 +139,21 @@ pub enum Blend {
     Multiply,
     /// スクリーン (明るくする)。
     Screen,
+    Overlay,
+    SoftLight,
+    HardLight,
+    ColorDodge,
+    ColorBurn,
+    Darken,
+    Lighten,
+    Difference,
+    Exclusion,
+    /// 下から引く。
+    Subtract,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
 }
 
 impl Blend {
@@ -96,9 +163,60 @@ impl Blend {
             1 => Self::Add,
             2 => Self::Multiply,
             3 => Self::Screen,
+            4 => Self::Overlay,
+            5 => Self::SoftLight,
+            6 => Self::HardLight,
+            7 => Self::ColorDodge,
+            8 => Self::ColorBurn,
+            9 => Self::Darken,
+            10 => Self::Lighten,
+            11 => Self::Difference,
+            12 => Self::Exclusion,
+            13 => Self::Subtract,
+            14 => Self::Hue,
+            15 => Self::Saturation,
+            16 => Self::Color,
+            17 => Self::Luminosity,
             _ => return None,
         })
     }
+
+    /// 番号 (`from_raw` の逆)。
+    pub fn raw(self) -> u32 {
+        self as u32
+    }
+
+    /// 背景を読む合成方法 (4 以上) か。
+    pub fn is_advanced(self) -> bool {
+        self.raw() >= 4
+    }
+}
+
+/// テクスチャに掛ける効果 1 つ ([`DrawItem::Filter`])。長さはどれもテクスチャのピクセル。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FilterOp {
+    /// 4×5 の色の行列 (`effect::ColorMatrix`)。乗算済みアルファを外して掛け、掛け直す。
+    ColorMatrix([f32; 20]),
+    /// 1 方向のガウスぼかし。`dx` / `dy` は向き (横なら (1, 0))、`sigma` は標準偏差。
+    Blur { dx: f32, dy: f32, sigma: f32 },
+    /// モザイク。ブロックの大きさと、格子の原点 (物体の軸の点)。
+    Mosaic {
+        block_w: f32,
+        block_h: f32,
+        origin_x: f32,
+        origin_y: f32,
+    },
+}
+
+/// マスクの値の取り方 ([`DrawItem::Mask`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaskMode {
+    /// マスクの不透明度。
+    Alpha,
+    /// マスクの輝度 (sRGB の値。透明な所は黒)。
+    Luminance,
+    /// 輝度をしきい値にして、進み具合で暗い所から先に見せる (ルール画像・ワイプ)。
+    Rule,
 }
 
 /// 転換のかかり方 (`sys_canvas_transition_add`)。

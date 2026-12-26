@@ -76,6 +76,10 @@ pub enum Syscall {
         height: f32,
         alpha: f32,
         theta: f32,
+        /// x / y / w / h のどれがグループの単位か (`canvas::UNIT_*` のビット)。
+        units: i32,
+        /// 0: w / h のとおり (負は指定しない)、1: 縦横比を保って w × h に収める。
+        fit: i32,
     },
     /// canvas に単色の面を置く。`rgb` は 0xRRGGBB。
     CreateColor {
@@ -90,8 +94,9 @@ pub enum Syscall {
         alpha: f32,
         theta: f32,
         rgb: i32,
+        units: i32,
     },
-    /// canvas にグループ (オブジェクトの入れ物) を置く。
+    /// canvas にグループ (オブジェクトの入れ物) を置く。`width` / `height` が負なら箱は子から決まる。
     CreateGroup {
         id: UiId,
         canvas: UiId,
@@ -99,8 +104,59 @@ pub enum Syscall {
         z_index: i32,
         x: f32,
         y: f32,
+        width: f32,
+        height: f32,
         alpha: f32,
         theta: f32,
+        units: i32,
+    },
+    /// 物体 `object` のマスクを置く。`path` が空なら画像なし (ワイプ)。`kind` は 0 alpha・1 luminance・2 rule・3 wipe。
+    CreateMask {
+        id: UiId,
+        object: UiId,
+        path: String,
+        kind: i32,
+        invert: i32,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        theta: f32,
+        units: i32,
+        fit: i32,
+    },
+    /// 箱の外を切るか (0 切らない・1 切る)。
+    SetOverflow {
+        id: UiId,
+        clip: i32,
+    },
+    /// パラメータの落ち着いた値をすぐ変える (物体でも効果でもよい)。
+    SetParam {
+        id: UiId,
+        param: i32,
+        value: f32,
+    },
+    /// 効果を物体の列の末尾に足す。`id` は vm が採番済み (物体と同じ空間)。
+    CreateEffect {
+        id: UiId,
+        object: UiId,
+        kind: i32,
+        params: [f32; 4],
+    },
+    DeleteEffect {
+        id: UiId,
+    },
+    /// グループの中身を写し取る (グループの転換の前)。
+    FreezeGroup {
+        id: UiId,
+    },
+    /// 次の発火で始めるグループの転換。
+    AddGroupTransition {
+        id: UiId,
+        kind: i32,
+        rule: String,
+        param: f32,
+        duration: i32,
     },
     /// 合成方法 (0 normal・1 add・2 multiply・3 screen)。
     SetBlend {
@@ -340,6 +396,13 @@ impl Syscall {
             Self::CreateColor { .. } => "sys_canvas_color_create",
             Self::CreateGroup { .. } => "sys_canvas_group_create",
             Self::SetBlend { .. } => "sys_canvas_object_set_blend",
+            Self::CreateMask { .. } => "sys_canvas_mask_create",
+            Self::SetOverflow { .. } => "sys_canvas_object_set_overflow",
+            Self::SetParam { .. } => "sys_canvas_param_set",
+            Self::CreateEffect { .. } => "sys_canvas_effect_create",
+            Self::DeleteEffect { .. } => "sys_canvas_effect_delete",
+            Self::FreezeGroup { .. } => "sys_canvas_group_transition_freeze",
+            Self::AddGroupTransition { .. } => "sys_canvas_group_transition_add",
             Self::DeleteObject { .. } => "sys_canvas_object_delete",
             Self::ClearCanvas { .. } => "sys_canvas_clear",
             Self::CreateExpression { .. } => "sys_canvas_animation_create_expression",
