@@ -921,6 +921,105 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
     )?;
     linker.func_wrap(
         ENGINE,
+        "sys_canvas_effect_mesh_create",
+        |mut caller: Caller<'_, HostState>, object: i32, expr: i32, cols: i32, rows: i32, mw: f32, mh: f32| -> i32 {
+            traced(&mut caller, |caller| {
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateMeshEffect {
+                    id,
+                    object: object as u32,
+                    expr: expr as u32,
+                    cols,
+                    rows,
+                    margin: [mw, mh],
+                });
+                id as i32
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_effect_shatter_create",
+        |mut caller: Caller<'_, HostState>,
+         object: i32,
+         expr: i32,
+         kind: i32,
+         a: i32,
+         b: i32,
+         seed: f32,
+         mw: f32,
+         mh: f32|
+         -> i32 {
+            traced(&mut caller, |caller| {
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateShatterEffect {
+                    id,
+                    object: object as u32,
+                    expr: expr as u32,
+                    kind,
+                    a,
+                    b,
+                    seed,
+                    margin: [mw, mh],
+                });
+                id as i32
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_effect_shatter_point",
+        |mut caller: Caller<'_, HostState>, effect: i32, polygon: i32, x: f32, y: f32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::AddShatterPoint { effect: effect as u32, polygon, x, y })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_particles_create",
+        |mut caller: Caller<'_, HostState>,
+         canvas: i32,
+         parent: i32,
+         path_ptr: i32,
+         path_len: i32,
+         z_index: i32,
+         x: f32,
+         y: f32,
+         units: i32,
+         expr: i32,
+         interval: i32,
+         lifetime: i32,
+         emit_for: i32,
+         height: f32|
+         -> Result<i32> {
+            traced(&mut caller, |caller| {
+                let path = read_str(caller, path_ptr, path_len)?;
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateParticles {
+                    id,
+                    canvas: canvas as u32,
+                    parent: parent as u32,
+                    path,
+                    z_index,
+                    x,
+                    y,
+                    units,
+                    expr: expr as u32,
+                    interval,
+                    lifetime,
+                    emit_for,
+                    height,
+                });
+                Ok(id as i32)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
         "sys_random_seed",
         |mut caller: Caller<'_, HostState>| -> i32 {
             // OS の乱数 (エンジンを通さない。決定的でない値なので、エンジンの状態にしない)。

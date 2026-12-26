@@ -44,7 +44,7 @@ export const Fit = { Exact: 0, Contain: 1 } as const;
 /** マスクの種類 (`sys_canvas_mask_create` の `kind`)。 */
 export const MaskKind = { Alpha: 0, Luminance: 1, Rule: 2, Wipe: 3 } as const;
 
-export type Kind = "image" | "color" | "group" | "mask";
+export type Kind = "image" | "color" | "group" | "mask" | "particles";
 
 /** 求めるのに要る物体の性質。 */
 export interface GeoObject {

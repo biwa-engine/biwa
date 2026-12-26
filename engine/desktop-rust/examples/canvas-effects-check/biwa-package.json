@@ -1,0 +1,14 @@
+{
+  "name": "canvaseffects",
+  "version": "0.1.0",
+  "description": "Checks how canvas effects, masks, blends, meshes, shards and particles look (native and web should match).",
+  "dependencies": [
+    {
+      "name": "std",
+      "version": {
+        "min": "0.1.0",
+        "max": "0.2.0"
+      }
+    }
+  ]
+}

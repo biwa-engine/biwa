@@ -1,4 +1,20 @@
-import { Assets, Container, Matrix, RenderTexture, Sprite, Texture, type BLEND_MODES, type Renderer } from "pixi.js";
+import {
+  Assets,
+  Buffer,
+  BufferUsage,
+  Container,
+  Geometry,
+  GlProgram,
+  Matrix,
+  Mesh,
+  RenderTexture,
+  Shader,
+  Sprite,
+  Texture,
+  UniformGroup,
+  type BLEND_MODES,
+  type Renderer,
+} from "pixi.js";
 import { resolveAssetUrl } from "../api/assets";
 import { Animations, Composite } from "./Animations";
 import { Expr, type Instr } from "./expr";
@@ -6,7 +22,8 @@ import type { CanvasSurface, CanvasSurfaces, TransitionView } from "./CanvasSurf
 import { ADVANCED_BLENDS } from "./AdvancedBlends";
 import { BlurPass, ColorMatrixPass, MaskPass, MosaicPass } from "./EffectFilters";
 import { TransitionFilter } from "./TransitionFilter";
-import { PixelProgram, ProgramPass } from "./shadergen";
+import { GEOMETRY_FRAGMENT, MAX_SLOTS, PARTICLE_FRAGMENT, PixelProgram, ProgramPass } from "./shadergen";
+import { VERTEX_FLOATS, addShardPoint, shardPatternFromRaw, triangulate, type ShardPattern } from "./shards";
 import {
   BLUR_EXTENT,
   EffectKind,
@@ -63,7 +80,7 @@ interface Captured {
 }
 
 /**
- * canvas に置かれたもの 1 つ (画像・単色の面・グループ・マスク)。
+ * canvas に置かれたもの 1 つ (画像・単色の面・グループ・マスク・パーティクルの発生源)。
  *
  * biwa 側のパラメータを正とし、PixiJS へは毎フレーム射影する。座標系も単位も両者で違うためである。
  *
@@ -105,6 +122,8 @@ class CanvasObject implements GeoObject {
   display: Sprite | null = null;
   /** テクスチャに描く段ごとの RenderTexture (使い回す)。 */
   readonly targets: RenderTexture[] = [];
+  /** パーティクルの発生源の出し方 (`kind` が "particles" のときだけ)。 */
+  particles: ParticleSpec | null = null;
 
   constructor(init: {
     id: number;
@@ -147,10 +166,106 @@ class CanvasObject implements GeoObject {
 interface Effect {
   object: number;
   kind: number;
-  /** ピクセルの式 (`EffectKind.Shader` だけ)。 */
+  /** 式 (`EffectKind.Shader` はピクセルの式、`Mesh` / `Shatter` は頂点の式)。 */
   program?: PixelProgram;
-  /** 足した時刻 [ms] (ピクセルの式の `time` の起点)。 */
+  /** 足した時刻 [ms] (式の `time` の起点)。 */
   created: number;
+  /** メッシュ・破片の効果の形。 */
+  shape?: EffectShape;
+}
+
+/** メッシュ・破片の効果の形と、外へ広げる幅 (canvas の単位)。 */
+type EffectShape =
+  | { kind: "mesh"; cols: number; rows: number; margin: [number, number] }
+  | { kind: "shatter"; pattern: ShardPattern; geometry: Geometry | null; margin: [number, number] };
+
+/** パーティクルの出し方 (`sys_canvas_particles_create`。ネイティブの `ParticleSpec`)。 */
+interface ParticleSpec {
+  program: PixelProgram;
+  /** 粒が生まれる間隔と寿命 [ms]。 */
+  interval: number;
+  lifetime: number;
+  /** 生む時間 [ms] (負ならずっと)。 */
+  emitFor: number;
+  /** 粒の高さ (canvas の単位)。 */
+  height: number;
+  /** 置いた時刻 [ms]。 */
+  created: number;
+  /** 粒の画像 (読めるまで null)。 */
+  texture: Texture | null;
+  /** 粒を描く Mesh (`content`)。 */
+  mesh: Mesh<Geometry, Shader>;
+  uniforms: UniformGroup;
+  /** 今の Geometry の粒の数。 */
+  count: number;
+}
+
+/** パーティクルの式のパラメータ 0..15 は、物体のパラメータ 32..47 (ネイティブの `PARTICLE_PARAMS`)。 */
+const PARTICLE_PARAMS = 32;
+/** 粒の数の上限。 */
+const MAX_PARTICLES = 4096;
+
+/** メッシュの格子の細かさ。0 なら 16 px ごと (1〜128)。 */
+function gridCells(given: number, len: number): number {
+  return given > 0 ? Math.min(given, 128) : clamp(Math.ceil(len / 16), 1, 128);
+}
+
+/** `cols` × `rows` の格子 (aGrid は 0〜1、左上が 0)。 */
+function gridGeometry(cols: number, rows: number): Geometry {
+  const grid = new Float32Array((cols + 1) * (rows + 1) * 2);
+  for (let r = 0; r <= rows; r++) {
+    for (let c = 0; c <= cols; c++) {
+      const i = (r * (cols + 1) + c) * 2;
+      grid[i] = c / cols;
+      grid[i + 1] = r / rows;
+    }
+  }
+  const indices = new Uint32Array(cols * rows * 6);
+  let k = 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const a = r * (cols + 1) + c;
+      const b = a + 1;
+      const d = a + cols + 1;
+      const e = d + 1;
+      indices.set([a, b, d, d, b, e], k);
+      k += 6;
+    }
+  }
+  return new Geometry({ attributes: { aGrid: { buffer: grid, format: "float32x2" } }, indexBuffer: indices });
+}
+
+/** 破片の三角形 (`shards.ts` の頂点の列)。三角形が無ければ null。 */
+function shardGeometry(vertices: Float32Array): Geometry | null {
+  if (vertices.length === 0) return null;
+  const buffer = new Buffer({ data: vertices, usage: BufferUsage.VERTEX });
+  const stride = VERTEX_FLOATS * 4;
+  return new Geometry({
+    attributes: {
+      aRest: { buffer, format: "float32x2", stride, offset: 0 },
+      aCenter: { buffer, format: "float32x2", stride, offset: 8 },
+      aIndex: { buffer, format: "float32", stride, offset: 16 },
+    },
+  });
+}
+
+/** パーティクルの四角形 (6 頂点) を `count` 個の粒に使う Geometry。 */
+function particleGeometry(count: number): Geometry {
+  const slots = new Float32Array(count);
+  for (let i = 0; i < count; i++) slots[i] = i;
+  return new Geometry({
+    attributes: {
+      aCorner: { buffer: new Float32Array([0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1]), format: "float32x2" },
+      aSlot: { buffer: slots, format: "float32", instance: true },
+    },
+    instanceCount: count,
+  });
+}
+
+function slotArray(slots: readonly number[]): Float32Array {
+  const values = new Float32Array(MAX_SLOTS);
+  values.set(slots.slice(0, MAX_SLOTS));
+  return values;
 }
 
 /** パラメータの表の鍵 (物体と効果は同じ id の空間)。 */
@@ -205,7 +320,7 @@ function ramp(): Texture {
 }
 
 /**
- * canvas オブジェクト・効果・マスク・アニメーション・転換の管理 (ABI 13)。
+ * canvas オブジェクト・効果・マスク・パーティクル・アニメーション・転換の管理 (ABI 15)。
  *
  * PixiJS の Ticker に登録するコールバックは **`update` の 1 つだけ**である。
  * オブジェクトごとに Ticker を生やさないのは、リークを避けるためでもあるし、
@@ -257,6 +372,12 @@ export class CanvasObjects {
   private readonly capturedSprite = new Sprite();
   /** テクスチャに描くときの入れ物 (`draw`)。 */
   private readonly holder = new Container();
+  /** メッシュ・破片の効果の shader (生成した GLSL ごと) と、その uniform。 */
+  private readonly geometryShaders = new Map<string, { shader: Shader; uniforms: UniformGroup }>();
+  /** メッシュの格子 (`cols`x`rows` ごと)。 */
+  private readonly grids = new Map<string, Geometry>();
+  /** メッシュ・破片の効果を描くための Mesh (使い回す)。 */
+  private geometryMesh: Mesh<Geometry, Shader> | null = null;
 
   private readonly values: GeoValues = {
     value: (id, p) => this.params.get(key(id), p) ?? 0,
@@ -399,6 +520,8 @@ export class CanvasObjects {
     units: number;
     fit: number;
     sprite: Sprite | null;
+    /** `sprite` でもグループの入れ物でもない中身 (パーティクルの Mesh)。 */
+    content?: Container;
     hasImage: boolean;
     sized?: boolean;
   }): CanvasObject | null {
@@ -423,7 +546,9 @@ export class CanvasObjects {
       parent = found;
     }
     let content: Container;
-    if (init.sprite !== null) {
+    if (init.content !== undefined) {
+      content = init.content;
+    } else if (init.sprite !== null) {
       content = init.sprite;
     } else {
       content = new Container();
@@ -507,6 +632,9 @@ export class CanvasObjects {
     }
     const object = this.objects.get(id);
     if (object === undefined) return `no such canvas object or effect: ${id}`;
+    if (object.kind === "particles" && Number.isInteger(param) && param >= PARTICLE_PARAMS && param < PARTICLE_PARAMS + 16) {
+      return null;
+    }
     if (!Number.isInteger(param) || param < 0 || param >= PARAM_COUNT) return `unknown canvas param: ${param}`;
     if ((param === Param.MaskProgress || param === Param.MaskVague) && object.kind !== "mask") {
       return `canvas object ${id} is not a mask (param ${param} belongs to masks)`;
@@ -535,22 +663,169 @@ export class CanvasObjects {
     initialParams(kind, given).forEach((v, p) => this.params.define(key(id), p, v));
   }
 
-  /** ピクセルの式の効果を足す。`expr` は色の式 (根が色にまとめる命令) で、ここで使い切る。 */
-  createShaderEffect(id: number, objectId: number, expr: number): void {
+  /** 式 `expr` を使い切って `kind` の shader にする。誤りならログを出して null。 */
+  private takeProgram(expr: number, kind: "pixel" | "mesh" | "shard" | "particle"): PixelProgram | null {
     const instrs = this.expressions.get(expr);
     this.expressions.delete(expr);
     if (instrs === undefined) {
       console.error(`[biwa] no such expression: ${expr}`);
-      return;
+      return null;
     }
-    const program = PixelProgram.build(instrs);
+    const program = PixelProgram.build(instrs, kind);
     if (typeof program === "string") {
       console.error(`[biwa] ${program}`);
+      return null;
+    }
+    return program;
+  }
+
+  /** 式の効果を足す (`createEffect` に式と形を足したもの)。 */
+  private createProgramEffect(id: number, objectId: number, kind: number, program: PixelProgram, shape?: EffectShape): void {
+    this.createEffect(id, objectId, kind, [0, 0, 0, 0]);
+    const effect = this.effects.get(id);
+    if (effect === undefined) return;
+    effect.program = program;
+    effect.shape = shape;
+  }
+
+  /** ピクセルの式の効果を足す。`expr` は色の式 (根が色にまとめる命令) で、ここで使い切る。 */
+  createShaderEffect(id: number, objectId: number, expr: number): void {
+    const program = this.takeProgram(expr, "pixel");
+    if (program !== null) this.createProgramEffect(id, objectId, EffectKind.Shader, program);
+  }
+
+  /** メッシュの効果を足す。`expr` は頂点の位置 (根が 2 つにまとめる命令)。`cols` / `rows` が 0 なら格子は自動。 */
+  createMeshEffect(id: number, objectId: number, expr: number, cols: number, rows: number, margin: [number, number]): void {
+    const program = this.takeProgram(expr, "mesh");
+    if (program === null) return;
+    const cells = (v: number): number => (Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0);
+    this.createProgramEffect(id, objectId, EffectKind.Mesh, program, {
+      kind: "mesh",
+      cols: cells(cols),
+      rows: cells(rows),
+      margin,
+    });
+  }
+
+  /** 破片の効果を足す。`expr` は破片のずれ・回転・拡大率・不透明度 (根が 5 つにまとめる命令)。 */
+  createShatterEffect(
+    id: number,
+    objectId: number,
+    expr: number,
+    kind: number,
+    a: number,
+    b: number,
+    seed: number,
+    margin: [number, number],
+  ): void {
+    const pattern = shardPatternFromRaw(kind, Math.max(a, 0), Math.max(b, 0), seed);
+    if (pattern === null) {
+      this.expressions.delete(expr);
+      console.error(`[biwa] unknown shard pattern: ${kind}`);
       return;
     }
-    this.createEffect(id, objectId, EffectKind.Shader, [0, 0, 0, 0]);
-    const effect = this.effects.get(id);
-    if (effect !== undefined) effect.program = program;
+    const program = this.takeProgram(expr, "shard");
+    if (program === null) return;
+    this.createProgramEffect(id, objectId, EffectKind.Shatter, program, {
+      kind: "shatter",
+      pattern,
+      geometry: shardGeometry(triangulate(pattern)),
+      margin,
+    });
+  }
+
+  /** 決めた多角形の破片 `polygon` に頂点を足す。 */
+  addShatterPoint(id: number, polygon: number, x: number, y: number): void {
+    const shape = this.effects.get(id)?.shape;
+    if (shape?.kind !== "shatter") {
+      console.error(`[biwa] canvas effect ${id} is not a shatter effect`);
+      return;
+    }
+    addShardPoint(shape.pattern, polygon, x, y);
+    shape.geometry?.destroy(true);
+    shape.geometry = shardGeometry(triangulate(shape.pattern));
+  }
+
+  /**
+   * パーティクルの発生源を置く。`expr` は粒の位置・拡大率・回転・不透明度 (根が 5 つにまとめる命令) で、ここで使い切る。
+   * `timing` は (間隔, 寿命, 生む時間) [ms]。生む時間が負ならずっと生む。
+   */
+  createParticles(
+    id: number,
+    canvasId: number,
+    parent: number,
+    path: string,
+    zIndex: number,
+    x: number,
+    y: number,
+    units: number,
+    expr: number,
+    timing: [number, number, number],
+    height: number,
+  ): void {
+    const program = this.takeProgram(expr, "particle");
+    if (program === null) return;
+    const uniforms = new UniformGroup({
+      uM1: { value: new Float32Array(4), type: "vec4<f32>" },
+      uE0: { value: new Float32Array(4), type: "vec4<f32>" },
+      uE1: { value: new Float32Array(4), type: "vec4<f32>" },
+      uE2: { value: new Float32Array(4), type: "vec4<f32>" },
+      uSlots: { value: new Float32Array(MAX_SLOTS), type: "vec4<f32>", size: 16 },
+    });
+    const shader = new Shader({
+      glProgram: GlProgram.from({ vertex: program.glsl, fragment: PARTICLE_FRAGMENT, name: "biwa-particles" }),
+      resources: { uTexture: Texture.EMPTY.source, particleUniforms: uniforms },
+    });
+    const mesh = new Mesh({ geometry: particleGeometry(1), shader });
+    mesh.visible = false;
+    const object = this.insert({
+      id,
+      kind: "particles",
+      canvasId,
+      parent,
+      zIndex,
+      values: [x, y, 0, 0, 255, 0],
+      units: units & (UNIT_X | UNIT_Y),
+      fit: Fit.Exact,
+      sprite: null,
+      content: mesh,
+      hasImage: true,
+    });
+    if (object === null) {
+      mesh.destroy();
+      return;
+    }
+    const [interval, lifetime, emitFor] = timing;
+    object.particles = {
+      program,
+      interval,
+      lifetime,
+      emitFor,
+      height,
+      created: this.now,
+      texture: null,
+      mesh,
+      uniforms,
+      count: 1,
+    };
+    for (let i = 0; i < 16; i++) this.params.define(object.key, PARTICLE_PARAMS + i, 0);
+    let url: string;
+    try {
+      url = resolveAssetUrl(path);
+    } catch (e: unknown) {
+      console.error(`[biwa] bad asset path "${path}":`, e);
+      return;
+    }
+    void Assets.load(url)
+      .then((texture: Texture) => {
+        if (!object.alive || object.particles === null) return;
+        object.particles.texture = texture;
+        object.natural = { w: texture.width, h: texture.height };
+        shader.resources.uTexture = texture.source;
+      })
+      .catch((e: unknown) => {
+        console.error(`[biwa] failed to load "${path}" (looked for ${url}; paths are relative to the package's \`assets/\`):`, e);
+      });
   }
 
   /** 効果を外す。 */
@@ -560,6 +835,7 @@ export class CanvasObjects {
       console.error(`[biwa] no such canvas effect: ${id}`);
       return;
     }
+    if (effect.shape?.kind === "shatter") effect.shape.geometry?.destroy(true);
     this.effects.delete(id);
     const object = this.objects.get(effect.object);
     if (object !== undefined) object.effects = object.effects.filter((e) => e !== id);
@@ -1019,12 +1295,49 @@ export class CanvasObjects {
     }
     if (this.needsLayer(object, alpha) && renderer !== null && alpha > 0) {
       object.node.alpha = 1;
+      this.updateParticles(object, frame.unit, 1, 0);
       this.offscreen(frame, object, own, m, alpha, renderer);
     } else {
       this.onscreen(object);
       object.node.alpha = alpha;
       if (object.sprite !== null) object.sprite.blendMode = blendName(object.blend < 4 ? object.blend : 0);
+      // Mesh の自前の shader は node の不透明度を読まないので、uniform で渡す。
+      this.updateParticles(object, frame.unit, alpha, object.blend < 4 ? object.blend : 0);
     }
+  }
+
+  /**
+   * パーティクルの uniform をこのフレームの値にする (ネイティブの `emit_particles`)。粒の位置は発生源の中の px で、
+   * 発生源の変換は PixiJS の行列が掛ける。
+   */
+  private updateParticles(object: CanvasObject, unit: [number, number], alpha: number, blend: number): void {
+    const spec = object.particles;
+    if (spec === null) return;
+    const natural = object.natural;
+    spec.mesh.visible = false;
+    if (natural === null || natural.w <= 0 || natural.h <= 0 || !(spec.interval > 0) || !(spec.lifetime > 0)) return;
+    const count = clamp(Math.ceil(spec.lifetime / spec.interval), 1, MAX_PARTICLES);
+    if (count !== spec.count) {
+      const old = spec.mesh.geometry;
+      spec.mesh.geometry = particleGeometry(count);
+      old.destroy(true);
+      spec.count = count;
+    }
+    const cycle = count * spec.interval;
+    const t = Math.max(this.now - spec.created, 0);
+    const generation = Math.floor(t / cycle);
+    const phase = t - generation * cycle;
+    const hPx = spec.height * unit[1];
+    const wPx = (hPx * natural.w) / natural.h;
+    const params = Array.from({ length: 16 }, (_, i) => this.params.get(object.key, PARTICLE_PARAMS + i) ?? 0);
+    const u = spec.uniforms.uniforms;
+    u.uM1 = new Float32Array([0, 0, unit[0], unit[1]]);
+    u.uE0 = new Float32Array([spec.interval, spec.lifetime, count, spec.emitFor]);
+    u.uE1 = new Float32Array([phase, generation, wPx, hPx]);
+    u.uE2 = new Float32Array([alpha, 0, 0, 0]);
+    u.uSlots = slotArray(spec.program.slotValues(t, params));
+    spec.mesh.blendMode = blendName(blend);
+    spec.mesh.visible = true;
   }
 
   /** Sprite を自分の箱に合わせる。 */
@@ -1217,14 +1530,21 @@ export class CanvasObjects {
     return { texture, region, scale: s };
   }
 
-  /** ぼかしが外へ広がる幅 [物体の中の px] (横, 縦)。 */
+  /** ぼかし・メッシュ・破片が外へ広がる幅 [物体の中の px] (横, 縦)。 */
   private blurPadding(object: CanvasObject, unit: [number, number]): [number, number] {
     let x = 0;
     let y = 0;
     for (const e of object.effects) {
-      if (this.effects.get(e)?.kind !== EffectKind.Blur) continue;
-      x += Math.max(this.params.get(key(e), 0) ?? 0, 0) * unit[0] * BLUR_EXTENT;
-      y += Math.max(this.params.get(key(e), 1) ?? 0, 0) * unit[1] * BLUR_EXTENT;
+      const effect = this.effects.get(e);
+      if (effect?.kind === EffectKind.Blur) {
+        x += Math.max(this.params.get(key(e), 0) ?? 0, 0) * unit[0] * BLUR_EXTENT;
+        y += Math.max(this.params.get(key(e), 1) ?? 0, 0) * unit[1] * BLUR_EXTENT;
+      }
+      // メッシュ・破片は物体の外へ動かせるので、決めた幅だけ外も描く。
+      if (effect?.shape !== undefined) {
+        x += Math.max(effect.shape.margin[0], 0) * unit[0];
+        y += Math.max(effect.shape.margin[1], 0) * unit[1];
+      }
     }
     return [x, y];
   }
@@ -1283,6 +1603,9 @@ export class CanvasObjects {
         const dst = target();
         this.runFilter(renderer, current, pass, dst);
         current = dst;
+      } else if ((effect.kind === EffectKind.Mesh || effect.kind === EffectKind.Shatter) && effect.program !== undefined) {
+        const dst = target();
+        if (this.drawGeometry(renderer, effect, current, dst, boxed, params)) current = dst;
       } else if (effect.kind === EffectKind.Mosaic) {
         const bw = Math.max(params[0], 0) * unit[0] * s;
         const bh = Math.max(params[1], 0) * unit[1] * s;
@@ -1297,6 +1620,74 @@ export class CanvasObjects {
     }
     flush();
     return current;
+  }
+
+  /**
+   * メッシュ・破片の効果を掛ける (`input` を頂点の式で動かした三角形に貼って `output` に描く)。描かなければ false。
+   * `boxed` はテクスチャのピクセルでの物体の箱 (中心と大きさ)。
+   */
+  private drawGeometry(
+    renderer: Renderer,
+    effect: Effect,
+    input: RenderTexture,
+    output: RenderTexture,
+    boxed: readonly number[],
+    params: readonly number[],
+  ): boolean {
+    const program = effect.program;
+    const shape = effect.shape;
+    if (program === undefined || shape === undefined) return false;
+    let geometry: Geometry | null;
+    let cols = 0;
+    let rows = 0;
+    if (shape.kind === "mesh") {
+      cols = gridCells(shape.cols, boxed[2]);
+      rows = gridCells(shape.rows, boxed[3]);
+      const k = `${cols}x${rows}`;
+      geometry = this.grids.get(k) ?? null;
+      if (geometry === null) {
+        geometry = gridGeometry(cols, rows);
+        this.grids.set(k, geometry);
+      }
+    } else {
+      geometry = shape.geometry;
+    }
+    let entry = this.geometryShaders.get(program.glsl);
+    if (entry === undefined) {
+      const uniforms = new UniformGroup({
+        uBox: { value: new Float32Array(4), type: "vec4<f32>" },
+        uDst: { value: new Float32Array(4), type: "vec4<f32>" },
+        uSlots: { value: new Float32Array(MAX_SLOTS), type: "vec4<f32>", size: 16 },
+      });
+      const shader = new Shader({
+        glProgram: GlProgram.from({ vertex: program.glsl, fragment: GEOMETRY_FRAGMENT, name: `biwa-${program.kind}` }),
+        resources: { uTexture: Texture.EMPTY.source, geometryUniforms: uniforms },
+      });
+      entry = { shader, uniforms };
+      this.geometryShaders.set(program.glsl, entry);
+    }
+    const u = entry.uniforms.uniforms;
+    u.uBox = new Float32Array(boxed);
+    u.uDst = new Float32Array([output.width, output.height, cols, rows]);
+    u.uSlots = slotArray(program.slotValues(this.now - effect.created, params));
+    entry.shader.resources.uTexture = input.source;
+    if (geometry === null) {
+      // 三角形が無い (決めた多角形がまだ無い) なら何も見えない。
+      renderer.render({ container: new Container(), target: output, clear: true });
+      return true;
+    }
+    let mesh = this.geometryMesh;
+    if (mesh === null) {
+      mesh = new Mesh({ geometry, shader: entry.shader });
+      this.geometryMesh = mesh;
+    } else {
+      mesh.geometry = geometry;
+      mesh.shader = entry.shader;
+    }
+    renderer.render({ container: mesh, target: output, clear: true });
+    // 描いたテクスチャは後で作り直す (捨てる) ことがあるので、shader に結んだままにしない。
+    entry.shader.resources.uTexture = Texture.EMPTY.source;
+    return true;
   }
 
   /** テクスチャ `input` にフィルタを掛けて `output` (同じ大きさ) に描く。 */
@@ -1333,7 +1724,9 @@ export class CanvasObjects {
     this.forget(object);
     if (!object.node.destroyed) {
       object.node.removeFromParent();
+      const particles = object.particles?.mesh.geometry;
       object.content.destroy();
+      particles?.destroy(true);
       object.display?.destroy();
       object.node.destroy();
     }
@@ -1342,6 +1735,8 @@ export class CanvasObjects {
   private forget(object: CanvasObject): void {
     object.alive = false;
     for (const e of object.effects) {
+      const shape = this.effects.get(e)?.shape;
+      if (shape?.kind === "shatter") shape.geometry?.destroy(true);
       this.effects.delete(e);
       this.params.remove(key(e));
     }

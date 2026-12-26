@@ -62,6 +62,10 @@ import std::game::save::CheckpointRecord;
 import std::game::canvas::CanvasSize;
 import std::game::canvas::CanvasTransition;
 import std::game::canvas::Effect;
+import std::game::canvas::MeshWarp;
+import std::game::canvas::Shatter;
+import std::game::canvas::ShardPattern;
+import std::game::canvas::ParticleEmitter;
 import std::game::canvas::EffectAnimation;
 import std::game::canvas::EffectParam;
 import std::game::canvas::Mask;
@@ -75,6 +79,12 @@ import std::game::canvas::Blend;
 import std::game::animation::Expr;
 import std::game::animation::PixelExpr;
 import std::game::animation::PixelVec2;
+import std::game::animation::MeshExpr;
+import std::game::animation::MeshVec2;
+import std::game::animation::ShardExpr;
+import std::game::animation::ShardVec2;
+import std::game::animation::ParticleExpr;
+import std::game::animation::ParticleVec2;
 import std::game::animation::PixelColor;
 import std::game::canvas::Cx::cx;
 import std::game::canvas::Cy::cy;
@@ -1130,6 +1140,37 @@ scene explain_details(g: MyGame) -> MyGame {{
     // ゲームの乱数。状態はセーブに入るので、ロードしても同じ目が出る。
     #let roll = g.random().range(1, 7)
     サイコロを振りました: $(roll) (`g.random()`。ロードしても同じ目になります)。 >>
+
+    // メッシュ: 画面全体を旗のようになびかせる。頂点の位置を式で動かす (格子の細かさは自動)。
+    #let wave = MeshExpr::param(0).mul(MeshExpr::sin(MeshExpr::u().div(MeshExpr::num(8.0)).add(MeshExpr::time().div(MeshExpr::num(250.0)))))
+    #let flag = world.add_effect(Effect::Mesh(MeshWarp::new(MeshVec2::new(MeshExpr::u(), MeshExpr::v().add(wave.mul(MeshExpr::num(3.0)))))))
+    #flag.animate_with(EffectAnimation::new(EffectParam::Entry(0), Composite::Replace,
+        Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::progress()), Lasting::For(ms(800))))
+    旗のようになびきます (メッシュの効果。頂点の式から runtime が作った shader)。 >>
+    #flag.remove()
+
+    // 破片: 画面がガラスのように割れて散る (param 0 を 0 から 1 へ)。
+    #let t = ShardExpr::param(0)
+    #let away = ShardVec2::new(ShardExpr::center_x(), ShardExpr::center_y()).scale(t.mul(ShardExpr::num(1.5)))
+    #let turn = t.mul(ShardExpr::rand(1.0, 7.0).sub(ShardExpr::num(0.5))).mul(ShardExpr::num(360.0))
+    #let shards = Shatter::new(ShardPattern::Voronoi(40, 7.0)).offset(away).angle(turn).alpha(ShardExpr::num(1.0).sub(t))
+    #let glass = world.add_effect(Effect::Shatter(shards.margin(cw(30.0), ch(30.0))))
+    #glass.animate_with(EffectAnimation::new(EffectParam::Entry(0), Composite::Replace,
+        Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::ease_in(Expr::progress())), Lasting::For(ms(1500))))
+    #g.pause_story_until_presentations_end()
+    画面が割れて散りました (破片の効果。ボロノイ分割の 40 枚)。 >>
+    #glass.remove()
+
+    // パーティクル: 紙吹雪を降らせる。粒ごとの状態は持たず、番号と年齢の式で位置・回転を決める。
+    #let px = ParticleExpr::rand(1.0, 3.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(100.0))
+    #let sway = ParticleExpr::num(4.0).mul(ParticleExpr::sin(ParticleExpr::age().div(ParticleExpr::num(300.0))))
+    #let py = ParticleExpr::num(55.0).sub(ParticleExpr::life().mul(ParticleExpr::num(110.0)))
+    #let spin = ParticleExpr::age().div(ParticleExpr::num(5.0)).mul(ParticleExpr::rand(2.0, 3.0).add(ParticleExpr::num(0.5)))
+    #let fade = ParticleExpr::num(1.0).sub(ParticleExpr::life().mul(ParticleExpr::life()))
+    #let emitter = ParticleEmitter::new(ms(60), ms(4000)).height(ch(2.5)).position(ParticleVec2::new(px.add(sway), py)).angle(spin).alpha(fade)
+    #let confetti = g.canvas().particles(Image::new("sample.png"), z_index(8), cx(0.0), cy(0.0), emitter)
+    紙吹雪が降ります (パーティクル)。 >>
+    #confetti.delete(ms(0))
 
     // 呼吸 (縦と横の 2 つ) をまとめて止める。
     #breath.stop()

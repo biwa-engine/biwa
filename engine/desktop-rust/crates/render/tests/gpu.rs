@@ -70,12 +70,13 @@ fn draw(renderer: &mut Renderer, canvas: &mut Canvas, now: f64) -> Vec<u8> {
     if std::env::var("GPU_DEBUG").is_ok() {
         eprintln!("{items:#?}");
     }
-    let (shaders, uniforms) = canvas.take_frame_data();
+    let (shaders, uniforms, geometries) = canvas.take_frame_data();
     let list = DrawList {
         clear: Color::BLACK,
         items,
         shaders,
         uniforms,
+        geometries,
     };
     renderer
         .render_offscreen(&list, &mut NoGlyphs, area)
@@ -390,7 +391,7 @@ fn color_of(at_x: &[Op], at_y: &[Op], channel: impl Fn(u8) -> Vec<Op>) -> Vec<Op
         }
         ops.extend(out);
     }
-    ops.push(Op::Pack4);
+    ops.push(Op::Pack(4));
     ops
 }
 
@@ -427,4 +428,94 @@ fn pixel_expressions_read_other_places_and_use_params() {
     assert!(pixel(&frame, 10, 50)[0] < 10, "left edge is now empty");
     assert!(pixel(&frame, 70, 50)[0] > 240, "white moved right");
     assert!(pixel(&frame, 90, 50)[0] < 10, "far right stays empty");
+}
+
+fn white_left_half(c: &mut Canvas) {
+    c.create_group(1, CANVAS, None, 0, place(0.0, 0.0, 100.0, 100.0, 255.0), 0).unwrap();
+    c.create_color(2, CANVAS, Some(1), Color::WHITE, 0, place(-25.0, 0.0, 50.0, 100.0, 255.0), 0).unwrap();
+}
+
+#[test]
+fn meshes_move_their_vertices() {
+    use biwa_player_core::shader::{PixelProgram, ProgramKind};
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    white_left_half(&mut c);
+    // 頂点を右へ 30 ずらす (x = u + 30, y = v)。
+    let ops = vec![Op::U, Op::Const(30.0), Op::Add, Op::V, Op::Pack(2)];
+    let program = PixelProgram::build_kind(ops, ProgramKind::Mesh).unwrap();
+    if let Err(e) = naga::front::wgsl::parse_str(&program.wgsl) {
+        panic!("{}", e.emit_to_string(&program.wgsl));
+    }
+    c.create_mesh_effect(10, 1, program, 0, 0, (0.0, 0.0), 0.0).unwrap();
+    let frame = draw(&mut r, &mut c, 0.0);
+    assert!(pixel(&frame, 10, 50)[0] < 10, "left edge is now empty");
+    assert!(pixel(&frame, 70, 50)[0] > 240, "white moved right");
+}
+
+#[test]
+fn shards_move_one_by_one() {
+    use biwa_player_core::shader::{PixelProgram, ProgramKind};
+    use biwa_player_core::shards::ShardPattern;
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    c.create_color(1, CANVAS, None, Color::WHITE, 0, place(0.0, 0.0, 100.0, 100.0, 255.0), 0).unwrap();
+    // 2 つの破片 (左右)。右の破片 (番号 1) だけ透明にし、左の破片は上へ 20 ずらす。
+    let ops = vec![
+        Op::Const(0.0),
+        Op::Const(20.0),
+        Op::Const(1.0),
+        Op::Index,
+        Op::Sub,
+        Op::Mul,
+        Op::Const(0.0),
+        Op::Const(1.0),
+        Op::Const(1.0),
+        Op::Index,
+        Op::Sub,
+        Op::Pack(5),
+    ];
+    let program = PixelProgram::build_kind(ops, ProgramKind::Shard).unwrap();
+    if let Err(e) = naga::front::wgsl::parse_str(&program.wgsl) {
+        panic!("{}", e.emit_to_string(&program.wgsl));
+    }
+    c.create_shatter_effect(10, 1, program, ShardPattern::Grid { cols: 2, rows: 1 }, (0.0, 0.0), 0.0).unwrap();
+    let frame = draw(&mut r, &mut c, 0.0);
+    assert!(pixel(&frame, 75, 50)[0] < 10, "the right shard is transparent");
+    assert!(pixel(&frame, 25, 5)[0] > 240, "the left shard moved up");
+    assert!(pixel(&frame, 25, 95)[0] < 10, "below the moved left shard is empty");
+}
+
+#[test]
+fn particles_are_born_one_by_one() {
+    use biwa_player_core::image::{DecodedImage, ImageHandle};
+    use biwa_player_core::shader::{PixelProgram, ProgramKind};
+    let Some(mut r) = renderer() else { return };
+    let image = ImageHandle(7);
+    r.upload_image(image, &DecodedImage { width: 2, height: 2, rgba: vec![255; 16] });
+    let mut c = Canvas::default();
+    // 粒は番号 × 30 だけ右 (x = index × 30 - 30)、高さ 10。1000 ms ごとに生まれる。
+    let ops = vec![
+        Op::Index,
+        Op::Const(30.0),
+        Op::Mul,
+        Op::Const(30.0),
+        Op::Sub,
+        Op::Const(0.0),
+        Op::Const(1.0),
+        Op::Const(0.0),
+        Op::Const(1.0),
+        Op::Pack(5),
+    ];
+    let program = PixelProgram::build_kind(ops, ProgramKind::Particle).unwrap();
+    assert!(naga::front::wgsl::parse_str(&program.wgsl).is_ok(), "{}", program.wgsl);
+    c.create_particles(20, CANVAS, None, image, Some((2, 2)), 0, 0.0, 0.0, 0, program, (1000.0, 10_000.0, -1.0), 10.0, 0.0)
+        .unwrap();
+    // 500 ms: 番号 0 (x = -30) だけ。
+    let frame = draw(&mut r, &mut c, 500.0);
+    assert!(pixel(&frame, 20, 50)[0] > 240, "particle 0 is born");
+    assert!(pixel(&frame, 50, 50)[0] < 10, "particle 1 is not born yet");
+    // 1500 ms: 番号 1 (x = 0) も。
+    let frame = draw(&mut r, &mut c, 1500.0);
+    assert!(pixel(&frame, 50, 50)[0] > 240, "particle 1 is born");
 }

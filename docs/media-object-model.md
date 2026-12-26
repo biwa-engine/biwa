@@ -1,4 +1,4 @@
-# canvas のオブジェクト・効果・マスク・アニメーション・転換 (ABI 14)
+# canvas のオブジェクト・効果・マスク・アニメーション・転換 (ABI 15)
 
 canvas (UI Element `Canvas` の中の描画領域) に置くもの、それを時間で動かす仕組み、画面の転換の取り決め。
 ネイティブ (`engine/desktop-rust/crates/core/src/canvas.rs`・`effect.rs`・`animation.rs`・`expr.rs`、描画は `crates/render`) と
@@ -10,6 +10,7 @@ ABI 11 までは、1 つのパラメータに活性な遷移の区間が 1 つ�
 アニメーションを名指しで止められなかった)。それより前の経緯は `docs/media-syscall-wasm.md` にある。
 ABI 13 でグループの単位・大きさの決め方・効果・マスク・高度な合成・グループの転換を足し、合成を sRGB の値に揃えた。
 ABI 14 でピクセルの式 (式から shader を作る効果) と、OS の乱数の種を足した。
+ABI 15 でメッシュ・破片の効果とパーティクルを足し、式の根の命令を `Pack(n)` (出す数を `value` で決める) にした。
 
 ## 座標
 
@@ -91,6 +92,8 @@ sys_canvas_effect_delete(e)
 | 10 | ぼかし (ガウス) | 0: 横の標準偏差、1: 縦の標準偏差 (canvas の単位) |
 | 11 | モザイク | 0: ブロックの幅、1: 高さ (canvas の単位)。格子は物体の軸の点に揃う |
 | 12 | ピクセルの式 | 0..15: 式の `Param` が読む (初めは 0)。作るのは `sys_canvas_effect_shader_create` (下の節) |
+| 13 | メッシュ | 12 と同じ。作るのは `sys_canvas_effect_mesh_create` (「メッシュと破片」の節) |
+| 14 | 破片 | 12 と同じ。作るのは `sys_canvas_effect_shatter_create` |
 
 - 色の効果は CSS の filter 関数 (Filter Effects Module Level 1) と同じ行列で、乗算済みアルファを外してから掛ける。
 - 長さは物体の中の長さで、物体と一緒に拡大される。
@@ -101,7 +104,7 @@ sys_canvas_effect_delete(e)
 
 ```
 e = sys_canvas_animation_create_expression()           // アニメーションの式と同じ番号と命令
-sys_canvas_animation_push_expression(e, op, value)     // r・g・b・a の式を順に積み、最後に Pack4
+sys_canvas_animation_push_expression(e, op, value)     // r・g・b・a の式を順に積み、最後に Pack(4)
 id = sys_canvas_effect_shader_create(object, e)        // 式を使い切って効果にする
 ```
 
@@ -122,9 +125,57 @@ id = sys_canvas_effect_shader_create(object, e)        // 式を使い切って�
 | 6 | param (`value` が番号 0〜15。ピクセルの式だけ) | 0 |
 | 32 / 33 | hash(x, y, seed)・noise(x, y, seed) (0〜1。格子の点 `floor` と種から決まる。どの文脈でも) | 3 |
 | 60 | sample (`value` が成分 0 r・1 g・2 b・3 a。x, y を取り出す。ピクセルの式だけ) | 2 |
-| 70 | pack4 (r, g, b, a を色にまとめる。ピクセルの式の根だけ) | 4 |
+| 70 | pack (`value` 個の出す値をまとめる。0 は 4 とみなす。式の根だけ。ABI 14 では pack4 だった) | `value` |
 
 hash は lowbias32 の撹拌で、CPU (`expr.rs` / `expr.ts`) と shader で同じ値になる。
+
+## メッシュと破片
+
+```
+id = sys_canvas_effect_mesh_create(object, e, cols, rows, margin_w, margin_h)
+id = sys_canvas_effect_shatter_create(object, e, kind, a, b, seed, margin_w, margin_h)
+sys_canvas_effect_shatter_point(id, polygon, x, y)    // kind 3 (決めた多角形) の多角形 polygon に頂点を足す
+```
+
+どちらも効果の列の 1 段で、前の段までの絵を三角形に貼って動かし、同じ大きさのテクスチャに描く。式は頂点ごとに GPU で求める
+(「ピクセルの式」と同じ生成で、頂点の shader になる。スロットも同じ)。`margin_w` / `margin_h` (canvas の単位) は描く範囲を
+物体の外へ広げる幅で、外へ動いた頂点も描けるようにする (ぼかしの広がりと同じ扱い)。
+
+- **メッシュ** (`e` の根は `Pack(2)`): 物体を格子に分け、各頂点 (`U`, `V`) を出した位置 (x, y。`Ox` / `Oy` と同じ単位) へ動かす。
+  絵は元の位置のものを貼る。`cols` / `rows` が 0 なら格子はテクスチャの 16 px ごと (1〜128)、正ならその数 (128 まで)。
+- **破片** (`e` の根は `Pack(5)`): 物体を破片に分け、破片ごとに (ずれ x, ずれ y, 回転 [度・反時計回り], 拡大率, 不透明度 0〜1) を出す。
+  回転と拡大は破片の中心のまわりに掛かる。変数は `U` / `V` (頂点の静止した位置)・`Index` (破片の番号)・`CenterX` / `CenterY`
+  (破片の中心)。`kind` は 0 格子 (`a` 列 × `b` 行、64 まで)・1 三角形 (格子の各長方形を 2 つに)・2 ボロノイ (`a` 個の点、512 まで。
+  点は `hash(i, 1, seed)` / `hash(i, 2, seed)` で置く)・3 決めた多角形 (凸でなくてよい。耳切りで三角形にする)。
+  分けるのは作るとき (と頂点を足したとき) の 1 度だけで、規則は `crates/core/src/shards.rs` / `engine/nodejs/src/engine/canvas/shards.ts`。
+
+## パーティクル
+
+```
+id = sys_canvas_particles_create(canvas, parent, path, z_index, x, y, units, e, interval, lifetime, emit_for, height)
+```
+
+発生源は位置・不透明度・回転・拡大率を持つ物体で (箱は大きさ 0 の点)、ほかの物体と同じく動かせる。粒は画像 `path` の四角形で、
+高さ `height` (canvas の単位。幅は画像の縦横比)。`interval` [ms] ごとに 1 つ生まれ、`lifetime` [ms] で消える。`emit_for` [ms] の
+間だけ生み、負ならずっと生む。
+
+- 粒ごとの状態は持たない。粒の数 `ceil(lifetime / interval)` (4096 まで) のインスタンスを毎フレーム描き、インスタンス `j` は今の
+  周期の中の時刻から自分の番号と年齢を求める。同じ時刻なら必ず同じ絵になる (飛ばし・セーブ・ロードでずれない)。
+- `e` の根は `Pack(5)`: (x, y [canvas の単位、発生源から], 拡大率, 回転 [度], 不透明度 0〜1)。変数は `Index` (生まれた順の通し番号)・
+  `Age` (生まれてからの ms)・`Life` (寿命の中の進み具合 0〜1)・`Time` (置いてからの ms)・`Param(i)`。
+- 式のパラメータ 0..15 は物体のパラメータ 32..47 で (段 D で足す物体のパラメータと重ならないよう、間を空けてある)、`sys_canvas_param_set` / `sys_canvas_animation_attach` で動かす。
+- 粒は発生源の箱に入らない (広がりは式で決まるため)。発生源やそれを含む Auto のグループに効果を掛けると、描く範囲は箱の大きさに
+  なって粒が切れる。効果を掛けるなら大きさを決めたグループ (`sized_group`) に入れる。
+
+### 式の命令 (ABI 15 で足したもの)
+
+| 番号 | 命令 | 使える文脈 |
+| --- | --- | --- |
+| 80 | index (破片・粒の番号) | 破片・パーティクル |
+| 81 / 82 | center_x・center_y (破片の中心) | 破片 |
+| 83 / 84 | age (ms)・life (0〜1) | パーティクル |
+
+`U` / `V` はピクセル・メッシュ・破片、`Sample` はピクセルの式だけで使える。
 
 ## 乱数の種
 
@@ -243,5 +294,4 @@ sys_canvas_group_transition_add(group, kind, rule_path, param, duration)
 
 ## 残り
 
-- メッシュ・破片・パーティクル (段 C)。
 - 残りの回転 2 軸と perspective・せん断 (段 D)、canvas 上の文字・動画 (段 E)、`preload`。

@@ -20,12 +20,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::animation::{Animations, Composite, Handle};
-use crate::draw::{Blend, DrawItem, FilterOp, MaskMode, ShaderSource, TransitionKind};
+use crate::draw::{Blend, DrawItem, FilterOp, GeometrySource, MaskMode, ShaderSource, TransitionKind};
 use crate::effect::{self, ColorMatrix, EffectKind};
 use crate::expr::Expr;
 use crate::geometry::{Color, Rect};
 use crate::image::ImageHandle;
 use crate::shader::{self, PixelProgram};
+use crate::shards::ShardPattern;
 use crate::syscall::UiId;
 
 /// アニメーションできるパラメータ。値はオブジェクトの状態の添字でもある。
@@ -164,7 +165,32 @@ enum Kind {
         kind: MaskKind,
         invert: bool,
     },
+    /// パーティクルの発生源。粒は式 (`ProgramKind::Particle`) で描く。
+    Particles(Box<ParticleSpec>),
 }
+
+/// パーティクルの出し方 (`sys_canvas_particles_create`)。
+#[derive(Debug, Clone, PartialEq)]
+struct ParticleSpec {
+    image: ImageHandle,
+    natural: Option<(u32, u32)>,
+    program: Arc<PixelProgram>,
+    /// 粒が生まれる間隔と寿命 [ms]。
+    interval: f64,
+    lifetime: f64,
+    /// 生む時間 [ms] (負ならずっと)。
+    emit_for: f64,
+    /// 粒の高さ (canvas の単位)。
+    height: f64,
+    /// 置いた時刻 [ms]。
+    created: f64,
+}
+
+/// パーティクルの式のパラメータ 0..15 は、物体のパラメータ 32..47。
+pub const PARTICLE_PARAMS: u8 = 32;
+
+/// 粒の数の上限。
+const MAX_PARTICLES: f64 = 4096.0;
 
 #[derive(Debug, Clone)]
 struct CanvasObject {
@@ -202,6 +228,27 @@ struct Effect {
     program: Option<Arc<PixelProgram>>,
     /// 足した時刻 [ms] (ピクセルの式の `time` の起点)。
     created: f64,
+    /// メッシュ・破片の効果の形。
+    shape: EffectShape,
+}
+
+/// メッシュ・破片の効果の形と、外へ広げる幅 (canvas の単位)。
+#[derive(Debug, Clone, Default)]
+enum EffectShape {
+    #[default]
+    None,
+    Mesh {
+        cols: u32,
+        rows: u32,
+        margin: (f64, f64),
+    },
+    Shatter {
+        pattern: ShardPattern,
+        /// 三角形の頂点 (`pattern` を変えたら作り直す) と、その鍵。
+        vertices: Arc<Vec<f32>>,
+        key: u64,
+        margin: (f64, f64),
+    },
 }
 
 /// 1 フレームの描画で集めるもの (`Canvas::begin_frame` で空にし、`take_frame_data` で描画の指示に移す)。
@@ -213,6 +260,16 @@ struct FrameState {
     shaders: Vec<ShaderSource>,
     /// ピクセルの式の uniform (`FilterOp::Shader` が位置で指す)。
     uniforms: Vec<f32>,
+    /// このフレームで使う破片の頂点の列。
+    geometries: Vec<GeometrySource>,
+}
+
+impl FrameState {
+    fn register_shader(&mut self, program: &PixelProgram) {
+        if !self.shaders.iter().any(|s| s.key == program.key) {
+            self.shaders.push(ShaderSource { key: program.key, wgsl: program.wgsl.clone() });
+        }
+    }
 }
 
 /// 写し取った画面 (転換の前)。canvas 全体か、グループの子孫。
@@ -552,6 +609,8 @@ impl Frame<'_> {
             )),
             Kind::Color(_) | Kind::Group { sized: true } => Some((w.max(0.0), h.max(0.0))),
             Kind::Group { sized: false } => None,
+            // パーティクルの粒の広がりは式で決まるので、箱は大きさ 0 (発生源の点)。
+            Kind::Particles(_) => Some((0.0, 0.0)),
         }
     }
 
@@ -681,6 +740,8 @@ struct Painter<'a> {
     /// グループごとの転換 (今の canvas を描くときだけ)。
     group_screens: Option<&'a BTreeMap<UiId, Screen>>,
     frame_state: &'a mut FrameState,
+    /// 今描いている物体 (パーティクルの式のパラメータを読むため)。
+    current: Option<UiId>,
 }
 
 impl<'a> Painter<'a> {
@@ -753,10 +814,67 @@ impl<'a> Painter<'a> {
         let Some(own) = frame.own_box(self.canvas, id, pb, false) else {
             return;
         };
-        match object.kind {
+        self.current = Some(id);
+        match &object.kind {
             Kind::Group { .. } => self.draw_children(Some(id), own, m, alpha, out),
+            Kind::Particles(spec) => {
+                let spec = spec.clone();
+                self.emit_particles(&spec, m, alpha, object.blend, out);
+            }
             _ => emit_plain(object, own, m, alpha, object.blend, out),
         }
+    }
+
+    /// パーティクルを描く (`DrawItem::Particles`)。`m` は発生源の変換まで含めた変換。
+    fn emit_particles(&mut self, spec: &ParticleSpec, m: Affine, alpha: f64, blend: Blend, out: &mut Vec<DrawItem>) {
+        let Some(natural) = spec.natural else { return };
+        let (nw, nh) = (f64::from(natural.0), f64::from(natural.1));
+        if nw <= 0.0 || nh <= 0.0 || spec.interval <= 0.0 || spec.lifetime <= 0.0 {
+            return;
+        }
+        let count = (spec.lifetime / spec.interval).ceil().clamp(1.0, MAX_PARTICLES);
+        let cycle = count * spec.interval;
+        let t = (self.now - spec.created).max(0.0);
+        let generation = (t / cycle).floor();
+        let phase = t - generation * cycle;
+        let h_px = spec.height * self.unit.1;
+        let w_px = h_px * nw / nh;
+        let at = self.frame_state.uniforms.len() as u32;
+        let params = self.particle_params();
+        self.frame_state.uniforms.extend(
+            [
+                m.a, m.b, m.c, m.d, // m0
+                0.0, 0.0, self.unit.0, self.unit.1, // m1 (平行移動は origin_x / origin_y で渡す)
+                spec.interval, spec.lifetime, count, spec.emit_for, // e0
+                phase, generation, w_px, h_px, // e1
+                alpha, 0.0, 0.0, 0.0, // e2
+            ]
+            .map(|v| v as f32),
+        );
+        let mut slots = spec.program.slot_values(t, params);
+        slots.resize(shader::MAX_SLOTS, 0.0);
+        self.frame_state.uniforms.extend(slots);
+        self.frame_state.register_shader(&spec.program);
+        out.push(DrawItem::Particles {
+            image: spec.image,
+            key: spec.program.key,
+            uniforms: at,
+            count: count as u32,
+            origin_x: m.tx as f32,
+            origin_y: m.ty as f32,
+            blend,
+        });
+    }
+
+    /// 今描いている物体 (パーティクル) の式のパラメータ。`emit_particles` の前に `current` に入れておく。
+    fn particle_params(&self) -> [f64; 16] {
+        let mut out = [0.0; 16];
+        if let Some(id) = self.current {
+            for (i, v) in out.iter_mut().enumerate() {
+                *v = self.tree.values.value(id, PARTICLE_PARAMS + i as u8);
+            }
+        }
+        out
     }
 
     /// テクスチャに描いてから合成する。`m` は自分の変換まで含めた、描く先の上の変換。
@@ -820,6 +938,11 @@ impl<'a> Painter<'a> {
                         ),
                         None => self.draw_children(Some(id), own, inner, 1.0, &mut content),
                     }
+                }
+                Kind::Particles(ref spec) => {
+                    self.current = Some(id);
+                    let spec = spec.as_ref().clone();
+                    self.emit_particles(&spec, inner, 1.0, Blend::Normal, &mut content);
                 }
                 _ => emit_plain(&object, own, inner, 1.0, Blend::Normal, &mut content),
             }
@@ -885,7 +1008,7 @@ impl<'a> Painter<'a> {
                 w: own.w * s,
                 h: own.h * s,
             };
-            current = self.apply_effects(&object, current, s, (-region.x0, -region.y0), boxed_px, out);
+            current = self.apply_effects(&object, current, s, (-region.x0, -region.y0), boxed_px, size, out);
             if let Some(mid) = mask {
                 let target = self.alloc();
                 out.push(DrawItem::BeginLayer {
@@ -954,6 +1077,7 @@ impl<'a> Painter<'a> {
             },
             group_screens: None,
             frame_state: &mut *self.frame_state,
+            current: None,
         };
         inner.draw_children(Some(group), own, world, 1.0, out);
     }
@@ -972,11 +1096,20 @@ impl<'a> Painter<'a> {
                 pad.0 += sx * effect::BLUR_EXTENT;
                 pad.1 += sy * effect::BLUR_EXTENT;
             }
+            if let Some(Effect {
+                shape: EffectShape::Mesh { margin, .. } | EffectShape::Shatter { margin, .. },
+                ..
+            }) = self.tree.effects.get(e)
+            {
+                pad.0 += margin.0.max(0.0) * self.unit.0;
+                pad.1 += margin.1.max(0.0) * self.unit.1;
+            }
         }
         pad
     }
 
     /// 効果を順に掛け、最後のテクスチャの番号を返す。続いた色の効果は 1 つの行列にまとめる。
+    #[allow(clippy::too_many_arguments)]
     fn apply_effects(
         &mut self,
         object: &CanvasObject,
@@ -984,6 +1117,7 @@ impl<'a> Painter<'a> {
         s: f64,
         origin: (f64, f64),
         boxed: BoxPx,
+        size: (f64, f64),
         out: &mut Vec<DrawItem>,
     ) -> u32 {
         let mut pending: Option<ColorMatrix> = None;
@@ -1070,12 +1204,7 @@ impl<'a> Painter<'a> {
                     let mut slots = program.slot_values(self.now - effect.created, values);
                     slots.resize(shader::MAX_SLOTS, 0.0);
                     self.frame_state.uniforms.extend(slots);
-                    if !self.frame_state.shaders.iter().any(|s| s.key == program.key) {
-                        self.frame_state.shaders.push(ShaderSource {
-                            key: program.key,
-                            wgsl: program.wgsl.clone(),
-                        });
-                    }
+                    self.frame_state.register_shader(program);
                     let dst = self.alloc();
                     out.push(DrawItem::Filter {
                         src: current,
@@ -1085,6 +1214,42 @@ impl<'a> Painter<'a> {
                             uniforms: at,
                         },
                     });
+                    current = dst;
+                }
+                EffectKind::Mesh | EffectKind::Shatter => {
+                    let Some(program) = &effect.program else { continue };
+                    let mut values = [0.0f64; 16];
+                    for (i, v) in values.iter_mut().enumerate() {
+                        *v = params.get(i).copied().unwrap_or(0.0);
+                    }
+                    // 格子の細かさ: 0 なら 16 px ごと (1〜128)。
+                    let grid = |given: u32, len: f64| {
+                        if given > 0 { given.min(128) } else { ((len / 16.0).ceil() as u32).clamp(1, 128) }
+                    };
+                    let (cols, rows) = match &effect.shape {
+                        EffectShape::Mesh { cols, rows, .. } => (grid(*cols, boxed.w), grid(*rows, boxed.h)),
+                        _ => (0, 0),
+                    };
+                    let at = self.frame_state.uniforms.len() as u32;
+                    self.frame_state.uniforms.extend(
+                        [boxed.cx, boxed.cy, boxed.w, boxed.h, size.0, size.1, f64::from(cols), f64::from(rows)]
+                            .map(|v| v as f32),
+                    );
+                    let mut slots = program.slot_values(self.now - effect.created, values);
+                    slots.resize(shader::MAX_SLOTS, 0.0);
+                    self.frame_state.uniforms.extend(slots);
+                    self.frame_state.register_shader(program);
+                    let op = match &effect.shape {
+                        EffectShape::Shatter { vertices, key, .. } => {
+                            if !self.frame_state.geometries.iter().any(|g| g.key == *key) {
+                                self.frame_state.geometries.push(GeometrySource { key: *key, vertices: vertices.clone() });
+                            }
+                            FilterOp::Shatter { key: program.key, uniforms: at, geometry: *key }
+                        }
+                        _ => FilterOp::Mesh { key: program.key, uniforms: at, cols, rows },
+                    };
+                    let dst = self.alloc();
+                    out.push(DrawItem::Filter { src: current, dst, op });
                     current = dst;
                 }
                 _ => {}
@@ -1235,6 +1400,11 @@ fn translate_items(mut items: Vec<DrawItem>, shift: Affine) -> Vec<DrawItem> {
             }
             | DrawItem::Ramp {
                 center_x, center_y, ..
+            }
+            | DrawItem::Particles {
+                origin_x: center_x,
+                origin_y: center_y,
+                ..
             } => {
                 let (x, y) = shift.apply(f64::from(*center_x), f64::from(*center_y));
                 *center_x = x as f32;
@@ -1467,6 +1637,11 @@ impl Canvas {
             .objects
             .get(&id)
             .ok_or_else(|| format!("no such canvas object or effect: {id}"))?;
+        if let Kind::Particles(_) = object.kind
+            && (i32::from(PARTICLE_PARAMS)..i32::from(PARTICLE_PARAMS) + 16).contains(&param)
+        {
+            return Ok(param as u8);
+        }
         let p = Param::from_raw(param).ok_or_else(|| format!("unknown canvas param: {param}"))?;
         if matches!(p, Param::MaskProgress | Param::MaskVague) && !object.is_mask() {
             return Err(format!(
@@ -1494,7 +1669,7 @@ impl Canvas {
             ));
         }
         o.effects.push(id);
-        self.effects.insert(id, Effect { object, kind, program: None, created: 0.0 });
+        self.effects.insert(id, Effect { object, kind, program: None, created: 0.0, shape: EffectShape::None });
         for (p, v) in kind.initial(given).into_iter().enumerate() {
             self.params.define(id, p as u8, v);
         }
@@ -1518,8 +1693,110 @@ impl Canvas {
     }
 
     /// このフレームの描画で集めた shader と uniform を取り出す (描画の指示に入れる)。
-    pub fn take_frame_data(&mut self) -> (Vec<ShaderSource>, Vec<f32>) {
-        (std::mem::take(&mut self.frame.shaders), std::mem::take(&mut self.frame.uniforms))
+    pub fn take_frame_data(&mut self) -> (Vec<ShaderSource>, Vec<f32>, Vec<GeometrySource>) {
+        (
+            std::mem::take(&mut self.frame.shaders),
+            std::mem::take(&mut self.frame.uniforms),
+            std::mem::take(&mut self.frame.geometries),
+        )
+    }
+
+    /// メッシュの効果を物体の列の末尾に足す。`cols` / `rows` が 0 なら格子は自動。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_mesh_effect(
+        &mut self,
+        id: UiId,
+        object: UiId,
+        program: PixelProgram,
+        cols: u32,
+        rows: u32,
+        margin: (f64, f64),
+        now: f64,
+    ) -> Result<(), String> {
+        self.create_effect(id, object, EffectKind::Mesh, [0.0; 4])?;
+        if let Some(e) = self.effects.get_mut(&id) {
+            e.program = Some(Arc::new(program));
+            e.created = now;
+            e.shape = EffectShape::Mesh { cols, rows, margin };
+        }
+        Ok(())
+    }
+
+    /// 破片の効果を物体の列の末尾に足す。
+    pub fn create_shatter_effect(
+        &mut self,
+        id: UiId,
+        object: UiId,
+        program: PixelProgram,
+        pattern: ShardPattern,
+        margin: (f64, f64),
+        now: f64,
+    ) -> Result<(), String> {
+        self.create_effect(id, object, EffectKind::Shatter, [0.0; 4])?;
+        let vertices = Arc::new(pattern.triangulate());
+        if let Some(e) = self.effects.get_mut(&id) {
+            e.program = Some(Arc::new(program));
+            e.created = now;
+            e.shape = EffectShape::Shatter { pattern, vertices, key: shatter_key(id, 0), margin };
+        }
+        Ok(())
+    }
+
+    /// 決めた多角形の破片に頂点を足す。
+    pub fn add_shatter_point(&mut self, id: UiId, polygon: u32, x: f64, y: f64) -> Result<(), String> {
+        let e = self.effects.get_mut(&id).ok_or_else(|| format!("no such canvas effect: {id}"))?;
+        let EffectShape::Shatter { pattern, vertices, key, .. } = &mut e.shape else {
+            return Err(format!("canvas effect {id} is not a shatter effect"));
+        };
+        pattern.add_point(polygon as usize, x, y);
+        *vertices = Arc::new(pattern.triangulate());
+        *key = shatter_key(id, (*key & 0xffff_ffff) + 1);
+        Ok(())
+    }
+
+    /// パーティクルの発生源を置く。画像の読み込みは呼んだ側が依頼する。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_particles(
+        &mut self,
+        id: UiId,
+        canvas: UiId,
+        parent: Option<UiId>,
+        image: ImageHandle,
+        natural: Option<(u32, u32)>,
+        z_index: i32,
+        x: f64,
+        y: f64,
+        units: u8,
+        program: PixelProgram,
+        timing: (f64, f64, f64),
+        height: f64,
+        now: f64,
+    ) -> Result<(), String> {
+        let (interval, lifetime, emit_for) = timing;
+        let spec = ParticleSpec {
+            image,
+            natural,
+            program: Arc::new(program),
+            interval,
+            lifetime,
+            emit_for,
+            height,
+            created: now,
+        };
+        self.insert(
+            id,
+            canvas,
+            parent,
+            Kind::Particles(Box::new(spec)),
+            z_index,
+            [x, y, 0.0, 0.0, 255.0, 0.0],
+            units & (UNIT_X | UNIT_Y),
+            Fit::Exact,
+        )?;
+        for i in 0..16 {
+            self.params.define(id, PARTICLE_PARAMS + i, 0.0);
+        }
+        Ok(())
     }
 
     /// 効果を外す。
@@ -1886,6 +2163,7 @@ impl Canvas {
                 } if *i == image => {
                     *natural = Some((width, height));
                 }
+                Kind::Particles(spec) if spec.image == image => spec.natural = Some((width, height)),
                 _ => {}
             }
         }
@@ -1893,9 +2171,11 @@ impl Canvas {
 
     /// 時間で動くものがあるか。
     pub fn is_animating(&self) -> bool {
-        self.objects.values().any(|o| o.delete_at.is_some())
+        self.objects.values().any(|o| o.delete_at.is_some() || matches!(o.kind, Kind::Particles(_)))
             || self.params.is_animating()
             || self.all_screens().any(|s| s.running.is_some())
+            // 式の効果は時間で動きうる (式に time があるかは見ない)。
+            || self.effects.values().any(|e| e.program.is_some())
     }
 
     #[cfg(test)]
@@ -1942,6 +2222,7 @@ impl Canvas {
             tree: live,
             group_screens: Some(&self.group_screens),
             frame_state: &mut self.frame,
+            current: None,
         };
         match screen.map(|s| (s, s.progress(now))) {
             Some((s, Some((running, progress)))) => {
@@ -2161,6 +2442,11 @@ fn collect_resolutions(
     }
 }
 
+/// 破片の頂点の列の鍵 (効果の id と、作り直した回数)。
+fn shatter_key(id: UiId, version: u64) -> u64 {
+    (u64::from(id) << 32) | (version & 0xffff_ffff)
+}
+
 /// px の大きさを、その物体の単位の値に直す。
 fn to_units(units: u8, pw: f64, ph: f64, pb: BoxPx, unit: (f64, f64)) -> (f64, f64) {
     let w = if units & UNIT_W != 0 {
@@ -2196,6 +2482,7 @@ impl<'a> Painter<'a> {
             },
             group_screens: None,
             frame_state: &mut *self.frame_state,
+            current: None,
         };
         inner.draw_children(None, root, origin, 1.0, out);
     }
