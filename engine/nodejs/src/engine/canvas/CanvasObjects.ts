@@ -200,8 +200,8 @@ interface ParticleSpec {
   count: number;
 }
 
-/** パーティクルの式のパラメータ 0..15 は、物体のパラメータ 16..31 (ネイティブの `PARTICLE_PARAMS`)。 */
-const PARTICLE_PARAMS = 16;
+/** パーティクルの式のパラメータ 0..15 は、物体のパラメータ 32..47 (ネイティブの `PARTICLE_PARAMS`)。 */
+const PARTICLE_PARAMS = 32;
 /** 粒の数の上限。 */
 const MAX_PARTICLES = 4096;
 

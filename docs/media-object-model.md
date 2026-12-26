@@ -163,7 +163,7 @@ id = sys_canvas_particles_create(canvas, parent, path, z_index, x, y, units, e, 
   周期の中の時刻から自分の番号と年齢を求める。同じ時刻なら必ず同じ絵になる (飛ばし・セーブ・ロードでずれない)。
 - `e` の根は `Pack(5)`: (x, y [canvas の単位、発生源から], 拡大率, 回転 [度], 不透明度 0〜1)。変数は `Index` (生まれた順の通し番号)・
   `Age` (生まれてからの ms)・`Life` (寿命の中の進み具合 0〜1)・`Time` (置いてからの ms)・`Param(i)`。
-- 式のパラメータ 0..15 は物体のパラメータ 16..31 で、`sys_canvas_param_set` / `sys_canvas_animation_attach` で動かす。
+- 式のパラメータ 0..15 は物体のパラメータ 32..47 で (段 D で足す物体のパラメータと重ならないよう、間を空けてある)、`sys_canvas_param_set` / `sys_canvas_animation_attach` で動かす。
 - 粒は発生源の箱に入らない (広がりは式で決まるため)。発生源やそれを含む Auto のグループに効果を掛けると、描く範囲は箱の大きさに
   なって粒が切れる。効果を掛けるなら大きさを決めたグループ (`sized_group`) に入れる。
 

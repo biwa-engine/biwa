@@ -186,8 +186,8 @@ struct ParticleSpec {
     created: f64,
 }
 
-/// パーティクルの式のパラメータ 0..15 は、物体のパラメータ 16..31。
-pub const PARTICLE_PARAMS: u8 = 16;
+/// パーティクルの式のパラメータ 0..15 は、物体のパラメータ 32..47。
+pub const PARTICLE_PARAMS: u8 = 32;
 
 /// 粒の数の上限。
 const MAX_PARTICLES: f64 = 4096.0;
