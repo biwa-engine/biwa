@@ -1,45 +1,108 @@
-# canvas のオブジェクト・アニメーション・転換 (ABI 12)
+# canvas のオブジェクト・効果・マスク・アニメーション・転換 (ABI 13)
 
 canvas (UI Element `Canvas` の中の描画領域) に置くもの、それを時間で動かす仕組み、画面の転換の取り決め。
-ネイティブ (`engine/desktop-rust/crates/core/src/canvas.rs`・`animation.rs`・`expr.rs`、描画は `crates/render`) と
-Web (`engine/nodejs/src/engine/canvas/`) は同じ規則で二重に書いてある。片方を変えたらもう片方も変える。
+ネイティブ (`engine/desktop-rust/crates/core/src/canvas.rs`・`effect.rs`・`animation.rs`・`expr.rs`、描画は `crates/render`) と
+Web (`engine/nodejs/src/engine/canvas/`。規則は `geometry.ts`・`effects.ts`、描画は `CanvasObjects.ts`・`EffectFilters.ts`・
+`AdvancedBlends.ts`) は同じ規則で二重に書いてある。片方を変えたらもう片方も変える。
 std の境界は `library/std/src/game/runtime/canvas.biwa`。
 
 ABI 11 までは、1 つのパラメータに活性な遷移の区間が 1 つだけの形だった (同じパラメータに移動と揺れを重ねられず、
 アニメーションを名指しで止められなかった)。それより前の経緯は `docs/media-syscall-wasm.md` にある。
+ABI 13 でグループの単位・大きさの決め方・効果・マスク・高度な合成・グループの転換を足し、合成を sRGB の値に揃えた。
 
 ## 座標
 
-- 原点は canvas の中央 (グループの中ではグループの位置)。x は右が正、**y は上が正**。
-- x / y / w / h は canvas の範囲が -50.0 から 50.0 になる単位 (x と w は canvas の幅、y と h は高さの 1/100 が 1)。
-  runtime は描くたびに今の canvas の大きさで px に直すので、canvas の大きさが変われば中身も追従する。
-- w / h が負なら「指定しない」。片方だけ負なら画像の縦横比を保ち、両方負なら画像の元の大きさ (px)。
-  最初に描くときに 1 度だけ canvas の単位の値に決め、以後はアニメーションの起点にもなる。
+- 原点は中央。x は右が正、**y は上が正**。
+- x / y / w / h の単位は 2 通りあり、どちらかを作るときにパラメータごとに決める (`units` のビット: 1 x・2 y・4 w・8 h が
+  グループの単位)。
+  - canvas の単位: canvas の範囲が -50.0 から 50.0 (x と w は canvas の幅、y と h は高さの 1/100 が 1)。位置の原点は親の原点
+    (canvas の中央、グループの中ではグループの位置)。
+  - グループの単位: 親の**箱**の範囲が -50.0 から 50.0。位置の原点は箱の中心。根 (canvas の直下) の箱は canvas そのもので、
+    canvas の単位と同じになる。
+  - runtime は描くたびに今の canvas・箱の大きさで px に直すので、大きさが変われば中身も追従する。
+- 箱: Sized のグループ (作るときに w / h が正) は自分の矩形 (軸を引いた位置)。Auto のグループ (w / h が負) は、
+  canvas の単位で置いた子の**落ち着いた値** (アニメーションを除く) の外接矩形 (子の回転・拡大を掛けた後)。
+  グループの単位で置いた子は Auto の箱を決めるのに使わない (CSS の % と同じ。循環しない)。子が無ければ原点の大きさ 0。
+- 大きさ: w / h が負なら「指定しない」。片方だけ負なら画像の縦横比を保ち、両方負なら画像の元の大きさ (px)。
+  `fit` が 1 (Contain) なら、縦横比を保って w × h の枠に収める。最初に描くときに 1 度だけその物体の単位の値に決め、
+  以後はアニメーションの起点にもなる。グループの単位の大きさは、親の箱が確かになってから (Auto の箱なら、canvas の単位の
+  画像の子が全部読めて決まってから) 決める。
 - alpha は 0〜255、theta は度 (正は反時計回り)。syscall にはどれも f32 で渡す。
 
 ## オブジェクト
 
 | 種類 | syscall | 中身 |
 | --- | --- | --- |
-| 画像 | `sys_canvas_object_create(canvas, path, parent, z_index, x, y, w, h, alpha, theta) -> id` | 非同期に読む。読めるまで描かない |
-| 単色の面 | `sys_canvas_color_create(canvas, parent, z_index, x, y, w, h, alpha, theta, rgb) -> id` | 暗転・フラッシュ・色を重ねる |
-| グループ | `sys_canvas_group_create(canvas, parent, z_index, x, y, alpha, theta) -> id` | 入れ物。w / h は使わない |
+| 画像 | `sys_canvas_object_create(canvas, path, parent, z_index, x, y, w, h, alpha, theta, units, fit) -> id` | 非同期に読む。読めるまで描かない |
+| 単色の面 | `sys_canvas_color_create(canvas, parent, z_index, x, y, w, h, alpha, theta, rgb, units) -> id` | 暗転・フラッシュ・色を重ねる |
+| グループ | `sys_canvas_group_create(canvas, parent, z_index, x, y, w, h, alpha, theta, units) -> id` | 入れ物。w / h が負なら Auto |
+| マスク | `sys_canvas_mask_create(object, path, kind, invert, x, y, w, h, theta, units, fit) -> id` | `object` のマスク (下の節) |
 
-- `parent` はグループの id (0 なら canvas の直下)。グループは自分の位置・回転・拡大率・不透明度を中身に掛ける
-  (中身の位置はグループの位置からの相対)。グループの軸はグループの位置そのもの。
-  グループの不透明度は中身の 1 つずつに掛ける (重なった所はそれぞれ透ける。テクスチャに描いてから掛けるのは後の課題)。
+- `parent` はグループの id (0 なら canvas の直下)。グループは自分の位置・回転・拡大率・不透明度を中身に掛ける。
+  Auto のグループの軸はグループの位置そのもの。Sized のグループの軸は箱の中の位置 (画像と同じ)。
 - `z_index` (i32) は同じ親の中の前後 (小さいほど奥。負でもよい)。同じ z_index の中は作った順。
   比べるのは兄弟の間だけで、グループの中身はグループの番にまとめて描く (CSS の z-index と同じ。全体で固定の段ではない)。
   全体の描く順は、兄弟を (z_index, 作った順) に並べて木を深さ優先でたどった順になる。
-  グループの中のものをグループの外のものの間に挟むことはできない (グループ単位の効果を後で足せるように、中身を連続させる)。
 - std では id を `CanvasObjectId`、親を `Option[CanvasObjectId]`、前後を `ZIndex` で持ち、生の値は `game::runtime` の中だけで扱う。
-  グループは `CanvasGroup` という別の型で、中身を置くメソッドはグループだけが持つ。
-- `sys_canvas_object_set_blend(id, blend)`: 0 normal・1 add (光)・2 multiply (影)・3 screen。normal の中身は親の合成方法を受け継ぐ。
-  乗算済みアルファの上での式は `crates/render/src/lib.rs` の `blend_state`。ネイティブは線形の色で合成し、
-  Web (Pixi) は sRGB の値のまま合成するので、半透明の multiply などは色の出方が少し違う。
-- `sys_canvas_object_delete(id, after)` で `after` ms 後に消す (グループは中身ごと)。`sys_canvas_clear(canvas)` は
-  その canvas のものをすべて今すぐ消す (std が scene の切れ目で呼ぶ)。
-- id は UI Element と同じ空間で vm が採番する (Web は Worker の `alloc`)。
+  グループは `CanvasGroup[A]` (`AutoCanvasGroup` / `SizedCanvasGroup`) という別の型で、中身を置くメソッドはグループだけが持つ。
+  引数は受け口の enum (`PosX` / `PosY` / `SizeW` / `SizeH`、大きさは `CanvasSize`) で、各単位 (`Cx` / `Gx` など) が `Into` で変わる。
+- `sys_canvas_object_set_blend(id, blend)`: 0 normal・1 add (光)・2 multiply (影)・3 screen、4 以上は高度な合成
+  (4 overlay・5 soft-light・6 hard-light・7 color-dodge・8 color-burn・9 darken・10 lighten・11 difference・12 exclusion・
+  13 subtract・14 hue・15 saturation・16 color・17 luminosity。W3C Compositing and Blending Level 1 の式)。
+  0〜3 の乗算済みアルファの上での式は `crates/render/src/lib.rs` の `blend_state`。高度な合成は描く先の今の中身を写して読み、
+  `crates/render/src/blend.wgsl` (Web は `AdvancedBlends.ts`) で混ぜる。グループに normal 以外を付けると、中身をまとめてから
+  合わせる (中身には受け継がない。CSS と同じ)。
+- 色はどちらも **sRGB の値の上で**合成する (ネイティブは描く先も画像も sRGB でない形式にし、GPU に線形へ戻させない)。
+- `sys_canvas_object_set_overflow(id, clip)`: 0 なら中身が箱からはみ出しても切らない (既定)、1 なら箱で切る。
+- `sys_canvas_param_set(id, param, value)`: パラメータ (物体でも効果でもよい) の落ち着いた値をすぐ変える。走っているアニメーションは止めない。
+- `sys_canvas_object_delete(id, after)` で `after` ms 後に消す (グループは中身ごと、効果とマスクも一緒に。マスクを消すと親のマスクが外れる)。
+  `sys_canvas_clear(canvas)` はその canvas のものをすべて今すぐ消す (std が scene の切れ目で呼ぶ)。
+- id は UI Element と同じ空間で vm が採番する (Web は Worker の `alloc`)。効果の id も同じ空間。
+
+### テクスチャに描く物体
+
+次のどれかに当たる物体は、テクスチャに描いてから合成する (ネイティブ `canvas.rs` の `Painter::draw_offscreen`、
+Web `CanvasObjects.ts` の `offscreen`)。
+
+- 効果がある・マスクがある・高度な合成
+- グループで、不透明度 < 255・normal 以外の合成・箱で切る・転換の最中
+
+1. 中身を、物体の中の座標 (軸が原点、自分の回転・拡大の前) で、画面の上の拡大率に合わせた解像度のテクスチャに描く
+   (1 辺は 4096 px まで)。範囲は箱で、切らないなら中身の実際の範囲 (アニメーション込み) との和。ぼかしの分 (3σ) を足す。
+2. 効果を順に掛ける (続いた色の効果は 1 つの行列にまとめる)。
+3. マスクがあれば、マスクの物体を同じ範囲のテクスチャに描いて掛ける。
+4. 自分の変換・不透明度・合成方法で親の描く先に合成する。
+
+グループの不透明度は中身をまとめてから掛かる (重なった所が二重に透けない)。ネイティブは高度な合成を使う canvas 全体を
+1 枚のテクスチャに描いてから出す (画面そのものからは背景を読めないため)。
+
+## 効果
+
+```
+e = sys_canvas_effect_create(object, kind, p0, p1, p2, p3)   // 効果の列の末尾に足す。p0..p3 はパラメータの初期値
+sys_canvas_effect_delete(e)
+```
+
+| kind | 名前 | パラメータ |
+| --- | --- | --- |
+| 0 | 色の行列 | 0..19 (4×5 の行の順、各行は R・G・B・A の係数と 0〜1 の足す値)。4..19 は `param_set` で決める |
+| 1〜7 | grayscale・sepia・saturate・hue-rotate (度)・invert・brightness・contrast | 0: 強さ |
+| 10 | ぼかし (ガウス) | 0: 横の標準偏差、1: 縦の標準偏差 (canvas の単位) |
+| 11 | モザイク | 0: ブロックの幅、1: 高さ (canvas の単位)。格子は物体の軸の点に揃う |
+
+- 色の効果は CSS の filter 関数 (Filter Effects Module Level 1) と同じ行列で、乗算済みアルファを外してから掛ける。
+- 長さは物体の中の長さで、物体と一緒に拡大される。
+- パラメータは `sys_canvas_animation_attach(e, param, ...)` で動かせる (id に効果を渡す)。
+- 行列は `crates/core/src/effect.rs` / `effects.ts`、shader は `crates/render/src/effects.wgsl` / `EffectFilters.ts`。
+
+## マスク
+
+- `sys_canvas_mask_create` は物体 `object` の中の座標 (グループの単位は `object` の箱が基準) にマスクの物体を置く。
+  マスクの物体はそれ自体は描かず、`object` の 1 つのマスクになる (作り直すと前のものは消える)。動かせる (位置・回転など)。
+- `kind`: 0 alpha (マスクの不透明度)・1 luminance (輝度。透明な所は黒)・2 rule・3 wipe。`invert` で反転する。
+- rule は輝度をしきい値にして、進み具合 (パラメータ 10 `MaskProgress`、0〜1) で暗い所から先に見せる。境目のぼかしは 11 `MaskVague`。
+  wipe は画像を持たず、マスクの物体の左 (黒) から右 (白) へのグラデーションを rule と同じに扱う (回せば向きが変わる)。
+- マスクの画像が読めるまでは、その物体を描かない (一瞬だけ全部見えないように)。
 
 ## パラメータ
 
@@ -51,6 +114,7 @@ ABI 11 までは、1 つのパラメータに活性な遷移の区間が 1 つ�
 | 5 | theta | 回転。軸のまわり |
 | 6 / 7 | anchor_x / anchor_y | 軸。オブジェクトの中の位置で、中央 0・左端 (下端) -50・右端 (上端) 50 |
 | 8 / 9 | scale_x / scale_y | 拡大率 (1 が等倍)。軸のまわり |
+| 10 / 11 | mask_progress / mask_vague | マスクだけ。rule / wipe の進み具合とぼかし |
 
 変換は `T(位置) · R(theta) · S(拡大率) · T(-軸)` (CSS の transform-origin、After Effects の anchor point と同じ)。
 軸の違う動きを重ねたいときは、グループに入れてグループにも変換を持たせる。
@@ -74,7 +138,10 @@ h = sys_canvas_animation_attach(id, param, composite, e, after, duration, flags)
 sys_canvas_animation_detach(h)                          // すぐ止める
 ```
 
-- `composite`: 0 replace・1 add・2 multiply。`after`: 発火からの遅れ [ms]。`duration`: 時間 [ms]。負ならずっと続く。
+- `id` は物体か効果。`composite`: 0 replace・1 add・2 multiply。`after`: 発火からの遅れ [ms]。`duration`: 時間 [ms]。負ならずっと続く。
+- `flags` の 4 は、式の値がグループの単位であること (x / y / w / h のとき)。パラメータの単位と違えば、attach の時点の箱で式を
+  一次変換して包む (`v = a · e + b`。replace は始まりの値も逆に直す。add は `a` を掛けるだけ。multiply は直さない)。
+  canvas がまだ一度も描かれていなければ誤り。
 - `flags`: 1 は発火したときに、2 はそのアニメーションが始まったときに、そのパラメータで走っているものを止める
   (replace の今の値は `base` に残り、add / multiply の寄与は消える)。チェーン (`x_then()` など) は最初の遷移に 1 を付け、
   `stop_then()` を 2 の付いた時間 0 の replace にする。
@@ -125,8 +192,19 @@ scene の間でも中でも同じ API・同じ出力にする。
 - scene の切れ目の `canvas_clear` は写しを消さないので、scene の末尾で予約すれば、次の scene の頭で置いたものへ替わる。
 - ロードとゲームの終わりでは、描かなかった予約を捨てる (時間 0 のクロスフェードを始めて写しを消す。`driver::cancel_canvas_transition`)。
 
+### グループの転換
+
+```
+sys_canvas_group_transition_freeze(group)                              // グループの中身を写し取る
+sys_canvas_group_transition_add(group, kind, rule_path, param, duration)
+```
+
+規則は canvas の転換と同じで、写し取るのはそのグループの子孫と値と効果である。転換の最中のグループはテクスチャに描き、
+前と後の中身を同じ範囲・解像度で描いて混ぜたものに、グループの効果とマスクを掛けて合成する。グループの位置などのアニメーションは
+転換の間も続く。std の `CanvasGroup::freeze` / `transition` と、`Character::change_visual` (クロスフェード) /
+`change_visual_with` が使う。Web はグループの写しを 1 枚のテクスチャに描いて持つ (ネイティブは値の写しを毎フレーム描く。見え方は同じ)。
+
 ## 残り
 
-- グループ・層の不透明度をテクスチャに描いてから掛ける (重なりが二重に透けないように)、高度な合成方法 (overlay など)、マスク。
-- 色の行列 (セピアなど)・ぼかし・ピクセルの変形・メッシュ・破片・パーティクル・式からシェーダを作る。
-- 残りの回転 2 軸と perspective、canvas 上の文字・動画・連番、`preload`、今の値を std から取る。
+- ピクセルの変形・式からシェーダを作る (段 B)、メッシュ・破片・パーティクル (段 C)。
+- 残りの回転 2 軸と perspective・せん断 (段 D)、canvas 上の文字・動画 (段 E)、`preload`。

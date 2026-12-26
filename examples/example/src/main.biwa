@@ -59,8 +59,13 @@ import std::game::ui::vw;
 import std::game::ui::vh;
 import std::game::save::SaveData;
 import std::game::save::CheckpointRecord;
-import std::game::canvas::Cw;
+import std::game::canvas::CanvasSize;
 import std::game::canvas::CanvasTransition;
+import std::game::canvas::Effect;
+import std::game::canvas::EffectAnimation;
+import std::game::canvas::EffectParam;
+import std::game::canvas::Mask;
+import std::game::canvas::CanvasOverflow;
 import std::game::canvas::WipeDirection;
 import std::game::canvas::CanvasAnimation;
 import std::game::canvas::CanvasParam;
@@ -68,11 +73,14 @@ import std::game::canvas::Composite;
 import std::game::canvas::Lasting;
 import std::game::canvas::Blend;
 import std::game::animation::Expr;
-import std::game::canvas::Ch;
 import std::game::canvas::Cx::cx;
 import std::game::canvas::Cy::cy;
 import std::game::canvas::Cw::cw;
 import std::game::canvas::Ch::ch;
+import std::game::canvas::Gx::gx;
+import std::game::canvas::Gy::gy;
+import std::game::canvas::Gw::gw;
+import std::game::canvas::Gh::gh;
 import std::game::canvas::Ox::ox;
 import std::game::canvas::Oy::oy;
 import std::game::canvas::ZIndex::z_index;
@@ -939,8 +947,7 @@ scene prologue(g: MyGame) -> MyGame {{
         z_index(0),
         cx(0.0),
         cy(0.0),
-        Cw::Auto,
-        ch(100.0),
+        CanvasSize::height(ch(100.0)),
         Alpha::opaque())
     // BGM と環境音。BGM は 1 秒かけて大きくなり、環境音 (風) は 2 秒かけて入ってくる。
     #g.bgm_change(
@@ -973,7 +980,7 @@ scene prologue(g: MyGame) -> MyGame {{
     // 琵琶が右から現れる (足音は右寄りから聞こえる)
     #g.se_play(Sound::new("sounds/se/steps.wav", Volume::db(0.0), SoundPosition::at(0.6, 0.0), SoundLoopRange::whole()))
     #biwa.
-        appear(z_index(1), cx(55.0), cy(0.0), Cw::Auto, ch(80.0), Alpha::transparent()).
+        appear(z_index(1), cx(55.0), cy(0.0), CanvasSize::height(ch(80.0)), Alpha::transparent()).
         and().
         x_easeout_and(cx(20.0)).
         be_visible_and().
@@ -1040,11 +1047,11 @@ scene explain_details(g: MyGame) -> MyGame {{
     #let world = g.canvas().group(z_index(0), cx(0.0), cy(0.0))
     #world.show(
         Image::new("images/background/background-countryside.jpg"),
-        z_index(0), cx(0.0), cy(0.0), Cw::Auto, ch(100.0), Alpha::opaque())
+        z_index(0), cx(0.0), cy(0.0), CanvasSize::height(ch(100.0)), Alpha::opaque())
     // 立ち絵は足元 (下端の中央) を軸にし、その点を画面の下端に置く。
     #let pic = world.show(
         Image::new("images/character/biwa/josei_20_a.png"),
-        z_index(1), cx(0.0), cy(-50.0), Cw::Auto, ch(85.0), Alpha::opaque()).
+        z_index(1), cx(0.0), cy(-50.0), CanvasSize::height(ch(85.0)), Alpha::opaque()).
         set_anchor(ox(0.0), oy(-50.0))
     // 呼吸: 縦と横の拡大率に 1 + 0.005 sin(2π t / 4000) を掛け続ける (足元が軸なので足は浮かない)。
     #let breathing = Expr::num(1.0).add(Expr::num(0.005).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(4000.0)))))
@@ -1079,6 +1086,36 @@ scene explain_details(g: MyGame) -> MyGame {{
     #g.pause_story_for(ms(600))
     …………夕方になりました (乗算の面。少し間を置いてから本文が出ます)。 >>
 
+    // 回想: 画面全体 (world) にセピアの効果を足し、強さを 0 から 1 へ動かす。
+    #tint.alpha_then().linear_then(Alpha::transparent(), ms(600)).animate()
+    #let sepia = world.add_effect(Effect::Sepia(0.0))
+    #sepia.animate_with(EffectAnimation::new(EffectParam::Amount, Composite::Replace,
+        Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::ease_out(Expr::progress())), Lasting::For(ms(1200))))
+    画面全体がセピアになりました (グループに掛けた効果)。 >>
+    // 背景だけをぼかす。ぼけた分は外へ広がる。
+    #let blur = world.add_effect(Effect::Blur(cw(0.0), ch(0.0)))
+    #blur.animate_with(
+        EffectAnimation::new(EffectParam::X, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(0.4), Expr::progress()), Lasting::For(ms(800))),
+        EffectAnimation::new(EffectParam::Y, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(0.6), Expr::progress()), Lasting::For(ms(800))))
+    効果は足した順に掛かります (セピアの後にぼかし)。 >>
+    #sepia.remove()
+    #blur.remove()
+
+    // 大きさを決めたグループ (カード)。中身はグループの単位 (gx / gw) で、カードの箱に合わせて並ぶ。
+    #let card = g.canvas().sized_group(z_index(6), cx(0.0), cy(25.0), cw(70.0), ch(24.0)).set_overflow(CanvasOverflow::Clip)
+    #card.fill(Color::black(), z_index(0), gx(0.0), gy(0.0), gw(100.0), gh(100.0), Alpha::alpha(170))
+    #card.fill(Color::orange(), z_index(1), gx(-35.0), gy(0.0), gw(20.0), gh(70.0), Alpha::opaque())
+    #card.fill(Color::white(), z_index(1), gx(15.0), gy(0.0), gw(55.0), gh(12.0), Alpha::opaque())
+    // ワイプのマスクで左から現す。
+    #let reveal = card.mask_fill(Mask::wipe(0.3))
+    #reveal.reveal(ms(900))
+    #g.pause_story_until_presentations_end()
+    カードがワイプのマスクで左から現れました (`sized_group` と `mask_fill`)。 >>
+    // 箱の幅を縮めると、グループの単位で置いた中身も追従する。
+    #card.w_then().easeinout_then(cw(40.0), ms(800)).animate()
+    箱を縮めると中身も合わせて並び直します。 >>
+    #card.delete(ms(0))
+
     // 呼吸 (縦と横の 2 つ) をまとめて止める。
     #breath.stop()
     呼吸を止めました。 >>
@@ -1096,7 +1133,7 @@ scene ending(g: MyGame) -> MyGame {{
         BiwaCharacterProps {},
         biwa_normal,
         biwa_normal)
-    #biwa.appear(z_index(1), cx(-20.0), cy(0.0), Cw::Auto, ch(80.0), Alpha::opaque())
+    #biwa.appear(z_index(1), cx(-20.0), cy(0.0), CanvasSize::height(ch(80.0)), Alpha::opaque())
     // 背景描画
     // 今はstdの低レベルAPIを直で叩いているがいずれ抽象化される予定
     #let bg = g.canvas().show(
@@ -1104,8 +1141,7 @@ scene ending(g: MyGame) -> MyGame {{
         z_index(0),
         cx(0.0),
         cy(0.0),
-        Cw::Auto,
-        ch(100.0),
+        CanvasSize::height(ch(100.0)),
         Alpha::opaque())
 
     // コメントです
