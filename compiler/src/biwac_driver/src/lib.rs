@@ -1109,8 +1109,10 @@ mod tests {
             | "varargs"
             | "trait_object"
             | "dyn_lib"
+            | "alias_lib"
             | "trait_args_lib" => &["std"],
             "dyn_user" => &["std", "dyn_lib"],
+            "alias_user" => &["std", "alias_lib"],
             "trait_args_user" => &["std", "trait_args_lib"],
             "fn_user" | "fn_user_scene" => &["std", "fn_lib"],
             "vis_dep_user" | "vis_dep_field_user" | "vis_dep_method_user" => &["vis_dep"],
@@ -2510,6 +2512,26 @@ impl Q: Into[A] { fn into(self) -> A { A { v = 0 } } }",
                 "`{needle}` is not in the output:\n{wat}"
             );
         }
+    }
+
+    /// 依存パッケージの型エイリアス (`pub type AxisAnim = Anim[Axis];`) から、もとの型の関連関数を呼べること
+    /// (`.biwameta` の型エイリアスは関連関数を持たないので、右辺の型をたどって引く)。
+    #[test]
+    fn associated_functions_through_aliases_across_packages() {
+        ensure_fixture_deps("alias_lib");
+        ensure_fixture_deps("alias_user");
+        let root = Path::new("../../assets/tests/alias_user");
+        with_build_lock(|_| {
+            compile(
+                root.to_path_buf(),
+                BuildOptions {
+                    force_rebuild: true,
+                    emit_mir: false,
+                    target: biwac_base::Target::Wasm,
+                },
+            )
+            .expect("wasm build of alias_user failed");
+        });
     }
 
     /// 依存パッケージの trait と `dyn` を取る API に、自分の型を trait object にして渡せること
