@@ -1,0 +1,11 @@
+//! A private module.
+
+pub mod deep;
+
+/// Hidden in a private module.
+pub struct Hidden {}
+
+impl Hidden {
+    /// Hello.
+    pub fn hello(self) {}
+}

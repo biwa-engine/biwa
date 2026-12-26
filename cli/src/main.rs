@@ -8,6 +8,7 @@ mod assets;
 mod build;
 mod desktop;
 mod dev;
+mod doc;
 mod files;
 mod fmt;
 mod manage;
@@ -48,6 +49,9 @@ enum Command {
     /// ソースを整形する (biwafmt)
     Fmt(fmt::FmtArgs),
 
+    /// ドキュメント (JSON と Markdown) を作る (biwadoc)
+    Doc(doc::DocArgs),
+
     /// ツールチェインを入れる・選ぶ・消す
     Toolchain {
         #[command(subcommand)]
@@ -84,6 +88,7 @@ fn main() {
         Command::Build(args) => build::run(args),
         Command::Publish(args) => publish::run(args),
         Command::Fmt(args) => std::process::exit(fmt::run(args)),
+        Command::Doc(args) => std::process::exit(doc::run(args)),
         Command::Toolchain { command } => manage::run_toolchain(command),
         Command::Update => manage::run_update(),
         Command::SelfManage { command } => manage::run_self(command),
