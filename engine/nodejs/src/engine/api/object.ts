@@ -3,7 +3,7 @@ import { markSyncStarted } from "./event";
 import { fastForward, isSkipping } from "./skip";
 
 /**
- * canvas の syscall の実装 (ABI 15)。
+ * canvas の syscall の実装 (ABI 17)。
  *
  * `vm/wasm/host.ts` がこれを呼ぶ。オブジェクトの id・式の番号・アニメーションのハンドルは Worker が採番して渡す
  * (メインスレッドと往復せずに戻り値を返すため。`contract.ts` の `alloc`)。
@@ -166,6 +166,62 @@ export function createParticles(
   height: number,
 ): void {
   engine().objects.createParticles(id, canvasId, parent, path, zIndex, x, y, units, expr, [interval, lifetime, emitFor], height);
+}
+
+/**
+ * 文字を置く。`size` は文字の大きさ (canvas の高さの単位)、`maxWidth` は折り返す幅 (canvas の幅の単位。負なら折り返さない)、
+ * `align` は 0 左・1 中央・2 右、`font` は `sys_message_push_text` と同じ形式 (空なら既定)。
+ */
+export function createText(
+  id: number,
+  canvasId: number,
+  parent: number,
+  text: string,
+  zIndex: number,
+  x: number,
+  y: number,
+  units: number,
+  size: number,
+  weight: number,
+  rgb: number,
+  font: string,
+  maxWidth: number,
+  align: number,
+): void {
+  engine().objects.createText(id, canvasId, parent, text, zIndex, x, y, units, { size, weight, rgb, font, maxWidth, align });
+}
+
+/** 動画を置く (まだ流れない)。音は std が同じファイルを `video` バスの音として鳴らす。 */
+export function createVideo(
+  id: number,
+  canvasId: number,
+  parent: number,
+  path: string,
+  zIndex: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  alpha: number,
+  units: number,
+  fit: number,
+): void {
+  engine().objects.createVideo(id, canvasId, parent, path, zIndex, [x, y, w, h, alpha, 0], units, fit);
+}
+
+/** 動画の開始を積む (次の発火で始まる)。`offset` [ms] から `repeat` 回 (0 ならずっと)。 */
+export function videoAddStart(id: number, after: number, offset: number, repeat: number): void {
+  engine().objects.videoAddStart(id, after, offset, repeat);
+}
+
+/** 動画の停止を積む。 */
+export function videoAddStop(id: number, after: number): void {
+  engine().objects.videoAddStop(id, after);
+}
+
+/** 文字の物体の文字列を変える。 */
+export function setText(id: number, text: string): void {
+  engine().objects.setText(id, text);
 }
 
 /** 効果を外す。 */

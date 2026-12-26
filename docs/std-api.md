@@ -115,6 +115,20 @@ Canvas の矩形からはみ出した部分は描かれない。
     Expr::mix(Expr::start_value(), Expr::num(360.0), Expr::ease_in_out(Expr::progress())), Lasting::For(ms(1600))))
 ```
 
+### 文字と動画
+
+| | |
+| --- | --- |
+| `canvas.text(text, z, x, y, CanvasTextStyle)` → `CanvasText` | 文字を置く (グループの中にも)。`CanvasTextStyle::new(ch(..))`・`.color`・`.weight`・`.font`・`.max_width(cw(..))`・`.align(TextAlign)`。`set_text` で書き換え、効果・マスク・アニメーションは画像と同じ |
+| `canvas.video(Video, z, x, y, CanvasSize)` → `CanvasVideo` | 動画を置く (まだ流れない)。`Video::new(path, g.sound().buses().video())` (音を video バスで鳴らす)・`Video::silent(path)`・`.volume(v)` |
+| `CanvasVideo::play(VideoPlayback)` / `play_free` / `stop` / `stop_after` / `delete` | 絵と音を一緒に始める・止める。`VideoPlayback::once()` (終わると最後の絵)・`forever()`・`new(repetition, offset)`。`play` の有限の再生は `pause_story_until_presentations_end` に待たれ、クリックで終わりへ飛ぶ |
+
+```biwa
+#let movie = g.canvas().video(Video::new("movies/op.webm", g.sound().buses().video()), z_index(10), cx(0.0), cy(0.0), CanvasSize::exact(cw(100.0), ch(100.0)))
+#movie.play(VideoPlayback::once())
+#g.pause_story_until_presentations_end()
+```
+
 ### ピクセルの式 (`std::game::animation`)
 
 式は文脈で型が分かれる。`Scalar[C]` の `C` は印の型 (`Anim` / `Pixel` / `Mesh` / `Shard` / `Particle`) で、別名で使う。

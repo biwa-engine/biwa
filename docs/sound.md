@@ -81,6 +81,7 @@ master          (リミッタ。出力に繋がる)
 ├─ se
 ├─ voice
 │   └─ voice/<キャラ> (Character::new が作る)
+├─ video        (動画の音。`CanvasVideo` が同じファイルを音として鳴らす)
 └─ system       (UI の音)
 ```
 
@@ -331,7 +332,7 @@ headless でも同じ論理が走る。
 | WAV (PCM、16/24 bit 整数・32 bit 浮動小数) | 1 | 非圧縮で大きい。短い SE 向け。ADPCM などの圧縮した WAV は Tier 2 |
 | Ogg Vorbis | 1 | ゲームの素材に多い。Safari は 18.4 から鳴る (古い Safari では Tier 2 と同じ扱い) |
 | m4a (AAC) | 2 | Windows / macOS は OS のデコーダで鳴らす予定 (段 2)。Linux のネイティブでは鳴らさない |
-| Opus、FLAC | 2 | |
+| Opus、FLAC | 2 | ただし動画 (WebM) の Opus の音はネイティブでも読む (`crates/audio-decode`。動画の音は同じファイルを `video` バスの音として鳴らす。`media-object-model.md` の「動画」) |
 
 - ネイティブのデコードは symphonia (MPL-2.0。`crates/audio-decode`)。AAC は特許の論点を避けるため同梱のデコーダでは鳴らさない。
 - 鳴らすのは kira (`crates/audio-kira`)。Linux では ALSA (`libasound.so.2`) に動的リンクする (`desktop-build.md`)。

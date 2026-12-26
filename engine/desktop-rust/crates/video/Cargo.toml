@@ -1,0 +1,19 @@
+[package]
+name = "biwa-player-video"
+description = "Decodes the WebM videos of the Biwa native player (AV1 with rav1d) into RGBA frames on a background thread."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# 動画の分離 (matroska-demuxer) と復号 (rav1d) はここだけが使う。外に出すのは core の型だけである。
+[dependencies]
+biwa-player-core.workspace = true
+matroska-demuxer.workspace = true
+rav1d.workspace = true
+# rav1d の返す errno の値 (EAGAIN) を OS に合わせて読む。
+libc.workspace = true
+
+# rav1d のアセンブリは x86_64 だけで入れる (nasm が要る。無いと 1080p の復号が実時間に間に合わないことがある)。
+# crates.io の rav1d 1.1.0 は ARM のアセンブリに要る `src/arm/asm-offsets.h` を含まず組めないので、Apple Silicon は Rust だけで復号する。
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+rav1d = { workspace = true, features = ["asm"] }
