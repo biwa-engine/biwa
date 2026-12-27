@@ -98,6 +98,37 @@ Canvas の矩形からはみ出した部分は描かれない。
 
 `CanvasAnimation` / `MaskAnimation` / `EffectAnimation` は `Animation[P]` の別名で、パラメータの種類だけが違う。
 
+### 回転の残り 2 軸・せん断・奥行き
+
+| | |
+| --- | --- |
+| `set_phi(Theta)` / `set_psi(Theta)` | 横の軸 (正で上端が手前)・縦の軸 (正で右端が奥) のまわりの回転 (度) |
+| `set_shear(x: Theta, y: Theta)` | せん断 (度)。`x` は正で上が右へ、`y` は正で右が上へ |
+| `CanvasGroup::set_perspective(Perspective)` | 中身の奥行き。`Perspective::Distance(ch(200.0))` (既定)・`Perspective::Flat` |
+| `CanvasParam::Phi` / `Psi` / `ShearX` / `ShearY` / `Perspective` | `animate_with(CanvasAnimation::new(..))` で動かす |
+
+奥行きは入っているグループ (無ければ canvas) の perspective で付き、グループの境目で平らに潰れる (CSS と同じ)。
+
+```biwa
+// カードを縦の軸のまわりに 1 回転させる。
+#card.animate_with(CanvasAnimation::new(CanvasParam::Psi, Composite::Replace,
+    Expr::mix(Expr::start_value(), Expr::num(360.0), Expr::ease_in_out(Expr::progress())), Lasting::For(ms(1600))))
+```
+
+### 文字と動画
+
+| | |
+| --- | --- |
+| `canvas.text(text, z, x, y, CanvasTextStyle)` → `CanvasText` | 文字を置く (グループの中にも)。`CanvasTextStyle::new(ch(..))`・`.color`・`.weight`・`.font`・`.max_width(cw(..))`・`.align(TextAlign)`。`set_text` で書き換え、効果・マスク・アニメーションは画像と同じ |
+| `canvas.video(Video, z, x, y, CanvasSize)` → `CanvasVideo` | 動画を置く (まだ流れない)。`Video::new(path, g.sound().buses().video())` (音を video バスで鳴らす)・`Video::silent(path)`・`.volume(v)` |
+| `CanvasVideo::play(VideoPlayback)` / `play_free` / `stop` / `stop_after` / `delete` | 絵と音を一緒に始める・止める。`VideoPlayback::once()` (終わると最後の絵)・`forever()`・`new(repetition, offset)`。`play` の有限の再生は `pause_story_until_presentations_end` に待たれ、クリックで終わりへ飛ぶ |
+
+```biwa
+#let movie = g.canvas().video(Video::new("movies/op.webm", g.sound().buses().video()), z_index(10), cx(0.0), cy(0.0), CanvasSize::exact(cw(100.0), ch(100.0)))
+#movie.play(VideoPlayback::once())
+#g.pause_story_until_presentations_end()
+```
+
 ### ピクセルの式 (`std::game::animation`)
 
 式は文脈で型が分かれる。`Scalar[C]` の `C` は印の型 (`Anim` / `Pixel` / `Mesh` / `Shard` / `Particle`) で、別名で使う。

@@ -745,6 +745,115 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
     )?;
     linker.func_wrap(
         ENGINE,
+        "sys_canvas_text_create",
+        |mut caller: Caller<'_, HostState>,
+         canvas: i32,
+         parent: i32,
+         text_ptr: i32,
+         text_len: i32,
+         z_index: i32,
+         x: f32,
+         y: f32,
+         units: i32,
+         size: f32,
+         weight: i32,
+         rgb: i32,
+         font_ptr: i32,
+         font_len: i32,
+         max_width: f32,
+         align: i32|
+         -> Result<i32> {
+            traced(&mut caller, |caller| {
+                let text = read_str(caller, text_ptr, text_len)?;
+                let font = read_str(caller, font_ptr, font_len)?;
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateText {
+                    id,
+                    canvas: canvas as u32,
+                    parent: parent as u32,
+                    text,
+                    z_index,
+                    x,
+                    y,
+                    units,
+                    size,
+                    weight,
+                    rgb,
+                    font,
+                    max_width,
+                    align,
+                });
+                Ok(id as i32)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_video_create",
+        |mut caller: Caller<'_, HostState>,
+         canvas: i32,
+         parent: i32,
+         path_ptr: i32,
+         path_len: i32,
+         z_index: i32,
+         x: f32,
+         y: f32,
+         width: f32,
+         height: f32,
+         alpha: f32,
+         units: i32,
+         fit: i32|
+         -> Result<i32> {
+            traced(&mut caller, |caller| {
+                let path = read_str(caller, path_ptr, path_len)?;
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateVideo {
+                    id,
+                    canvas: canvas as u32,
+                    parent: parent as u32,
+                    path,
+                    z_index,
+                    x,
+                    y,
+                    width,
+                    height,
+                    alpha,
+                    units,
+                    fit,
+                });
+                Ok(id as i32)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_video_add_start",
+        |mut caller: Caller<'_, HostState>, id: i32, after: i32, offset: i32, repeat: i32| {
+            traced(&mut caller, |c| c.data_mut().cast(Syscall::VideoAddStart { id: id as u32, after, offset, repeat }));
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_video_add_stop",
+        |mut caller: Caller<'_, HostState>, id: i32, after: i32| {
+            traced(&mut caller, |c| c.data_mut().cast(Syscall::VideoAddStop { id: id as u32, after }));
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_text_set",
+        |mut caller: Caller<'_, HostState>, id: i32, text_ptr: i32, text_len: i32| -> Result<()> {
+            traced(&mut caller, |caller| {
+                let text = read_str(caller, text_ptr, text_len)?;
+                caller.data_mut().cast(Syscall::SetText { id: id as u32, text });
+                Ok(())
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
         "sys_canvas_color_create",
         |mut caller: Caller<'_, HostState>,
          canvas: i32,

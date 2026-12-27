@@ -25,6 +25,9 @@ pub enum DrawItem {
         /// 中心からの位置に掛ける 2x2 の行列 (行の順に a, b, c, d: `x' = a x + b y`, `y' = c x + d y`)。
         /// 回転・拡大・せん断 (グループの入れ子)。物理ピクセルの座標 (y は下が正) の上で掛ける。
         transform: [f32; 4],
+        /// 射影の行 (g, h, i)。中心からの位置 (x, y) は `(a x + b y + center_x, c x + d y + center_y) / (g x + h y + i)` に写る
+        /// (canvas の物体の回転の残り 2 軸と perspective)。アフィンなら [`NO_PERSPECTIVE`]。
+        perspective: [f32; 3],
         /// 0〜1。
         alpha: f32,
         /// 角丸の枠 (この外は描かない)。UI の背景画像を角丸の箱で切るのに使う。
@@ -38,6 +41,8 @@ pub enum DrawItem {
         width: f32,
         height: f32,
         transform: [f32; 4],
+        /// 射影の行 (`Image` と同じ)。
+        perspective: [f32; 3],
         color: Color,
         blend: Blend,
     },
@@ -76,6 +81,8 @@ pub enum DrawItem {
         width: f32,
         height: f32,
         transform: [f32; 4],
+        /// 射影の行 (`Image` と同じ)。
+        perspective: [f32; 3],
         alpha: f32,
         blend: Blend,
     },
@@ -97,6 +104,8 @@ pub enum DrawItem {
         width: f32,
         height: f32,
         transform: [f32; 4],
+        /// 射影の行 (`Image` と同じ)。
+        perspective: [f32; 3],
     },
     /// 2 枚のテクスチャ (転換の前と後) を `rect` に合わせて描く。
     Transition {
@@ -277,6 +286,9 @@ pub fn rotation(radians: f32) -> [f32; 4] {
     let (s, c) = radians.sin_cos();
     [c, -s, s, c]
 }
+
+/// 射影の無い `perspective` (アフィン)。
+pub const NO_PERSPECTIVE: [f32; 3] = [0.0, 0.0, 1.0];
 
 /// 何もしない `transform`。
 pub const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];

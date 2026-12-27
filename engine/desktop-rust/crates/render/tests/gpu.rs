@@ -8,7 +8,7 @@ use biwa_player_core::draw::{Blend, DrawList, TransitionKind};
 use biwa_player_core::effect::EffectKind;
 use biwa_player_core::expr::{Expr, Op};
 use biwa_player_core::geometry::{Color, Rect};
-use biwa_player_core::text::{GlyphImage, GlyphKey, GlyphRasterizer};
+use biwa_player_core::text::{GlyphImage, GlyphKey, GlyphRasterizer, ParagraphStyle, ShapedText, TextShaper, TextSpan};
 use biwa_player_render::Renderer;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -16,6 +16,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 const W: u32 = 100;
 const H: u32 = 100;
 const CANVAS: u32 = 1;
+
+/// 文字を描かない整形器 (この場面に文字は無い)。
+struct NoText;
+
+impl TextShaper for NoText {
+    fn shape(&mut self, _spans: &[TextSpan], _paragraph: ParagraphStyle) -> ShapedText {
+        ShapedText::default()
+    }
+}
 
 struct NoGlyphs;
 
@@ -66,7 +75,7 @@ fn draw(renderer: &mut Renderer, canvas: &mut Canvas, now: f64) -> Vec<u8> {
     let area = Rect::new(0.0, 0.0, W as f32, H as f32);
     let mut items = Vec::new();
     canvas.begin_frame();
-    canvas.draw(CANVAS, area, now, &mut items);
+    canvas.draw(CANVAS, area, now, &mut NoText, &mut items);
     if std::env::var("GPU_DEBUG").is_ok() {
         eprintln!("{items:#?}");
     }
@@ -518,4 +527,39 @@ fn particles_are_born_one_by_one() {
     // 1500 ms: 番号 1 (x = 0) も。
     let frame = draw(&mut r, &mut c, 1500.0);
     assert!(pixel(&frame, 50, 50)[0] > 240, "particle 1 is born");
+}
+
+/// 白の列の縦の長さ (画素の数)。
+fn white_run(frame: &[u8], x: u32) -> u32 {
+    (0..H).filter(|&y| pixel(frame, x, y)[0] > 128).count() as u32
+}
+
+#[test]
+fn psi_draws_a_trapezoid_under_perspective() {
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    // 60 x 60 の白の面を縦の軸で 50 度回す。根の perspective (canvas の高さの 2 倍 = 200 px) で右端が奥へ行き、短く見える。
+    c.create_color(1, CANVAS, None, Color::WHITE, 0, place(0.0, 0.0, 60.0, 60.0, 255.0), 0).unwrap();
+    c.set_param(1, Param::Psi as i32, 50.0).unwrap();
+    let frame = draw(&mut r, &mut c, 0.0);
+    let (left, right) = (white_run(&frame, 34), white_run(&frame, 66));
+    assert!(left > right + 4, "left {left} should be taller than right {right}");
+    // 幅は cos 50° ほど (約 39 px) に縮む: 端の外は黒。
+    assert_near(pixel(&frame, 22, 50), [0, 0, 0], 3);
+    assert_near(pixel(&frame, 50, 50), [255, 255, 255], 3);
+}
+
+#[test]
+fn tilted_groups_flatten_their_contents_with_effects() {
+    let Some(mut r) = renderer() else { return };
+    let mut c = Canvas::default();
+    // 効果 (テクスチャに描く) を持つグループを横の軸で回しても、テクスチャが射影で貼られる: 上端が手前で幅が広い。
+    c.create_group(5, CANVAS, None, 0, place(0.0, 0.0, 60.0, 60.0, 255.0), 0).unwrap();
+    c.create_color(1, CANVAS, Some(5), Color::WHITE, 0, place(0.0, 0.0, 60.0, 60.0, 255.0), 0).unwrap();
+    c.create_effect(9, 5, EffectKind::Grayscale, [1.0, 0.0, 0.0, 0.0]).unwrap();
+    c.set_param(5, Param::Phi as i32, 45.0).unwrap();
+    let frame = draw(&mut r, &mut c, 0.0);
+    let row = |y: u32| (0..W).filter(|&x| pixel(&frame, x, y)[0] > 128).count();
+    let (top, bottom) = (row(36), row(62));
+    assert!(top > bottom + 4, "top {top} should be wider than bottom {bottom}");
 }

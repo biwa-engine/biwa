@@ -91,6 +91,8 @@ struct Instance {
     border: f32,
     /// 角丸の枠の中心と半分の大きさ (cx, cy, hw, hh。インスタンスの中心と同じ座標)。半径も枠も 0 なら使わない。
     mask: [f32; 4],
+    /// 射影の行 (g, h, i)。`DrawItem::Image` の `perspective` (アフィンなら 0, 0, 1)。
+    persp: [f32; 3],
 }
 
 const MODE_FILL: u32 = 0;
@@ -100,6 +102,7 @@ const MODE_IMAGE: u32 = 2;
 const MODE_LAYER: u32 = 3;
 
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+const NO_PERSPECTIVE: [f32; 3] = [0.0, 0.0, 1.0];
 
 /// 転換のシェーダの `Params` と同じ並び。
 #[repr(C)]
@@ -136,9 +139,18 @@ struct BlendParams {
     center: [f32; 2],
     size: [f32; 2],
     xform: [f32; 4],
+    /// 射影の行 (g, h, i, -)。
+    persp: [f32; 4],
     mode: u32,
     alpha: f32,
     _pad: [f32; 2],
+}
+
+/// 上げた画像 1 枚 (動画の絵は同じテクスチャに書き直す)。
+struct GpuImage {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    group: wgpu::BindGroup,
 }
 
 /// 描画の呼び出しが使うテクスチャ。
@@ -292,7 +304,7 @@ pub struct Renderer {
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
     atlas_bind_group: wgpu::BindGroup,
-    images: HashMap<ImageHandle, (wgpu::TextureView, wgpu::BindGroup)>,
+    images: HashMap<ImageHandle, GpuImage>,
     /// ルール画像が無いときに代わりに使う 1x1 の白。
     blank: wgpu::TextureView,
     /// ワイプのマスクの横のグラデーション (左が黒、右が白)。
@@ -548,7 +560,7 @@ impl Renderer {
                         step_mode: wgpu::VertexStepMode::Instance,
                         attributes: &wgpu::vertex_attr_array![
                             0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Uint32, 5 => Float32x4,
-                            6 => Float32x4, 7 => Float32, 8 => Float32x4
+                            6 => Float32x4, 7 => Float32, 8 => Float32x4, 9 => Float32x3
                         ],
                     })],
                 },
@@ -786,7 +798,35 @@ impl Renderer {
             &self.sampler,
             "biwa image",
         );
-        self.images.insert(image, (view, group));
+        self.images.insert(image, GpuImage { texture, view, group });
+    }
+
+    /// 画像を差し替える (動画の新しい絵)。大きさが同じなら今のテクスチャに書き込み、違えば作り直す。
+    pub fn update_image(&mut self, image: ImageHandle, decoded: &DecodedImage) {
+        let Some(gpu) = self.images.get(&image) else {
+            self.upload_image(image, decoded);
+            return;
+        };
+        let size = gpu.texture.size();
+        if size.width != decoded.width || size.height != decoded.height || decoded.width == 0 || decoded.height == 0 {
+            self.upload_image(image, decoded);
+            return;
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &gpu.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &decoded.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(decoded.width * 4),
+                rows_per_image: Some(decoded.height),
+            },
+            size,
+        );
     }
 
     /// 読み込んだ画像のテクスチャを全部捨てる (ゲームをやり直すとき。画像の番号が振り直されるため)。
@@ -921,6 +961,7 @@ impl Renderer {
             color: rgba(list.clear),
             mode: MODE_FILL,
             xform: IDENTITY,
+            persp: NO_PERSPECTIVE,
             radius: [0.0; 4],
             mask: [0.0; 4],
             border: 0.0,
@@ -1113,7 +1154,7 @@ impl Renderer {
                 } => {
                     let group = match binding {
                         Binding::Atlas => &self.atlas_bind_group,
-                        Binding::Image(image) => &self.images[image].1,
+                        Binding::Image(image) => &self.images[image].group,
                         Binding::Layer(layer) => match self.layers.get(layer) {
                             Some(t) => &t.sample_group,
                             None => continue,
@@ -1441,7 +1482,7 @@ impl Renderer {
 
     /// パーティクルの shader の引数。画像がまだ無ければ `None`。
     fn particle_group(&self, image: ImageHandle, uniforms: &[f32]) -> Option<wgpu::BindGroup> {
-        let (view, _) = self.images.get(&image)?;
+        let view = &self.images.get(&image)?.view;
         let buffer = self.uniform(bytemuck::cast_slice(uniforms), "biwa particle params");
         Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("biwa particles"),
@@ -1622,7 +1663,7 @@ impl Renderer {
         };
         // ルール画像がまだ読めていなければクロスフェードにする。
         let rule = match rule.and_then(|r| self.images.get(&r)) {
-            Some((view, _)) => view,
+            Some(gpu) => &gpu.view,
             None => {
                 if params.kind == 2 {
                     params.kind = 0;
@@ -1695,7 +1736,7 @@ impl Renderer {
             push(&mut out, &mut surface, Binding::Atlas, Blend::Normal, bg);
         }
         let quad =
-            |center: [f32; 2], size: [f32; 2], mode: u32, color: [f32; 4], xform: [f32; 4]| {
+            |center: [f32; 2], size: [f32; 2], mode: u32, color: [f32; 4], xform: [f32; 4], persp: [f32; 3]| {
                 Instance {
                     center,
                     size,
@@ -1703,6 +1744,7 @@ impl Renderer {
                     color,
                     mode,
                     xform,
+                    persp,
                     radius: [0.0; 4],
                     mask: [0.0; 4],
                     border: 0.0,
@@ -1727,6 +1769,7 @@ impl Renderer {
                         color: rgba(color),
                         mode: MODE_FILL,
                         xform: IDENTITY,
+                        persp: NO_PERSPECTIVE,
                         radius: [0.0; 4],
                         mask: [0.0; 4],
                         border: 0.0,
@@ -1749,6 +1792,7 @@ impl Renderer {
                         color: rgba(color),
                         mode: MODE_FILL,
                         xform: IDENTITY,
+                        persp: NO_PERSPECTIVE,
                         radius,
                         border,
                         mask: [
@@ -1778,6 +1822,7 @@ impl Renderer {
                             color: rgba(color),
                             mode: MODE_GLYPH,
                             xform: IDENTITY,
+                            persp: NO_PERSPECTIVE,
                             radius: [0.0; 4],
                             mask: [0.0; 4],
                             border: 0.0,
@@ -1791,6 +1836,7 @@ impl Renderer {
                     width,
                     height,
                     transform,
+                    perspective,
                     alpha,
                     mask,
                     blend,
@@ -1811,6 +1857,7 @@ impl Renderer {
                             color: [1.0, 1.0, 1.0, alpha],
                             mode: MODE_IMAGE,
                             xform: transform,
+                            persp: perspective,
                             radius: mask.map_or([0.0; 4], |m| m.radius),
                             mask: mask.map_or([0.0; 4], |m| {
                                 let r = m.rect;
@@ -1831,6 +1878,7 @@ impl Renderer {
                     width,
                     height,
                     transform,
+                    perspective,
                     color,
                     blend,
                 } => push(
@@ -1845,6 +1893,7 @@ impl Renderer {
                         color: rgba(color),
                         mode: MODE_FILL,
                         xform: transform,
+                        persp: perspective,
                         radius: [0.0; 4],
                         mask: [0.0; 4],
                         border: 0.0,
@@ -1856,6 +1905,7 @@ impl Renderer {
                     width,
                     height,
                     transform,
+                    perspective,
                 } => push(
                     &mut out,
                     pass,
@@ -1867,6 +1917,7 @@ impl Renderer {
                         MODE_IMAGE,
                         [1.0; 4],
                         transform,
+                        perspective,
                     ),
                 ),
                 DrawItem::Layer {
@@ -1876,6 +1927,7 @@ impl Renderer {
                     width,
                     height,
                     transform,
+                    perspective,
                     alpha,
                     blend,
                 } => {
@@ -1886,6 +1938,7 @@ impl Renderer {
                                 center: [center_x, center_y],
                                 size: [width, height],
                                 xform: transform,
+                                persp: [perspective[0], perspective[1], perspective[2], 0.0],
                                 mode: blend.raw(),
                                 alpha,
                                 _pad: [0.0; 2],
@@ -1903,6 +1956,7 @@ impl Renderer {
                                 MODE_LAYER,
                                 [1.0, 1.0, 1.0, alpha],
                                 transform,
+                                perspective,
                             ),
                         );
                     }

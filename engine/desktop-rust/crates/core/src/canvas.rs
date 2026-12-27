@@ -27,6 +27,9 @@ use crate::geometry::{Color, Rect};
 use crate::image::ImageHandle;
 use crate::shader::{self, PixelProgram};
 use crate::shards::ShardPattern;
+use crate::video::Playback;
+use crate::text::{LineHeight, ParagraphStyle, ShapedText, TextAlign, TextShaper, TextSpan, TextStyle};
+use crate::font::SharedFontStack;
 use crate::syscall::UiId;
 
 /// アニメーションできるパラメータ。値はオブジェクトの状態の添字でもある。
@@ -55,7 +58,24 @@ pub enum Param {
     MaskProgress = 10,
     /// マスクの rule / wipe の境目のぼかし (0〜1)。マスクだけが持つ。
     MaskVague = 11,
+    /// 横の軸 (x 軸) のまわりの回転 [度]。正で上端が手前へ倒れる (x 右・y 上・z 手前の右手系)。軸は anchor。
+    Phi = 12,
+    /// 縦の軸 (y 軸) のまわりの回転 [度]。正で右端が奥へ行く。
+    Psi = 13,
+    /// 横のせん断 [度] (`x' = x + tan(a) y`。正で上が右へ傾く)。軸は anchor。
+    ShearX = 14,
+    /// 縦のせん断 [度] (`y' = y + tan(b) x`。正で右が上がる)。
+    ShearY = 15,
+    /// 視点の距離 (canvas の高さの 1/100 が 1)。グループだけが持ち、子の phi / psi に奥行きを付ける
+    /// (CSS の親の `perspective`。視点はグループの箱の中心の正面)。0 以下なら奥行きを付けない。
+    Perspective = 16,
 }
+
+/// グループと canvas の根の視点の距離の既定値 (canvas の高さの 2 倍)。
+pub const DEFAULT_PERSPECTIVE: f64 = 200.0;
+
+/// せん断の角度の上限 [度] (90 度で無限に伸びるため)。
+const MAX_SHEAR: f64 = 89.0;
 
 impl Param {
     pub fn from_raw(raw: i32) -> Option<Self> {
@@ -72,6 +92,11 @@ impl Param {
             9 => Self::ScaleY,
             10 => Self::MaskProgress,
             11 => Self::MaskVague,
+            12 => Self::Phi,
+            13 => Self::Psi,
+            14 => Self::ShearX,
+            15 => Self::ShearY,
+            16 => Self::Perspective,
             _ => return None,
         })
     }
@@ -151,6 +176,8 @@ enum Kind {
         natural: Option<(u32, u32)>,
         /// 負の w / h と Contain を決め終えたか。
         resolved: bool,
+        /// 動画なら再生の状態 (絵は `image` のテクスチャにプレイヤーが書き込む。大きさの決め方と描き方は画像と同じ)。
+        video: Option<Box<Playback>>,
     },
     Color(Color),
     Group {
@@ -167,6 +194,52 @@ enum Kind {
     },
     /// パーティクルの発生源。粒は式 (`ProgramKind::Particle`) で描く。
     Particles(Box<ParticleSpec>),
+    /// 文字。いつもテクスチャに描くので、画像と同じ効果・マスク・合成を掛けられる (文字の外は透明)。
+    Text(Box<TextSpec>),
+}
+
+/// 文字の物体の中身 (`sys_canvas_text_create`)。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextSpec {
+    pub text: String,
+    /// 文字の大きさ (canvas の高さの単位)。
+    pub size: f64,
+    /// 100〜900。
+    pub weight: u16,
+    pub color: Color,
+    pub family: Option<SharedFontStack>,
+    /// 折り返す幅 (canvas の幅の単位)。負なら折り返さない。
+    pub max_width: f64,
+    pub align: TextAlign,
+    /// 整形した大きさ [px] (箱)。まだ整形していなければ `None`。
+    natural: Option<(f64, f64)>,
+    /// `natural` を求めたときの canvas の単位 (変われば整形し直す)。
+    natural_unit: (f64, f64),
+}
+
+impl TextSpec {
+    pub fn new(
+        text: String,
+        size: f64,
+        weight: u16,
+        color: Color,
+        family: Option<SharedFontStack>,
+        max_width: f64,
+        align: TextAlign,
+    ) -> Self {
+        Self { text, size, weight, color, family, max_width, align, natural: None, natural_unit: (0.0, 0.0) }
+    }
+
+    /// 倍率 `s` で整形する (`unit` は canvas の単位 1 つの px)。
+    fn shape(&self, shaper: &mut dyn TextShaper, unit: (f64, f64), s: f64) -> ShapedText {
+        let size = (self.size * unit.1 * s).max(0.0) as f32;
+        let span = TextSpan {
+            text: self.text.clone(),
+            style: TextStyle { size, weight: self.weight, color: self.color, family: self.family.clone() },
+        };
+        let max_width = if self.max_width < 0.0 { f32::INFINITY } else { (self.max_width * unit.0 * s) as f32 };
+        shaper.shape(&[span], ParagraphStyle { max_width, line_height: LineHeight::Normal, align: self.align, base_size: size })
+    }
 }
 
 /// パーティクルの出し方 (`sys_canvas_particles_create`)。
@@ -331,75 +404,197 @@ pub struct Canvas {
     frame: FrameState,
 }
 
-/// 物理ピクセルの上の 2x3 のアフィン変換 (`x' = a x + b y + tx`, `y' = c x + d y + ty`)。
+/// 物理ピクセルの上の 3x3 の射影変換 (同次座標: `(X, Y, W) = m · (x, y, 1)`、写った点は `(X / W, Y / W)`)。
+///
+/// 回転の残り 2 軸 (phi / psi) と親の perspective が無ければアフィン (`m[2] = [0, 0, 1]`)。
+/// 見る人の前の点は `W > 0` になるように作る (`place`)。GPU には同次座標のまま渡し、`W <= 0` の所は描かれない。
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Affine {
-    a: f64,
-    b: f64,
-    c: f64,
-    d: f64,
-    tx: f64,
-    ty: f64,
+struct Projective {
+    m: [[f64; 3]; 3],
 }
 
-impl Affine {
-    const IDENTITY: Self = Self {
-        a: 1.0,
-        b: 0.0,
-        c: 0.0,
-        d: 1.0,
-        tx: 0.0,
-        ty: 0.0,
-    };
+/// 写った点の `W` がこれ以下なら、見る人の後ろ (か無限遠) とみなす。
+const MIN_W: f64 = 1e-6;
+/// 外接矩形を求めるときの座標の上限 [px] (見る人の後ろへ回った物体の外接矩形が無限にならないように)。
+const MAX_EXTENT: f64 = 100_000.0;
+
+impl Projective {
+    #[cfg(test)]
+    const IDENTITY: Self = Self { m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] };
 
     fn translate(x: f64, y: f64) -> Self {
-        Self {
-            tx: x,
-            ty: y,
-            ..Self::IDENTITY
-        }
+        Self { m: [[1.0, 0.0, x], [0.0, 1.0, y], [0.0, 0.0, 1.0]] }
     }
 
     fn scale(s: f64) -> Self {
-        Self {
-            a: s,
-            d: s,
-            ..Self::IDENTITY
-        }
+        Self { m: [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, 1.0]] }
     }
 
     /// `self` の後に `rhs` を掛ける前の変換 (`self · rhs`: 先に rhs、次に self)。
     fn then(self, rhs: Self) -> Self {
-        Self {
-            a: self.a * rhs.a + self.b * rhs.c,
-            b: self.a * rhs.b + self.b * rhs.d,
-            c: self.c * rhs.a + self.d * rhs.c,
-            d: self.c * rhs.b + self.d * rhs.d,
-            tx: self.a * rhs.tx + self.b * rhs.ty + self.tx,
-            ty: self.c * rhs.tx + self.d * rhs.ty + self.ty,
+        let mut m = [[0.0; 3]; 3];
+        for (r, row) in m.iter_mut().enumerate() {
+            for (c, v) in row.iter_mut().enumerate() {
+                *v = (0..3).map(|k| self.m[r][k] * rhs.m[k][c]).sum();
+            }
+        }
+        Self { m }
+    }
+
+    /// 同次座標 (X, Y, W)。
+    fn apply_h(self, x: f64, y: f64) -> (f64, f64, f64) {
+        let m = self.m;
+        (
+            m[0][0] * x + m[0][1] * y + m[0][2],
+            m[1][0] * x + m[1][1] * y + m[1][2],
+            m[2][0] * x + m[2][1] * y + m[2][2],
+        )
+    }
+
+    /// 写った点。見る人の後ろの点は遠くへ飛ばす (`MAX_EXTENT`)。
+    fn apply(self, x: f64, y: f64) -> (f64, f64) {
+        let (hx, hy, w) = self.apply_h(x, y);
+        if w <= MIN_W {
+            return (hx.signum() * MAX_EXTENT, hy.signum() * MAX_EXTENT);
+        }
+        ((hx / w).clamp(-MAX_EXTENT, MAX_EXTENT), (hy / w).clamp(-MAX_EXTENT, MAX_EXTENT))
+    }
+
+    /// 点 (x, y) での拡大率 (写像の微分の大きい方の特異値)。
+    fn scale_at(self, x: f64, y: f64) -> f64 {
+        let (hx, hy, w) = self.apply_h(x, y);
+        if w <= MIN_W {
+            return 0.0;
+        }
+        let m = self.m;
+        let (px, py) = (hx / w, hy / w);
+        let j = [
+            (m[0][0] - m[2][0] * px) / w,
+            (m[0][1] - m[2][1] * px) / w,
+            (m[1][0] - m[2][0] * py) / w,
+            (m[1][1] - m[2][1] * py) / w,
+        ];
+        // J^T J の大きい方の固有値の平方根。
+        let (a, b, d) = (j[0] * j[0] + j[2] * j[2], j[0] * j[1] + j[2] * j[3], j[1] * j[1] + j[3] * j[3]);
+        let mean = (a + d) / 2.0;
+        (mean + (((a - d) / 2.0).powi(2) + b * b).sqrt()).sqrt()
+    }
+
+    /// 画面の上の拡大率 (縦横の大きい方)。射影なら矩形 `b` の角と中心での最大。
+    fn magnitude_over(self, b: Bounds) -> f64 {
+        let (cx, cy) = b.center();
+        [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1), (cx, cy)]
+            .into_iter()
+            .map(|(x, y)| self.scale_at(x, y))
+            .fold(0.0, f64::max)
+    }
+
+    /// 中心 (`cx`, `cy`) の矩形を描く `DrawItem` の置き方 (中心・2x2・射影の行)。中心からの位置 (x, y) は
+    /// `(a x + b y + cx, c x + d y + cy) / (g x + h y + i)` に写る。アフィンなら射影の行は `[0, 0, 1]`。
+    fn placement(self, cx: f64, cy: f64) -> ItemPlacement {
+        let mut h = self.then(Self::translate(cx, cy)).m;
+        // 中心が見る人の前なら W = 1 に揃える (アフィンの物体は今までと同じ値になる)。
+        if h[2][2] > MIN_W {
+            let k = h[2][2];
+            for row in &mut h {
+                for v in row {
+                    *v /= k;
+                }
+            }
+        }
+        ItemPlacement {
+            center: (h[0][2] as f32, h[1][2] as f32),
+            transform: [h[0][0] as f32, h[0][1] as f32, h[1][0] as f32, h[1][1] as f32],
+            perspective: [h[2][0] as f32, h[2][1] as f32, h[2][2] as f32],
         }
     }
 
-    fn apply(self, x: f64, y: f64) -> (f64, f64) {
-        (self.a * x + self.b * y + self.tx, self.c * x + self.d * y + self.ty)
+    /// `DrawItem` の置き方 (`placement`) から戻す。
+    fn of_item(center: (f32, f32), t: [f32; 4], p: [f32; 3]) -> Self {
+        let f = f64::from;
+        Self {
+            m: [
+                [f(t[0]), f(t[1]), f(center.0)],
+                [f(t[2]), f(t[3]), f(center.1)],
+                [f(p[0]), f(p[1]), f(p[2])],
+            ],
+        }
     }
 
-    /// 2x2 の部分 (`DrawItem` の `transform`)。
-    fn linear(self) -> [f32; 4] {
-        [self.a as f32, self.b as f32, self.c as f32, self.d as f32]
+    /// 物体の変換。位置 (px, py)・回転 (biwa の度。theta は反時計回り、phi は上端が手前、psi は右端が奥)・
+    /// せん断 (度)・拡大率を、軸の点が原点の物体の中の座標 (px、y は下向き) に掛けて、親の平面に写す。
+    /// `perspective` は親の視点の距離 [px] と、視点の正面の点 (親の中の座標)。距離が 0 以下なら奥行きを付けない。
+    #[allow(clippy::too_many_arguments)]
+    fn place(
+        px: f64,
+        py: f64,
+        rotation: (f64, f64, f64),
+        shear: (f64, f64),
+        sx: f64,
+        sy: f64,
+        perspective: (f64, (f64, f64)),
+    ) -> Self {
+        // y が上向き・z が手前の右手系で組んでから、y が下向きの座標に直す。
+        let (theta, phi, psi) = rotation;
+        let rz = rot_z(theta.to_radians());
+        let rx = rot_x(phi.to_radians());
+        let ry = rot_y(psi.to_radians());
+        let (ta, tb) = (
+            shear.0.clamp(-MAX_SHEAR, MAX_SHEAR).to_radians().tan(),
+            shear.1.clamp(-MAX_SHEAR, MAX_SHEAR).to_radians().tan(),
+        );
+        let sh = [[1.0, ta, 0.0], [tb, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let sc = [[sx, 0.0, 0.0], [0.0, sy, 0.0], [0.0, 0.0, 1.0]];
+        let l = mul3(rz, mul3(rx, mul3(ry, mul3(sh, sc))));
+        // 入力 (x, y_down) は (x, -y_up)。出力の Y は y_down = -Y_up。
+        let (a, b, c, d) = (l[0][0], -l[0][1], -l[1][0], l[1][1]);
+        let (zx, zy) = (l[2][0], -l[2][1]);
+        let (dist, (ox, oy)) = perspective;
+        if dist <= 0.0 || (zx == 0.0 && zy == 0.0) {
+            return Self { m: [[a, b, px], [c, d, py], [0.0, 0.0, 1.0]] };
+        }
+        // x' = o + (P - o) d / (d - Z) の同次座標: (P - o Z / d, 1 - Z / d)。
+        let (gx, gy) = (zx / dist, zy / dist);
+        Self {
+            m: [
+                [a - ox * gx, b - ox * gy, px],
+                [c - oy * gx, d - oy * gy, py],
+                [-gx, -gy, 1.0],
+            ],
+        }
     }
+}
 
-    /// 画面の上の拡大率 (縦横の大きい方)。
-    fn magnitude(self) -> f64 {
-        (self.a.hypot(self.c)).max(self.b.hypot(self.d))
-    }
+/// `DrawItem` の置き方 (`Projective::placement`)。
+struct ItemPlacement {
+    center: (f32, f32),
+    transform: [f32; 4],
+    perspective: [f32; 3],
+}
 
-    /// 位置 (px, py)・回転 (biwa の度。正は反時計回り)・拡大率。
-    fn place(px: f64, py: f64, theta: f64, sx: f64, sy: f64) -> Self {
-        // 描画は y が下向きなので、反時計回りは負の角度になる。
-        let (s, c) = (-theta).to_radians().sin_cos();
-        Self { a: c * sx, b: -s * sy, c: s * sx, d: c * sy, tx: px, ty: py }
+fn mul3(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut m = [[0.0; 3]; 3];
+    for (r, row) in m.iter_mut().enumerate() {
+        for (c, v) in row.iter_mut().enumerate() {
+            *v = (0..3).map(|k| a[r][k] * b[k][c]).sum();
+        }
     }
+    m
+}
+
+fn rot_z(t: f64) -> [[f64; 3]; 3] {
+    let (s, c) = t.sin_cos();
+    [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]
+}
+
+fn rot_x(t: f64) -> [[f64; 3]; 3] {
+    let (s, c) = t.sin_cos();
+    [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]]
+}
+
+fn rot_y(t: f64) -> [[f64; 3]; 3] {
+    let (s, c) = t.sin_cos();
+    [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]]
 }
 
 /// 物体の中の座標 (px、y は下向き、原点は軸の点) の上の矩形。箱や描く範囲。
@@ -461,7 +656,7 @@ impl Bounds {
     }
 
     /// 中心が `center`、半分の大きさが `half` の矩形を `m` で写した外接矩形。
-    fn of_quad(m: Affine, center: (f64, f64), half: (f64, f64)) -> Self {
+    fn of_quad(m: Projective, center: (f64, f64), half: (f64, f64)) -> Self {
         let mut b = Self {
             x0: f64::INFINITY,
             y0: f64::INFINITY,
@@ -611,6 +806,8 @@ impl Frame<'_> {
             Kind::Group { sized: false } => None,
             // パーティクルの粒の広がりは式で決まるので、箱は大きさ 0 (発生源の点)。
             Kind::Particles(_) => Some((0.0, 0.0)),
+            // 文字の箱は整形した大きさ (w / h は使わない。大きさを変えるなら文字の大きさか拡大率で)。
+            Kind::Text(ref spec) => spec.natural,
         }
     }
 
@@ -651,14 +848,8 @@ impl Frame<'_> {
             let Some(cb) = self.own_box(canvas, child, dummy, base) else {
                 continue;
             };
-            let (px, py) = self.position(child, dummy, base);
-            let m = Affine::place(
-                px,
-                py,
-                self.v(child, Param::Theta, base),
-                self.v(child, Param::ScaleX, base),
-                self.v(child, Param::ScaleY, base),
-            );
+            // 奥行きは付けない (平行投影)。視点は箱の中心の正面なので、箱を決めるのに使うと循環する。
+            let m = self.transform(child, dummy, base, (0.0, (0.0, 0.0)));
             let b = Bounds::of_quad(m, (cb.cx, cb.cy), (cb.w / 2.0, cb.h / 2.0));
             all = Some(all.map_or(b, |a| a.union(b)));
         }
@@ -681,15 +872,26 @@ impl Frame<'_> {
         }
     }
 
-    /// 親の中での変換 (位置・回転・拡大率)。
-    fn local(&self, id: UiId, pb: BoxPx) -> Affine {
-        let (px, py) = self.position(id, pb, false);
-        Affine::place(
+    /// 親の中での変換 (位置・回転・せん断・拡大率と、親の perspective)。`pb` は親の箱。
+    fn local(&self, id: UiId, pb: BoxPx) -> Projective {
+        let distance = match self.objects[&id].parent {
+            Some(parent) => self.v(parent, Param::Perspective, false),
+            None => DEFAULT_PERSPECTIVE,
+        };
+        self.transform(id, pb, false, (distance * self.unit.1, (pb.cx, pb.cy)))
+    }
+
+    /// 物体の変換 (`Projective::place`)。`perspective` は視点の距離 [px] と視点の正面の点。
+    fn transform(&self, id: UiId, pb: BoxPx, base: bool, perspective: (f64, (f64, f64))) -> Projective {
+        let (px, py) = self.position(id, pb, base);
+        Projective::place(
             px,
             py,
-            self.v(id, Param::Theta, false),
-            self.v(id, Param::ScaleX, false),
-            self.v(id, Param::ScaleY, false),
+            (self.v(id, Param::Theta, base), self.v(id, Param::Phi, base), self.v(id, Param::Psi, base)),
+            (self.v(id, Param::ShearX, base), self.v(id, Param::ShearY, base)),
+            self.v(id, Param::ScaleX, base),
+            self.v(id, Param::ScaleY, base),
+            perspective,
         )
     }
 
@@ -742,6 +944,8 @@ struct Painter<'a> {
     frame_state: &'a mut FrameState,
     /// 今描いている物体 (パーティクルの式のパラメータを読むため)。
     current: Option<UiId>,
+    /// 文字の物体を整形する者。
+    shaper: &'a mut dyn TextShaper,
 }
 
 impl<'a> Painter<'a> {
@@ -762,7 +966,7 @@ impl<'a> Painter<'a> {
         &mut self,
         parent: Option<UiId>,
         pb: BoxPx,
-        world: Affine,
+        world: Projective,
         alpha: f64,
         out: &mut Vec<DrawItem>,
     ) {
@@ -774,7 +978,8 @@ impl<'a> Painter<'a> {
     /// テクスチャに描いてから合成するか。
     fn needs_layer(&self, id: UiId) -> bool {
         let o = &self.tree.objects[&id];
-        if !o.effects.is_empty() || o.mask.is_some() || o.blend.is_advanced() {
+        // 文字はグリフ (画面に平行な矩形) でしか描けないので、いつもテクスチャに描いて変換を掛ける。
+        if !o.effects.is_empty() || o.mask.is_some() || o.blend.is_advanced() || matches!(o.kind, Kind::Text(_)) {
             return true;
         }
         match o.kind {
@@ -796,7 +1001,7 @@ impl<'a> Painter<'a> {
         &mut self,
         id: UiId,
         pb: BoxPx,
-        world: Affine,
+        world: Projective,
         alpha: f64,
         out: &mut Vec<DrawItem>,
     ) {
@@ -826,7 +1031,7 @@ impl<'a> Painter<'a> {
     }
 
     /// パーティクルを描く (`DrawItem::Particles`)。`m` は発生源の変換まで含めた変換。
-    fn emit_particles(&mut self, spec: &ParticleSpec, m: Affine, alpha: f64, blend: Blend, out: &mut Vec<DrawItem>) {
+    fn emit_particles(&mut self, spec: &ParticleSpec, m: Projective, alpha: f64, blend: Blend, out: &mut Vec<DrawItem>) {
         let Some(natural) = spec.natural else { return };
         let (nw, nh) = (f64::from(natural.0), f64::from(natural.1));
         if nw <= 0.0 || nh <= 0.0 || spec.interval <= 0.0 || spec.lifetime <= 0.0 {
@@ -839,11 +1044,20 @@ impl<'a> Painter<'a> {
         let phase = t - generation * cycle;
         let h_px = spec.height * self.unit.1;
         let w_px = h_px * nw / nh;
+        // 粒は発生源の点での線形近似で置く (射影なら、発生源の点での微分)。発生源が見る人の後ろなら描かない。
+        let p = m.placement(0.0, 0.0);
+        if p.perspective[2] <= MIN_W as f32 {
+            return;
+        }
+        let (ox, oy) = (f64::from(p.center.0), f64::from(p.center.1));
+        let [g, h, _] = p.perspective.map(f64::from);
+        let [a, b, c, d] = p.transform.map(f64::from);
+        let (ja, jb, jc, jd) = (a - g * ox, b - h * ox, c - g * oy, d - h * oy);
         let at = self.frame_state.uniforms.len() as u32;
         let params = self.particle_params();
         self.frame_state.uniforms.extend(
             [
-                m.a, m.b, m.c, m.d, // m0
+                ja, jb, jc, jd, // m0
                 0.0, 0.0, self.unit.0, self.unit.1, // m1 (平行移動は origin_x / origin_y で渡す)
                 spec.interval, spec.lifetime, count, spec.emit_for, // e0
                 phase, generation, w_px, h_px, // e1
@@ -860,10 +1074,26 @@ impl<'a> Painter<'a> {
             key: spec.program.key,
             uniforms: at,
             count: count as u32,
-            origin_x: m.tx as f32,
-            origin_y: m.ty as f32,
+            origin_x: ox as f32,
+            origin_y: oy as f32,
             blend,
         });
+    }
+
+    /// 文字を倍率 `s` で整形し、グリフを自分の中の座標 × `s` に置く (箱の左上が段落の左上)。
+    fn emit_text(&mut self, spec: &TextSpec, own: BoxPx, s: f64, out: &mut Vec<DrawItem>) {
+        let shaped = spec.shape(self.shaper, self.unit, s);
+        // 整形器は折り返す幅の中で行を揃えるので、箱 (いちばん長い行の幅) の中の揃えに直す。
+        let slack = if spec.max_width < 0.0 { 0.0 } else { (spec.max_width * self.unit.0 * s - f64::from(shaped.width)).max(0.0) };
+        let shift = match spec.align {
+            TextAlign::Left => 0.0,
+            TextAlign::Center => slack / 2.0,
+            TextAlign::Right => slack,
+        };
+        let (x0, y0) = ((own.cx - own.w / 2.0) * s - shift, (own.cy - own.h / 2.0) * s);
+        for g in shaped.glyphs {
+            out.push(DrawItem::Glyph { key: g.key, x: (x0 + f64::from(g.x)) as f32, y: (y0 + f64::from(g.y)) as f32, color: g.color });
+        }
     }
 
     /// 今描いている物体 (パーティクル) の式のパラメータ。`emit_particles` の前に `current` に入れておく。
@@ -882,7 +1112,7 @@ impl<'a> Painter<'a> {
         &mut self,
         id: UiId,
         pb: BoxPx,
-        m: Affine,
+        m: Projective,
         alpha: f64,
         out: &mut Vec<DrawItem>,
     ) {
@@ -905,7 +1135,8 @@ impl<'a> Painter<'a> {
             return;
         }
         let pad = self.blur_padding(&object);
-        let mut s = m.magnitude().max(1e-6);
+        // 射影なら場所で拡大率が違うので、箱の角で一番大きいものに合わせる (近い側がぼけないように)。
+        let mut s = m.magnitude_over(own.bounds()).max(1e-6);
         for _ in 0..2 {
             // 前の中身 (グループの転換の写し) と今の中身を、倍率 s の自分の中の座標で描く。
             let screen = match object.kind {
@@ -914,7 +1145,7 @@ impl<'a> Painter<'a> {
             };
             let mut content = Vec::new();
             let mut old = Vec::new();
-            let inner = Affine::scale(s);
+            let inner = Projective::scale(s);
             match object.kind {
                 Kind::Group { .. } => {
                     match screen.map(|sc| (sc, sc.progress(self.now))) {
@@ -944,6 +1175,7 @@ impl<'a> Painter<'a> {
                     let spec = spec.as_ref().clone();
                     self.emit_particles(&spec, inner, 1.0, Blend::Normal, &mut content);
                 }
+                Kind::Text(ref spec) => self.emit_text(spec, own, s, &mut content),
                 _ => emit_plain(&object, own, inner, 1.0, Blend::Normal, &mut content),
             }
             let boxed = own.bounds().scaled(s);
@@ -970,14 +1202,14 @@ impl<'a> Painter<'a> {
                 region.width().ceil().max(1.0),
                 region.height().ceil().max(1.0),
             );
-            let shift = Affine::translate(-region.x0, -region.y0);
+            let shift = Projective::translate(-region.x0, -region.y0);
             let rect = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
             let mut current = self.alloc();
             out.push(DrawItem::BeginLayer {
                 layer: current,
                 rect,
             });
-            out.extend(translate_items(content, shift));
+            out.extend(translate_items(content, (-region.x0, -region.y0)));
             out.push(DrawItem::EndLayer);
             if let Some((running, progress)) = screen.and_then(|sc| sc.progress(self.now)) {
                 let before = self.alloc();
@@ -985,7 +1217,7 @@ impl<'a> Painter<'a> {
                     layer: before,
                     rect,
                 });
-                out.extend(translate_items(old, shift));
+                out.extend(translate_items(old, (-region.x0, -region.y0)));
                 out.push(DrawItem::EndLayer);
                 let mixed = self.alloc();
                 out.push(DrawItem::BeginLayer { layer: mixed, rect });
@@ -1042,14 +1274,15 @@ impl<'a> Painter<'a> {
                 current = dst;
             }
             let (cx, cy) = region.center();
-            let (cx, cy) = m.apply(cx / s, cy / s);
+            let p = m.placement(cx / s, cy / s);
             out.push(DrawItem::Layer {
                 layer: current,
-                center_x: cx as f32,
-                center_y: cy as f32,
+                center_x: p.center.0,
+                center_y: p.center.1,
                 width: (region.width() / s) as f32,
                 height: (region.height() / s) as f32,
-                transform: m.linear(),
+                transform: p.transform,
+                perspective: p.perspective,
                 alpha: alpha as f32,
                 blend: object.blend,
             });
@@ -1063,7 +1296,7 @@ impl<'a> Painter<'a> {
         snapshot: &'a Snapshot,
         group: UiId,
         own: BoxPx,
-        world: Affine,
+        world: Projective,
         out: &mut Vec<DrawItem>,
     ) {
         let mut inner = Painter {
@@ -1078,6 +1311,7 @@ impl<'a> Painter<'a> {
             group_screens: None,
             frame_state: &mut *self.frame_state,
             current: None,
+            shaper: &mut *self.shaper,
         };
         inner.draw_children(Some(group), own, world, 1.0, out);
     }
@@ -1264,14 +1498,14 @@ impl<'a> Painter<'a> {
 fn emit_plain(
     object: &CanvasObject,
     own: BoxPx,
-    m: Affine,
+    m: Projective,
     alpha: f64,
     blend: Blend,
     out: &mut Vec<DrawItem>,
 ) {
-    let (cx, cy) = m.apply(own.cx, own.cy);
-    let transform = m.linear();
-    let (center_x, center_y, width, height) = (cx as f32, cy as f32, own.w as f32, own.h as f32);
+    let p = m.placement(own.cx, own.cy);
+    let (transform, perspective) = (p.transform, p.perspective);
+    let (center_x, center_y, width, height) = (p.center.0, p.center.1, own.w as f32, own.h as f32);
     match object.kind {
         Kind::Image {
             image,
@@ -1289,6 +1523,7 @@ fn emit_plain(
             width,
             height,
             transform,
+            perspective,
             alpha: alpha as f32,
             mask: None,
             blend,
@@ -1299,6 +1534,7 @@ fn emit_plain(
             width,
             height,
             transform,
+            perspective,
         }),
         Kind::Color(color) => out.push(DrawItem::Solid {
             center_x,
@@ -1306,6 +1542,7 @@ fn emit_plain(
             width,
             height,
             transform,
+            perspective,
             color: Color {
                 a: (f64::from(color.a) * alpha).round() as u8,
                 ..color
@@ -1332,48 +1569,16 @@ fn items_bounds(items: &[DrawItem]) -> Option<Bounds> {
                 None
             }
             _ if depth > 0 => None,
-            DrawItem::Image {
-                center_x,
-                center_y,
-                width,
-                height,
-                transform,
-                ..
+            DrawItem::Image { center_x, center_y, width, height, transform, perspective, .. }
+            | DrawItem::Solid { center_x, center_y, width, height, transform, perspective, .. }
+            | DrawItem::Layer { center_x, center_y, width, height, transform, perspective, .. }
+            | DrawItem::Ramp { center_x, center_y, width, height, transform, perspective } => {
+                Some((center_x, center_y, width, height, transform, perspective))
             }
-            | DrawItem::Solid {
-                center_x,
-                center_y,
-                width,
-                height,
-                transform,
-                ..
-            }
-            | DrawItem::Layer {
-                center_x,
-                center_y,
-                width,
-                height,
-                transform,
-                ..
-            }
-            | DrawItem::Ramp {
-                center_x,
-                center_y,
-                width,
-                height,
-                transform,
-            } => Some((center_x, center_y, width, height, transform)),
             _ => None,
         };
-        if let Some((cx, cy, w, h, t)) = quad {
-            let m = Affine {
-                a: f64::from(t[0]),
-                b: f64::from(t[1]),
-                c: f64::from(t[2]),
-                d: f64::from(t[3]),
-                tx: f64::from(cx),
-                ty: f64::from(cy),
-            };
+        if let Some((cx, cy, w, h, t, p)) = quad {
+            let m = Projective::of_item((cx, cy), t, p);
             let b = Bounds::of_quad(m, (0.0, 0.0), (f64::from(w) / 2.0, f64::from(h) / 2.0));
             all = Some(all.map_or(b, |a| a.union(b)));
         }
@@ -1381,34 +1586,35 @@ fn items_bounds(items: &[DrawItem]) -> Option<Bounds> {
     all
 }
 
-/// 描く先に直接描かれるものを平行移動する (入れ子のテクスチャの中身はそれ自身の座標なので触らない)。
-fn translate_items(mut items: Vec<DrawItem>, shift: Affine) -> Vec<DrawItem> {
+/// 描く先に直接描かれるものを (dx, dy) だけ平行移動する (入れ子のテクスチャの中身はそれ自身の座標なので触らない)。
+fn translate_items(mut items: Vec<DrawItem>, (dx, dy): (f64, f64)) -> Vec<DrawItem> {
+    let (dx, dy) = (dx as f32, dy as f32);
     let mut depth = 0usize;
     for item in &mut items {
         match item {
             DrawItem::BeginLayer { .. } => depth += 1,
             DrawItem::EndLayer => depth = depth.saturating_sub(1),
             _ if depth > 0 => {}
-            DrawItem::Image {
-                center_x, center_y, ..
+            DrawItem::Image { center_x, center_y, transform, perspective, .. }
+            | DrawItem::Solid { center_x, center_y, transform, perspective, .. }
+            | DrawItem::Layer { center_x, center_y, transform, perspective, .. }
+            | DrawItem::Ramp { center_x, center_y, transform, perspective, .. } => {
+                // 同次座標で平行移動を前から掛ける (X' = X + dx W)。アフィンなら中心がずれるだけ。
+                let [g, h, i] = *perspective;
+                transform[0] += dx * g;
+                transform[1] += dx * h;
+                transform[2] += dy * g;
+                transform[3] += dy * h;
+                *center_x += dx * i;
+                *center_y += dy * i;
             }
-            | DrawItem::Solid {
-                center_x, center_y, ..
+            DrawItem::Particles { origin_x, origin_y, .. } => {
+                *origin_x += dx;
+                *origin_y += dy;
             }
-            | DrawItem::Layer {
-                center_x, center_y, ..
-            }
-            | DrawItem::Ramp {
-                center_x, center_y, ..
-            }
-            | DrawItem::Particles {
-                origin_x: center_x,
-                origin_y: center_y,
-                ..
-            } => {
-                let (x, y) = shift.apply(f64::from(*center_x), f64::from(*center_y));
-                *center_x = x as f32;
-                *center_y = y as f32;
+            DrawItem::Glyph { x, y, .. } => {
+                *x += dx;
+                *y += dy;
             }
             _ => {}
         }
@@ -1439,12 +1645,138 @@ impl Canvas {
                 image,
                 natural,
                 resolved: false,
+                video: None,
             },
             z_index,
             values,
             units,
             fit,
         )
+    }
+
+    /// 動画を置く。絵は `image` のテクスチャにプレイヤーが書き込む。大きさの決め方は画像と同じで、絵の大きさが分かるまで描かない。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_video(
+        &mut self,
+        id: UiId,
+        canvas: UiId,
+        parent: Option<UiId>,
+        image: ImageHandle,
+        z_index: i32,
+        values: Placement,
+        units: u8,
+        fit: Fit,
+    ) -> Result<(), String> {
+        self.insert(
+            id,
+            canvas,
+            parent,
+            Kind::Image { image, natural: None, resolved: false, video: Some(Box::default()) },
+            z_index,
+            values,
+            units,
+            fit,
+        )
+    }
+
+    fn playback_mut(&mut self, id: UiId) -> Result<&mut Playback, String> {
+        match &mut self.object_mut(id)?.kind {
+            Kind::Image { video: Some(p), .. } => Ok(p),
+            _ => Err(format!("canvas object {id} is not a video")),
+        }
+    }
+
+    /// 動画の開始を積む (次の発火で始まる)。`repeat` が `None` ならずっと流す。
+    pub fn video_add_start(&mut self, id: UiId, after: f64, offset: f64, repeat: Option<u32>) -> Result<(), String> {
+        self.playback_mut(id)?.add_start(after, offset, repeat);
+        Ok(())
+    }
+
+    /// 動画の停止を積む (次の発火から `after` 後に、その絵で止まる)。
+    pub fn video_add_stop(&mut self, id: UiId, after: f64) -> Result<(), String> {
+        self.playback_mut(id)?.add_stop(after);
+        Ok(())
+    }
+
+    /// 動画の長さが分かった (絵の大きさは `image_loaded`)。
+    pub fn video_loaded(&mut self, image: ImageHandle, duration: f64) {
+        for object in self.objects.values_mut() {
+            if let Kind::Image { image: i, video: Some(p), .. } = &mut object.kind
+                && *i == image
+            {
+                p.set_duration(duration);
+            }
+        }
+    }
+
+    /// 今ある動画と、時刻 `now` に見せる動画の中の時刻 [ms] (プレイヤーがその絵を作る)。
+    pub fn video_times(&self, now: f64) -> Vec<(ImageHandle, f64)> {
+        self.objects
+            .values()
+            .filter_map(|o| match &o.kind {
+                Kind::Image { image, video: Some(p), .. } => Some((*image, p.time(now))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn playbacks(&mut self) -> impl Iterator<Item = &mut Playback> {
+        self.objects.values_mut().filter_map(|o| match &mut o.kind {
+            Kind::Image { video: Some(p), .. } => Some(p.as_mut()),
+            _ => None,
+        })
+    }
+
+    /// 文字を置く。箱は整形した大きさで、最初に描くときに決まる (それまでは描かない)。`values` の w / h は使わない。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_text(
+        &mut self,
+        id: UiId,
+        canvas: UiId,
+        parent: Option<UiId>,
+        spec: TextSpec,
+        z_index: i32,
+        values: Placement,
+        units: u8,
+    ) -> Result<(), String> {
+        let [x, y, _, _, alpha, theta] = values;
+        self.insert(
+            id,
+            canvas,
+            parent,
+            Kind::Text(Box::new(spec)),
+            z_index,
+            [x, y, -1.0, -1.0, alpha, theta],
+            units & (UNIT_X | UNIT_Y),
+            Fit::Exact,
+        )
+    }
+
+    /// 文字の物体の文字列を変える (次に描くときに整形し直す)。
+    pub fn set_text(&mut self, id: UiId, text: String) -> Result<(), String> {
+        let object = self.object_mut(id)?;
+        let Kind::Text(spec) = &mut object.kind else {
+            return Err(format!("canvas object {id} is not text"));
+        };
+        spec.text = text;
+        spec.natural_unit = (0.0, 0.0);
+        Ok(())
+    }
+
+    /// 文字の物体の箱 (整形した大きさ) を、今の canvas の単位で求め直す (変わったものだけ)。
+    fn measure_texts(&mut self, canvas: UiId, unit: (f64, f64), shaper: &mut dyn TextShaper) {
+        for object in self.objects.values_mut() {
+            if object.canvas != canvas {
+                continue;
+            }
+            if let Kind::Text(spec) = &mut object.kind
+                && spec.natural_unit != unit
+            {
+                let shaped = spec.shape(shaper, unit, 1.0);
+                spec.natural = Some((f64::from(shaped.width), f64::from(shaped.height)));
+                spec.natural_unit = unit;
+            }
+        }
     }
 
     /// 単色の面を置く。
@@ -1597,6 +1929,12 @@ impl Canvas {
         self.params.define(id, Param::AnchorY as u8, 0.0);
         self.params.define(id, Param::ScaleX as u8, 1.0);
         self.params.define(id, Param::ScaleY as u8, 1.0);
+        for p in [Param::Phi, Param::Psi, Param::ShearX, Param::ShearY] {
+            self.params.define(id, p as u8, 0.0);
+        }
+        if let Kind::Group { .. } = self.objects[&id].kind {
+            self.params.define(id, Param::Perspective as u8, DEFAULT_PERSPECTIVE);
+        }
         Ok(())
     }
 
@@ -1643,6 +1981,9 @@ impl Canvas {
             return Ok(param as u8);
         }
         let p = Param::from_raw(param).ok_or_else(|| format!("unknown canvas param: {param}"))?;
+        if p == Param::Perspective && !matches!(object.kind, Kind::Group { .. }) {
+            return Err(format!("canvas object {id} is not a group (param {param} belongs to groups)"));
+        }
         if matches!(p, Param::MaskProgress | Param::MaskVague) && !object.is_mask() {
             return Err(format!(
                 "canvas object {id} is not a mask (param {param} belongs to masks)"
@@ -2056,6 +2397,10 @@ impl Canvas {
     /// 積まれたアニメーションと転換を発火する。オブジェクトを跨いで一斉に始まる。
     pub fn start(&mut self, sync: bool, now: f64) {
         self.params.start(sync, now);
+        for p in self.playbacks() {
+            p.fire(sync, now);
+            p.update(now);
+        }
         let canvases: Vec<UiId> = self.screens.iter().filter(|(_, s)| s.pending.is_some()).map(|(c, _)| *c).collect();
         for canvas in canvases {
             let snapshot = self.snapshot(|o, _| o.canvas == canvas);
@@ -2092,6 +2437,7 @@ impl Canvas {
     /// 完了していない sync 印の演出があるか。
     pub fn has_sync(&self) -> bool {
         self.params.has_sync()
+            || self.objects.values().any(|o| matches!(&o.kind, Kind::Image { video: Some(p), .. } if p.has_sync()))
             || self
                 .all_screens()
                 .any(|s| s.running.is_some_and(|r| r.sync))
@@ -2100,6 +2446,9 @@ impl Canvas {
     /// 進行中の sync 印の演出を終わりまで飛ばす。飛ばすものがあったかを返す。
     pub fn skip_sync(&mut self, now: f64) -> bool {
         let mut skipped = self.params.skip_sync(now);
+        for p in self.playbacks() {
+            skipped |= p.skip_sync();
+        }
         for screen in self
             .screens
             .values_mut()
@@ -2141,6 +2490,9 @@ impl Canvas {
         }
         self.params.update(now);
         self.finish_transitions(now);
+        for p in self.playbacks() {
+            p.update(now);
+        }
     }
 
     /// 画像が読めた。その画像を使うオブジェクトが描けるようになる。
@@ -2171,7 +2523,11 @@ impl Canvas {
 
     /// 時間で動くものがあるか。
     pub fn is_animating(&self) -> bool {
-        self.objects.values().any(|o| o.delete_at.is_some() || matches!(o.kind, Kind::Particles(_)))
+        self.objects.values().any(|o| {
+            o.delete_at.is_some()
+                || matches!(o.kind, Kind::Particles(_))
+                || matches!(&o.kind, Kind::Image { video: Some(p), .. } if p.is_playing())
+        })
             || self.params.is_animating()
             || self.all_screens().any(|s| s.running.is_some())
             // 式の効果は時間で動きうる (式に time があるかは見ない)。
@@ -2189,17 +2545,18 @@ impl Canvas {
     }
 
     /// `canvas` に置かれたオブジェクトを描く。`area` は canvas の範囲 (物理ピクセル)。
-    pub fn draw(&mut self, canvas: UiId, area: Rect, now: f64, out: &mut Vec<DrawItem>) {
+    pub fn draw(&mut self, canvas: UiId, area: Rect, now: f64, shaper: &mut dyn TextShaper, out: &mut Vec<DrawItem>) {
         if area.width <= 0.0 || area.height <= 0.0 {
             return;
         }
         self.areas.insert(canvas, area);
-        self.resolve_sizes(canvas, area);
         let unit = (
             f64::from(area.width) / 100.0,
             f64::from(area.height) / 100.0,
         );
-        let origin = Affine::translate(
+        self.measure_texts(canvas, unit, shaper);
+        self.resolve_sizes(canvas, area);
+        let origin = Projective::translate(
             f64::from(area.x) + f64::from(area.width) / 2.0,
             f64::from(area.y) + f64::from(area.height) / 2.0,
         );
@@ -2223,6 +2580,7 @@ impl Canvas {
             group_screens: Some(&self.group_screens),
             frame_state: &mut self.frame,
             current: None,
+            shaper,
         };
         match screen.map(|s| (s, s.progress(now))) {
             Some((s, Some((running, progress)))) => {
@@ -2468,7 +2826,7 @@ impl<'a> Painter<'a> {
         &mut self,
         snapshot: &'a Snapshot,
         root: BoxPx,
-        origin: Affine,
+        origin: Projective,
         out: &mut Vec<DrawItem>,
     ) {
         let mut inner = Painter {
@@ -2483,6 +2841,7 @@ impl<'a> Painter<'a> {
             group_screens: None,
             frame_state: &mut *self.frame_state,
             current: None,
+            shaper: &mut *self.shaper,
         };
         inner.draw_children(None, root, origin, 1.0, out);
     }
@@ -2516,6 +2875,7 @@ impl<'a> Painter<'a> {
             width: area.width,
             height: area.height,
             transform: crate::draw::IDENTITY,
+            perspective: crate::draw::NO_PERSPECTIVE,
             alpha: 1.0,
             blend: Blend::Normal,
         });
@@ -2552,10 +2912,31 @@ mod tests {
         Expr::new(vec![Op::From, Op::Const(value), Op::Progress, Op::Mix]).unwrap()
     }
 
+    /// 1 文字を幅 0.5 em・高さ 1 em の箱に並べる整形器 (折り返さない)。
+    struct Boxes;
+
+    impl TextShaper for Boxes {
+        fn shape(&mut self, spans: &[TextSpan], _paragraph: ParagraphStyle) -> ShapedText {
+            let mut glyphs = Vec::new();
+            let mut x = 0.0;
+            let mut height: f32 = 0.0;
+            for (i, span) in spans.iter().enumerate() {
+                let size = span.style.size;
+                for (char_index, _) in span.text.chars().enumerate() {
+                    let key = crate::text::GlyphKey { font: 0, glyph: char_index as u32, size: (size * 64.0) as u32, weight: 400 };
+                    glyphs.push(crate::text::ShapedGlyph { key, x, y: size * 0.8, color: span.style.color, span: i, char_index });
+                    x += size * 0.5;
+                }
+                height = height.max(size);
+            }
+            ShapedText { glyphs, width: x, height }
+        }
+    }
+
     fn draw(c: &mut Canvas, now: f64) -> Vec<DrawItem> {
         let mut out = Vec::new();
         c.begin_frame();
-        c.draw(100, Rect::new(0.0, 0.0, 1000.0, 500.0), now, &mut out);
+        c.draw(100, Rect::new(0.0, 0.0, 1000.0, 500.0), now, &mut Boxes, &mut out);
         out
     }
 
@@ -3131,5 +3512,103 @@ mod tests {
             c.create_image(5, 100, Some(9), IMG, 0, [0.0; 6], 0, Fit::Exact, None)
                 .is_err()
         );
+    }
+
+    /// 画像 1 の Image の置き方を、四隅の点 (左上・右上・右下・左下) にして返す。
+    fn corners(items: &[DrawItem]) -> [(f64, f64); 4] {
+        let Some(DrawItem::Image { center_x, center_y, width, height, transform, perspective, .. }) =
+            items.iter().find(|i| matches!(i, DrawItem::Image { .. }))
+        else {
+            panic!("no image in {items:?}")
+        };
+        let m = Projective::of_item((*center_x, *center_y), *transform, *perspective);
+        let (hw, hh) = (f64::from(*width) / 2.0, f64::from(*height) / 2.0);
+        [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)].map(|(x, y)| m.apply(x, y))
+    }
+
+    #[test]
+    fn projective_identity_and_composition() {
+        let t = Projective::translate(3.0, 4.0).then(Projective::scale(2.0));
+        assert_eq!(t.apply(1.0, 1.0), (5.0, 6.0));
+        assert_eq!(Projective::IDENTITY.then(t), t);
+        // 奥行きの無い変換は今までのアフィンと同じ置き方になる。
+        let p = Projective::place(10.0, 20.0, (90.0, 0.0, 0.0), (0.0, 0.0), 1.0, 1.0, (0.0, (0.0, 0.0))).placement(0.0, 0.0);
+        assert_eq!(p.perspective, [0.0, 0.0, 1.0]);
+        // 反時計回り 90 度: 右 (x+) は上 (y-, 画面の座標) へ。
+        let m = Projective::of_item(p.center, p.transform, p.perspective);
+        let (x, y) = m.apply(1.0, 0.0);
+        assert!((x - 10.0).abs() < 1e-9 && (y - 19.0).abs() < 1e-9, "{x} {y}");
+    }
+
+    #[test]
+    fn psi_turns_the_right_edge_away_under_perspective() {
+        let mut c = canvas_with_object();
+        // 幅 10 (100 px) の画像を縦の軸で 40 度回す。根の perspective (既定 200 = 1000 px) で右端が奥へ行き、短くなる。
+        c.set_param(1, Param::Psi as i32, 40.0).unwrap();
+        let [tl, tr, br, bl] = corners(&draw(&mut c, 0.0));
+        let left = bl.1 - tl.1;
+        let right = br.1 - tr.1;
+        assert!(right < left, "right edge {right} should be shorter than the left edge {left}");
+        // 幅は cos(40°) ほどに縮む (遠近で少し違う)。
+        let width = (tr.0 - tl.0 + br.0 - bl.0) / 2.0;
+        assert!((width - 100.0 * 40f64.to_radians().cos()).abs() < 5.0, "width {width}");
+    }
+
+    #[test]
+    fn phi_brings_the_top_edge_closer() {
+        let mut c = canvas_with_object();
+        c.set_param(1, Param::Phi as i32, 30.0).unwrap();
+        let [tl, tr, br, bl] = corners(&draw(&mut c, 0.0));
+        // 上端が手前に来て、下端より長く見える。
+        assert!(tr.0 - tl.0 > br.0 - bl.0);
+    }
+
+    #[test]
+    fn groups_without_perspective_are_flat() {
+        let mut c = Canvas::default();
+        c.create_group(5, 100, None, 0, [0.0, 0.0, -1.0, -1.0, 255.0, 0.0], 0).unwrap();
+        c.create_image(1, 100, Some(5), IMG, 0, [0.0, 0.0, 10.0, 10.0, 255.0, 0.0], 0, Fit::Exact, Some((64, 64)))
+            .unwrap();
+        c.set_param(1, Param::Psi as i32, 40.0).unwrap();
+        c.set_param(5, Param::Perspective as i32, 0.0).unwrap();
+        let [tl, tr, br, bl] = corners(&draw(&mut c, 0.0));
+        assert!(((bl.1 - tl.1) - (br.1 - tr.1)).abs() < 1e-3, "no perspective: both edges are equal");
+        // perspective はグループだけが持つ。
+        assert!(c.set_param(1, Param::Perspective as i32, 100.0).is_err());
+    }
+
+    #[test]
+    fn shear_leans_the_top_to_the_right() {
+        let mut c = canvas_with_object();
+        c.set_param(1, Param::ShearX as i32, 45.0).unwrap();
+        let [tl, _, _, bl] = corners(&draw(&mut c, 0.0));
+        // 高さ 50 px (h=10 は 500 px の 10%) を 45 度で傾けると、上端は下端より 50 px 右。
+        assert!((tl.0 - bl.0 - 50.0).abs() < 1e-3, "{tl:?} {bl:?}");
+    }
+
+    #[test]
+    fn text_is_drawn_into_a_texture_with_its_shaped_size() {
+        let mut c = Canvas::default();
+        let spec = TextSpec::new("abcd".into(), 10.0, 400, Color::WHITE, None, -1.0, TextAlign::Left);
+        c.create_text(1, 100, None, spec, 0, [0.0, 0.0, 0.0, 0.0, 255.0, 0.0], 0).unwrap();
+        // 大きさ 10 (500 px の 10% = 50 px) の 4 文字: 幅 100 px・高さ 50 px の箱。
+        let items = draw(&mut c, 0.0);
+        let glyphs = items.iter().filter(|i| matches!(i, DrawItem::Glyph { .. })).count();
+        assert_eq!(glyphs, 4);
+        let layer = items.iter().find_map(|i| match i {
+            DrawItem::Layer { width, height, .. } => Some((*width, *height)),
+            _ => None,
+        });
+        let (w, h) = layer.expect("text is drawn through a layer");
+        assert!((w - 100.0).abs() < 1.0 && (h - 50.0).abs() < 1.0, "{w} x {h}");
+        // 文字列を変えると箱も変わる。
+        c.set_text(1, "ab".into()).unwrap();
+        let items = draw(&mut c, 0.0);
+        let w = items.iter().find_map(|i| match i {
+            DrawItem::Layer { width, .. } => Some(*width),
+            _ => None,
+        });
+        assert!((w.unwrap() - 50.0).abs() < 1.0);
+        assert!(c.set_text(2, "x".into()).is_err());
     }
 }
