@@ -52,13 +52,24 @@ export const Op = {
   Noise: 33,
   /** ピクセルの式: 物体の絵の位置 (x, y) の成分 (`value` が 0 r・1 g・2 b・3 a)。 */
   Sample: 60,
-  /** ピクセルの式の根: 色 (r, g, b, a) にまとめる。 */
-  Pack4: 70,
+  /** 式の根: 出すもの (`value` 個。0 なら 4) をまとめる (ピクセルの式なら色)。 */
+  Pack: 70,
+  /** 破片・パーティクルの式: 番号。 */
+  Index: 80,
+  /** 破片の式: 破片の中心の x / y。 */
+  CenterX: 81,
+  CenterY: 82,
+  /** パーティクルの式: 生まれてからの時間 [ms] と、寿命の中の進み具合。 */
+  Age: 83,
+  Life: 84,
 } as const;
 
 /** ピクセルの式だけで使える命令。 */
 export function isPixelOnly(op: number): boolean {
-  return op === Op.U || op === Op.V || op === Op.Param || op === Op.Sample || op === Op.Pack4;
+  return (
+    op === Op.U || op === Op.V || op === Op.Param || op === Op.Sample || op === Op.Pack ||
+    op === Op.Index || op === Op.CenterX || op === Op.CenterY || op === Op.Age || op === Op.Life
+  );
 }
 
 const KNOWN = new Set<number>(Object.values(Op));
@@ -77,14 +88,20 @@ export interface Vars {
   params?: readonly number[];
 }
 
-/** 取り出す数 (積むのはどれも 1 つ)。 */
-export function arity(op: number): number {
+/** 根 (`Pack`) が出す数。 */
+export function packCount(value: number): number {
+  return value === 0 ? 4 : value;
+}
+
+/** 取り出す数 (積むのはどれも 1 つ)。`value` は `Pack` だけが使う。 */
+export function arity(op: number, value = 0): number {
   if (op === Op.Const || op === Op.Time || op === Op.Progress || op === Op.From) return 0;
   if (op === Op.U || op === Op.V || op === Op.Param) return 0;
+  if (op === Op.Index || op === Op.CenterX || op === Op.CenterY || op === Op.Age || op === Op.Life) return 0;
+  if (op === Op.Pack) return packCount(value);
   if (op >= Op.Add && op <= Op.Max) return 2;
   if (op === Op.Sample) return 2;
   if (op === Op.Clamp || op === Op.Mix || op === Op.Hash || op === Op.Noise) return 3;
-  if (op === Op.Pack4) return 4;
   return 1;
 }
 
@@ -166,9 +183,9 @@ export class Expr {
   /** 積み方だけを確かめる (ピクセルの式の部分式にも使う)。 */
   static checked(instrs: readonly Instr[]): Expr | string {
     let depth = 0;
-    for (const [i, { op }] of instrs.entries()) {
+    for (const [i, { op, value }] of instrs.entries()) {
       if (!KNOWN.has(op)) return `unknown expression op: ${op}`;
-      const n = arity(op);
+      const n = arity(op, value);
       if (depth < n) return `expression op #${i} (${op}) needs ${n} values but the stack has ${depth}`;
       depth = depth - n + 1;
     }
@@ -218,7 +235,10 @@ export class Expr {
         case Op.From: v = vars.from; break;
         case Op.Param: v = vars.params?.[Math.min(Math.max(value | 0, 0), 15)] ?? 0; break;
         // CPU では評価しない (ピクセルの式は GPU で評価する)。
-        case Op.U: case Op.V: case Op.Sample: case Op.Pack4: v = 0; stack.length = Math.max(stack.length - arity(op), 0); break;
+        case Op.U: case Op.V: case Op.Sample: case Op.Pack: case Op.Index: case Op.CenterX: case Op.CenterY: case Op.Age: case Op.Life:
+          v = 0;
+          stack.length = Math.max(stack.length - arity(op, value), 0);
+          break;
         case Op.Hash: { const seed = pop(); const y = pop(); const x = pop(); v = hash(x, y, seed); break; }
         case Op.Noise: { const seed = pop(); const y = pop(); const x = pop(); v = noise(x, y, seed); break; }
         case Op.Clamp: { const hi = pop(); const lo = pop(); const x = pop(); v = Math.min(Math.max(x, lo), hi); break; }

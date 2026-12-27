@@ -96,6 +96,56 @@ pub enum Syscall {
         rgb: i32,
         units: i32,
     },
+    /// canvas に文字を置く。`size` は文字の大きさ (canvas の高さの単位)、`max_width` は折り返す幅 (canvas の幅の単位。
+    /// 負なら折り返さない)、`align` は 0 左・1 中央・2 右。`font` は `sys_message_push_text` と同じ形式 (空なら既定)。
+    CreateText {
+        id: UiId,
+        canvas: UiId,
+        parent: UiId,
+        text: String,
+        z_index: i32,
+        x: f32,
+        y: f32,
+        units: i32,
+        size: f32,
+        weight: i32,
+        rgb: i32,
+        font: String,
+        max_width: f32,
+        align: i32,
+    },
+    /// canvas に動画を置く (絵は WebM の AV1。音は std が同じファイルを `video` バスの音として鳴らす)。まだ流れない。
+    CreateVideo {
+        id: UiId,
+        canvas: UiId,
+        parent: UiId,
+        path: String,
+        z_index: i32,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        alpha: f32,
+        units: i32,
+        fit: i32,
+    },
+    /// 動画の開始を積む (次の発火で始まる)。`offset` [ms] から `repeat` 回 (0 ならずっと)。
+    VideoAddStart {
+        id: UiId,
+        after: i32,
+        offset: i32,
+        repeat: i32,
+    },
+    /// 動画の停止を積む (その絵で止まる)。
+    VideoAddStop {
+        id: UiId,
+        after: i32,
+    },
+    /// 文字の物体の文字列を変える。
+    SetText {
+        id: UiId,
+        text: String,
+    },
     /// canvas にグループ (オブジェクトの入れ物) を置く。`width` / `height` が負なら箱は子から決まる。
     CreateGroup {
         id: UiId,
@@ -146,7 +196,50 @@ pub enum Syscall {
     DeleteEffect {
         id: UiId,
     },
-    /// ピクセルの式の効果を足す。`expr` は色の式 (根が `Pack4`) で、ここで使い切る。
+    /// メッシュの効果を足す。`expr` は頂点の位置 (根が `Pack(2)`)。`cols` / `rows` が 0 なら格子は自動。
+    CreateMeshEffect {
+        id: UiId,
+        object: UiId,
+        expr: u32,
+        cols: i32,
+        rows: i32,
+        margin: [f32; 2],
+    },
+    /// 破片の効果を足す。`expr` は破片のずれ・回転・拡大率・不透明度 (根が `Pack(5)`)。
+    CreateShatterEffect {
+        id: UiId,
+        object: UiId,
+        expr: u32,
+        kind: i32,
+        a: i32,
+        b: i32,
+        seed: f32,
+        margin: [f32; 2],
+    },
+    /// 決めた多角形の破片に頂点を足す。
+    AddShatterPoint {
+        effect: UiId,
+        polygon: i32,
+        x: f32,
+        y: f32,
+    },
+    /// パーティクルの発生源を置く。`expr` は粒の位置・拡大率・回転・不透明度 (根が `Pack(5)`)。`emit_for` が負ならずっと生む。
+    CreateParticles {
+        id: UiId,
+        canvas: UiId,
+        parent: UiId,
+        path: String,
+        z_index: i32,
+        x: f32,
+        y: f32,
+        units: i32,
+        expr: u32,
+        interval: i32,
+        lifetime: i32,
+        emit_for: i32,
+        height: f32,
+    },
+    /// ピクセルの式の効果を足す。`expr` は色の式 (根が `Pack(4)`) で、ここで使い切る。
     CreateShaderEffect {
         id: UiId,
         object: UiId,
@@ -401,6 +494,11 @@ impl Syscall {
             Self::CreateObject { .. } => "sys_canvas_object_create",
             Self::CreateColor { .. } => "sys_canvas_color_create",
             Self::CreateGroup { .. } => "sys_canvas_group_create",
+            Self::CreateText { .. } => "sys_canvas_text_create",
+            Self::SetText { .. } => "sys_canvas_text_set",
+            Self::CreateVideo { .. } => "sys_canvas_video_create",
+            Self::VideoAddStart { .. } => "sys_canvas_video_add_start",
+            Self::VideoAddStop { .. } => "sys_canvas_video_add_stop",
             Self::SetBlend { .. } => "sys_canvas_object_set_blend",
             Self::CreateMask { .. } => "sys_canvas_mask_create",
             Self::SetOverflow { .. } => "sys_canvas_object_set_overflow",
@@ -408,6 +506,10 @@ impl Syscall {
             Self::CreateEffect { .. } => "sys_canvas_effect_create",
             Self::DeleteEffect { .. } => "sys_canvas_effect_delete",
             Self::CreateShaderEffect { .. } => "sys_canvas_effect_shader_create",
+            Self::CreateMeshEffect { .. } => "sys_canvas_effect_mesh_create",
+            Self::CreateShatterEffect { .. } => "sys_canvas_effect_shatter_create",
+            Self::AddShatterPoint { .. } => "sys_canvas_effect_shatter_point",
+            Self::CreateParticles { .. } => "sys_canvas_particles_create",
             Self::FreezeGroup { .. } => "sys_canvas_group_transition_freeze",
             Self::AddGroupTransition { .. } => "sys_canvas_group_transition_add",
             Self::DeleteObject { .. } => "sys_canvas_object_delete",

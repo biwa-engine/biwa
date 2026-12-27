@@ -25,6 +25,9 @@ pub enum DrawItem {
         /// 中心からの位置に掛ける 2x2 の行列 (行の順に a, b, c, d: `x' = a x + b y`, `y' = c x + d y`)。
         /// 回転・拡大・せん断 (グループの入れ子)。物理ピクセルの座標 (y は下が正) の上で掛ける。
         transform: [f32; 4],
+        /// 射影の行 (g, h, i)。中心からの位置 (x, y) は `(a x + b y + center_x, c x + d y + center_y) / (g x + h y + i)` に写る
+        /// (canvas の物体の回転の残り 2 軸と perspective)。アフィンなら [`NO_PERSPECTIVE`]。
+        perspective: [f32; 3],
         /// 0〜1。
         alpha: f32,
         /// 角丸の枠 (この外は描かない)。UI の背景画像を角丸の箱で切るのに使う。
@@ -38,6 +41,8 @@ pub enum DrawItem {
         width: f32,
         height: f32,
         transform: [f32; 4],
+        /// 射影の行 (`Image` と同じ)。
+        perspective: [f32; 3],
         color: Color,
         blend: Blend,
     },
@@ -76,7 +81,20 @@ pub enum DrawItem {
         width: f32,
         height: f32,
         transform: [f32; 4],
+        /// 射影の行 (`Image` と同じ)。
+        perspective: [f32; 3],
         alpha: f32,
+        blend: Blend,
+    },
+    /// パーティクル (粒 `count` 個のインスタンス)。shader は [`DrawList::shaders`] の `key`、uniform は
+    /// [`DrawList::uniforms`] の `uniforms` 番目から 84 個 (`shader.rs` の粒の `Params`。変換の平行移動は `origin_x` / `origin_y`)。
+    Particles {
+        image: ImageHandle,
+        key: u64,
+        uniforms: u32,
+        count: u32,
+        origin_x: f32,
+        origin_y: f32,
         blend: Blend,
     },
     /// 左が黒・右が白の横のグラデーション (ワイプのマスク)。置き方は `Image` と同じ。
@@ -86,6 +104,8 @@ pub enum DrawItem {
         width: f32,
         height: f32,
         transform: [f32; 4],
+        /// 射影の行 (`Image` と同じ)。
+        perspective: [f32; 3],
     },
     /// 2 枚のテクスチャ (転換の前と後) を `rect` に合わせて描く。
     Transition {
@@ -120,6 +140,7 @@ impl DrawItem {
             | Self::EndLayer
             | Self::Filter { .. }
             | Self::Mask { .. }
+            | Self::Particles { .. }
             | Self::Ramp { .. } => {}
         }
     }
@@ -209,6 +230,17 @@ pub enum FilterOp {
     /// ピクセルの式の shader ([`DrawList::shaders`] の `key` のもの)。uniform は [`DrawList::uniforms`] の `uniforms` 番目から
     /// 68 個 (箱の中心と大きさ 4 つ・スロット 64 個)。
     Shader { key: u64, uniforms: u32 },
+    /// メッシュの式の shader。uniform は 72 個 (箱 4・(幅, 高さ, 列, 行) 4・スロット 64)。格子は `cols` × `rows`。
+    Mesh { key: u64, uniforms: u32, cols: u32, rows: u32 },
+    /// 破片の式の shader。uniform は `Mesh` と同じ並び。頂点は [`DrawList::geometries`] の `geometry` のもの。
+    Shatter { key: u64, uniforms: u32, geometry: u64 },
+}
+
+/// 破片の頂点の列 (`shards::ShardPattern::triangulate`)。
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeometrySource {
+    pub key: u64,
+    pub vertices: std::sync::Arc<Vec<f32>>,
 }
 
 /// ピクセルの式から作った shader の元 (`shader::PixelProgram`)。
@@ -255,6 +287,9 @@ pub fn rotation(radians: f32) -> [f32; 4] {
     [c, -s, s, c]
 }
 
+/// 射影の無い `perspective` (アフィン)。
+pub const NO_PERSPECTIVE: [f32; 3] = [0.0, 0.0, 1.0];
+
 /// 何もしない `transform`。
 pub const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
@@ -275,4 +310,6 @@ pub struct DrawList {
     pub shaders: Vec<ShaderSource>,
     /// ピクセルの式の uniform。
     pub uniforms: Vec<f32>,
+    /// このフレームで使う破片の頂点の列。
+    pub geometries: Vec<GeometrySource>,
 }

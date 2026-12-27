@@ -77,6 +77,13 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   sys_canvas_object_create: "alloc",
   sys_canvas_color_create: "alloc",
   sys_canvas_group_create: "alloc",
+  /** canvas に文字を置く (id を返す)・文字列を変える。 */
+  sys_canvas_text_create: "alloc",
+  sys_canvas_text_set: "cast",
+  /** canvas に動画を置く (id を返す)・開始と停止を積む。 */
+  sys_canvas_video_create: "alloc",
+  sys_canvas_video_add_start: "cast",
+  sys_canvas_video_add_stop: "cast",
   /** 物体のマスクを置く (id を返す)。 */
   sys_canvas_mask_create: "alloc",
   sys_canvas_object_set_blend: "cast",
@@ -87,6 +94,12 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   sys_canvas_effect_create: "alloc",
   /** ピクセルの式の効果を足す (id を返す)。 */
   sys_canvas_effect_shader_create: "alloc",
+  /** メッシュ・破片の効果を足す (id を返す)・決めた多角形の破片に頂点を足す。 */
+  sys_canvas_effect_mesh_create: "alloc",
+  sys_canvas_effect_shatter_create: "alloc",
+  sys_canvas_effect_shatter_point: "cast",
+  /** パーティクルの発生源を置く (id を返す)。 */
+  sys_canvas_particles_create: "alloc",
   sys_canvas_effect_delete: "cast",
   /** OS の乱数から 32 bit (Worker で答える)。 */
   sys_random_seed: "local",
@@ -206,6 +219,10 @@ export const STRING_ARGS: Record<string, readonly number[]> = {
   sys_message_push_text: [1, 11],
   sys_canvas_object_create: [1],
   sys_canvas_mask_create: [1],
+  sys_canvas_particles_create: [2],
+  sys_canvas_text_create: [2, 11],
+  sys_canvas_text_set: [1],
+  sys_canvas_video_create: [2],
   sys_canvas_transition_add: [2],
   sys_canvas_group_transition_add: [2],
   sys_sound_object_create: [0],

@@ -10,10 +10,12 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-use crate::canvas::{Canvas, Fit, MaskKind, Placement};
+use crate::canvas::{Canvas, Fit, MaskKind, Placement, TextSpec};
+use crate::video::VideoRequest;
 use crate::draw::{Blend, DrawItem, DrawList, IDENTITY, RoundedMask, TransitionKind};
 use crate::effect::EffectKind;
-use crate::shader::PixelProgram;
+use crate::shader::{PixelProgram, ProgramKind};
+use crate::shards::ShardPattern;
 use crate::event::{self, CallValue, Event};
 use crate::expr::{Expr, Op};
 use crate::font::{FontStack, SharedFontStack};
@@ -117,6 +119,10 @@ pub struct Engine {
     image_sizes: HashMap<ImageHandle, (u32, u32)>,
     /// まだ渡していない読み込みの依頼。
     image_requests: Vec<ImageRequest>,
+    /// 動画の絵のテクスチャに振った番号の数 (画像の番号と重ならないよう `VIDEO_IMAGES` から振る)。
+    videos: u32,
+    /// まだ渡していない動画の読み込みの依頼。
+    video_requests: Vec<VideoRequest>,
     /// 組んでいる途中のアニメーションの式 (`sys_canvas_animation_*_expression`)。
     expressions: HashMap<u32, Vec<Op>>,
     /// スクロールする要素 (`overflow: scroll`) の状態 (ABI 11)。
@@ -317,6 +323,78 @@ impl Engine {
                     )
                     .map_err(UiError)?;
             }
+            Syscall::CreateText {
+                id,
+                canvas,
+                parent,
+                text,
+                z_index,
+                x,
+                y,
+                units,
+                size,
+                weight,
+                rgb,
+                font,
+                max_width,
+                align,
+            } => {
+                self.check_canvas(canvas)?;
+                let family = FontStack::parse(&font).map_err(UiError)?.map(SharedFontStack::new);
+                let align = match align {
+                    0 => TextAlign::Left,
+                    1 => TextAlign::Center,
+                    2 => TextAlign::Right,
+                    other => return Err(UiError(format!("unknown text align: {other}"))),
+                };
+                let color = Color::rgba((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255);
+                let spec = TextSpec::new(
+                    text,
+                    f64::from(size),
+                    weight.clamp(1, 1000) as u16,
+                    color,
+                    family,
+                    f64::from(max_width),
+                    align,
+                );
+                self.canvas
+                    .create_text(
+                        id,
+                        canvas,
+                        (parent != 0).then_some(parent),
+                        spec,
+                        z_index,
+                        placement(x, y, -1.0, -1.0, 255.0, 0.0),
+                        units as u8,
+                    )
+                    .map_err(UiError)?;
+            }
+            Syscall::SetText { id, text } => self.canvas.set_text(id, text).map_err(UiError)?,
+            Syscall::CreateVideo { id, canvas, parent, path, z_index, x, y, width, height, alpha, units, fit } => {
+                self.check_canvas(canvas)?;
+                let fit = Fit::from_raw(fit).ok_or_else(|| UiError(format!("unknown canvas fit: {fit}")))?;
+                let path = normalize_asset_path(&path).map_err(UiError)?;
+                self.videos += 1;
+                let image = ImageHandle(VIDEO_IMAGES + self.videos);
+                self.canvas
+                    .create_video(
+                        id,
+                        canvas,
+                        (parent != 0).then_some(parent),
+                        image,
+                        z_index,
+                        placement(x, y, width, height, alpha, 0.0),
+                        units as u8,
+                        fit,
+                    )
+                    .map_err(UiError)?;
+                self.video_requests.push(VideoRequest { image, path });
+            }
+            Syscall::VideoAddStart { id, after, offset, repeat } => self
+                .canvas
+                .video_add_start(id, f64::from(after), f64::from(offset), (repeat > 0).then_some(repeat as u32))
+                .map_err(UiError)?,
+            Syscall::VideoAddStop { id, after } => self.canvas.video_add_stop(id, f64::from(after)).map_err(UiError)?,
             Syscall::CreateGroup {
                 id,
                 canvas,
@@ -403,6 +481,66 @@ impl Engine {
                     .map_err(UiError)?;
             }
             Syscall::DeleteEffect { id } => self.canvas.delete_effect(id).map_err(UiError)?,
+            Syscall::CreateMeshEffect { id, object, expr, cols, rows, margin } => {
+                let ops = self.take_expression(expr)?;
+                let program = PixelProgram::build_kind(ops, ProgramKind::Mesh).map_err(UiError)?;
+                let margin = (f64::from(margin[0]), f64::from(margin[1]));
+                self.canvas
+                    .create_mesh_effect(id, object, program, cols.max(0) as u32, rows.max(0) as u32, margin, self.now)
+                    .map_err(UiError)?;
+            }
+            Syscall::CreateShatterEffect { id, object, expr, kind, a, b, seed, margin } => {
+                let ops = self.take_expression(expr)?;
+                let program = PixelProgram::build_kind(ops, ProgramKind::Shard).map_err(UiError)?;
+                let pattern = ShardPattern::from_raw(kind, a.max(1) as u32, b.max(1) as u32, f64::from(seed))
+                    .ok_or_else(|| UiError(format!("unknown shard pattern: {kind}")))?;
+                let margin = (f64::from(margin[0]), f64::from(margin[1]));
+                self.canvas
+                    .create_shatter_effect(id, object, program, pattern, margin, self.now)
+                    .map_err(UiError)?;
+            }
+            Syscall::AddShatterPoint { effect, polygon, x, y } => self
+                .canvas
+                .add_shatter_point(effect, polygon.max(0) as u32, f64::from(x), f64::from(y))
+                .map_err(UiError)?,
+            Syscall::CreateParticles {
+                id,
+                canvas,
+                parent,
+                path,
+                z_index,
+                x,
+                y,
+                units,
+                expr,
+                interval,
+                lifetime,
+                emit_for,
+                height,
+            } => {
+                self.check_canvas(canvas)?;
+                let ops = self.take_expression(expr)?;
+                let program = PixelProgram::build_kind(ops, ProgramKind::Particle).map_err(UiError)?;
+                let image = register_image(&mut self.images, &mut self.image_requests, &path).map_err(UiError)?;
+                let natural = self.image_sizes.get(&image).copied();
+                self.canvas
+                    .create_particles(
+                        id,
+                        canvas,
+                        (parent != 0).then_some(parent),
+                        image,
+                        natural,
+                        z_index,
+                        f64::from(x),
+                        f64::from(y),
+                        units as u8,
+                        program,
+                        (f64::from(interval.max(1)), f64::from(lifetime.max(1)), f64::from(emit_for)),
+                        f64::from(height),
+                        self.now,
+                    )
+                    .map_err(UiError)?;
+            }
             Syscall::CreateShaderEffect { id, object, expr } => {
                 let ops = self
                     .expressions
@@ -1149,6 +1287,27 @@ impl Engine {
         std::mem::take(&mut self.image_requests)
     }
 
+    /// まだ渡していない動画の読み込みの依頼を取り出す。
+    pub fn take_video_requests(&mut self) -> Vec<VideoRequest> {
+        std::mem::take(&mut self.video_requests)
+    }
+
+    /// 動画が開けた (大きさと長さ [ms])。開けなければ `None` で、その動画は描かず、長さ 0 として扱う。
+    pub fn video_loaded(&mut self, image: ImageHandle, info: Option<(u32, u32, f64)>) {
+        match info {
+            Some((w, h, duration)) => {
+                self.canvas.image_loaded(image, w, h);
+                self.canvas.video_loaded(image, duration);
+            }
+            None => self.canvas.video_loaded(image, 0.0),
+        }
+    }
+
+    /// 今ある動画と、今見せる動画の中の時刻 [ms] (プレイヤーがその絵を `image` のテクスチャに書き込む)。
+    pub fn video_times(&self) -> Vec<(ImageHandle, f64)> {
+        self.canvas.video_times(self.now)
+    }
+
     /// 画像が読めた。
     pub fn image_loaded(&mut self, image: ImageHandle, width: u32, height: u32) {
         self.image_sizes.insert(image, (width, height));
@@ -1170,6 +1329,11 @@ impl Engine {
             .collect()
     }
 
+    /// 組み終えた式の命令の列を取り出す (使い切る)。
+    fn take_expression(&mut self, expr: u32) -> Result<Vec<Op>, UiError> {
+        self.expressions.remove(&expr).ok_or_else(|| UiError(format!("no such expression: {expr}")))
+    }
+
     /// 1 フレームぶんの描画の指示を組み立てる。
     pub fn frame(
         &mut self,
@@ -1183,6 +1347,7 @@ impl Engine {
             items: Vec::new(),
             shaders: Vec::new(),
             uniforms: Vec::new(),
+            geometries: Vec::new(),
         };
         self.hits.clear();
         self.drawn_paint = self.ui.paint_generation();
@@ -1202,7 +1367,7 @@ impl Engine {
             shaper,
             &mut list.items,
         );
-        (list.shaders, list.uniforms) = self.canvas.take_frame_data();
+        (list.shaders, list.uniforms, list.geometries) = self.canvas.take_frame_data();
         self.layout = Some(layout);
         // 木や配置が変われば、ポインタが動かなくても下の要素が変わる。
         if self.pointer_at.is_some() || self.hover_target.is_some() {
@@ -1307,7 +1472,7 @@ impl Engine {
                     ElementKind::Canvas => {
                         // canvas の外にはみ出した分は描かない。
                         self.push_clip(frame, out);
-                        self.canvas.draw(id, frame, self.now, out);
+                        self.canvas.draw(id, frame, self.now, shaper, out);
                         self.pop_clip(out);
                     }
                     ElementKind::MessageArea => self.draw_message_area(
@@ -1478,6 +1643,7 @@ impl Engine {
             width: w as f32 * scale,
             height: h as f32 * scale,
             transform: IDENTITY,
+            perspective: crate::draw::NO_PERSPECTIVE,
             alpha: 1.0,
             blend: Blend::Normal,
             // 角丸の箱なら、角の外も描かない。
@@ -1639,6 +1805,9 @@ impl Engine {
         self.call_finished = true;
     }
 }
+
+/// 動画の絵のテクスチャの番号の始まり (画像の番号はパスごとに 1 から振るので、重ならないよう離す)。
+const VIDEO_IMAGES: u32 = 0x8000_0000;
 
 /// パスの画像の番号。初めてのパスなら番号を振って読み込みを依頼する。
 fn register_image(

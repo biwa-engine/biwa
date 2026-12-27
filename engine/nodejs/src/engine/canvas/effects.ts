@@ -1,5 +1,5 @@
 /**
- * canvas の物体に掛ける効果 (ABI 13。`docs/media-object-model.md`)。
+ * canvas の物体に掛ける効果 (ABI 15。`docs/media-object-model.md`)。
  *
  * ネイティブの `crates/core/src/effect.rs` と同じ番号・同じ行列である (片方を変えたらもう片方も)。
  * 色の効果は CSS の filter 関数 (Filter Effects Module Level 1) と同じ行列で、sRGB の値の上で掛ける。
@@ -24,6 +24,10 @@ export const EffectKind = {
   Mosaic: 11,
   /** ピクセルの式 (`shadergen.ts`)。パラメータ 0..15 は式の `Param` が読む。 */
   Shader: 12,
+  /** メッシュ (頂点の式で形を変える。`shadergen.ts` の "mesh")。パラメータ 0..15 は式の `Param` が読む。 */
+  Mesh: 13,
+  /** 破片 (`shards.ts` の三角形を頂点の式で動かす。`shadergen.ts` の "shard")。パラメータは `Shader` と同じ。 */
+  Shatter: 14,
 } as const;
 
 const KINDS = new Set<number>(Object.values(EffectKind));
@@ -36,7 +40,7 @@ export function isEffectKind(kind: number): boolean {
 export function paramCount(kind: number): number {
   if (kind === EffectKind.ColorMatrix) return 20;
   if (kind === EffectKind.Blur || kind === EffectKind.Mosaic) return 2;
-  if (kind === EffectKind.Shader) return 16;
+  if (kind === EffectKind.Shader || kind === EffectKind.Mesh || kind === EffectKind.Shatter) return 16;
   return 1;
 }
 
@@ -57,12 +61,12 @@ export function initialParams(kind: number, given: readonly number[]): number[] 
     for (let i = 0; i < 4; i++) m[i] = given[i] ?? 0;
     return m;
   }
-  if (kind === EffectKind.Shader) return new Array<number>(16).fill(0);
+  if (paramCount(kind) === 16) return new Array<number>(16).fill(0);
   return given.slice(0, paramCount(kind));
 }
 
 export function isColorEffect(kind: number): boolean {
-  return kind !== EffectKind.Blur && kind !== EffectKind.Mosaic && kind !== EffectKind.Shader;
+  return colorMatrix(kind, []) !== null;
 }
 
 const clamp01 = (v: number): number => Math.min(Math.max(v, 0), 1);

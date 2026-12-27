@@ -32,6 +32,10 @@ pub enum EffectKind {
     Mosaic,
     /// ピクセルの式 (`shader::PixelProgram`)。パラメータ 0..15 は式の `Param` が読む。
     Shader,
+    /// メッシュの式 (頂点を動かす)。パラメータ 0..15 は式の `Param` が読む。
+    Mesh,
+    /// 破片の式 (破片ごとに動かす)。パラメータ 0..15 は式の `Param` が読む。
+    Shatter,
 }
 
 impl EffectKind {
@@ -48,6 +52,8 @@ impl EffectKind {
             10 => Self::Blur,
             11 => Self::Mosaic,
             12 => Self::Shader,
+            13 => Self::Mesh,
+            14 => Self::Shatter,
             _ => return None,
         })
     }
@@ -57,7 +63,7 @@ impl EffectKind {
         match self {
             Self::ColorMatrix => 20,
             Self::Blur | Self::Mosaic => 2,
-            Self::Shader => 16,
+            Self::Shader | Self::Mesh | Self::Shatter => 16,
             _ => 1,
         }
     }
@@ -71,14 +77,14 @@ impl EffectKind {
                 m[..4].copy_from_slice(&given);
                 m
             }
-            Self::Shader => vec![0.0; 16],
+            Self::Shader | Self::Mesh | Self::Shatter => vec![0.0; 16],
             _ => given[..usize::from(self.param_count())].to_vec(),
         }
     }
 
     /// 色の効果 (行列 1 つで表せる) か。
     pub fn is_color(self) -> bool {
-        !matches!(self, Self::Blur | Self::Mosaic | Self::Shader)
+        !matches!(self, Self::Blur | Self::Mosaic | Self::Shader | Self::Mesh | Self::Shatter)
     }
 }
 
@@ -201,7 +207,9 @@ pub fn color_matrix(kind: EffectKind, params: &[f64]) -> Option<ColorMatrix> {
             let a = p(0).max(0.0);
             linear(a, 0.5 - 0.5 * a)
         }
-        EffectKind::Blur | EffectKind::Mosaic | EffectKind::Shader => return None,
+        EffectKind::Blur | EffectKind::Mosaic | EffectKind::Shader | EffectKind::Mesh | EffectKind::Shatter => {
+            return None;
+        }
     })
 }
 
