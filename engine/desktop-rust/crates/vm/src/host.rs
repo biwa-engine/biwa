@@ -690,6 +690,17 @@ fn define_content(linker: &mut Linker<HostState>) -> Result<()> {
     Ok(())
 }
 
+/// OS の乱数から 32 bit (`sys_random_seed`)。
+fn os_random() -> u32 {
+    let mut bytes = [0u8; 4];
+    if getrandom::fill(&mut bytes).is_err() {
+        // 取れないことはまず無いが、止めずに時刻から作る。
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        return nanos.rotate_left(13) ^ 0x9e37_79b9;
+    }
+    u32::from_le_bytes(bytes)
+}
+
 fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
     linker.func_wrap(
         ENGINE,
@@ -729,6 +740,115 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
                     fit,
                 });
                 Ok(id as i32)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_text_create",
+        |mut caller: Caller<'_, HostState>,
+         canvas: i32,
+         parent: i32,
+         text_ptr: i32,
+         text_len: i32,
+         z_index: i32,
+         x: f32,
+         y: f32,
+         units: i32,
+         size: f32,
+         weight: i32,
+         rgb: i32,
+         font_ptr: i32,
+         font_len: i32,
+         max_width: f32,
+         align: i32|
+         -> Result<i32> {
+            traced(&mut caller, |caller| {
+                let text = read_str(caller, text_ptr, text_len)?;
+                let font = read_str(caller, font_ptr, font_len)?;
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateText {
+                    id,
+                    canvas: canvas as u32,
+                    parent: parent as u32,
+                    text,
+                    z_index,
+                    x,
+                    y,
+                    units,
+                    size,
+                    weight,
+                    rgb,
+                    font,
+                    max_width,
+                    align,
+                });
+                Ok(id as i32)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_video_create",
+        |mut caller: Caller<'_, HostState>,
+         canvas: i32,
+         parent: i32,
+         path_ptr: i32,
+         path_len: i32,
+         z_index: i32,
+         x: f32,
+         y: f32,
+         width: f32,
+         height: f32,
+         alpha: f32,
+         units: i32,
+         fit: i32|
+         -> Result<i32> {
+            traced(&mut caller, |caller| {
+                let path = read_str(caller, path_ptr, path_len)?;
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateVideo {
+                    id,
+                    canvas: canvas as u32,
+                    parent: parent as u32,
+                    path,
+                    z_index,
+                    x,
+                    y,
+                    width,
+                    height,
+                    alpha,
+                    units,
+                    fit,
+                });
+                Ok(id as i32)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_video_add_start",
+        |mut caller: Caller<'_, HostState>, id: i32, after: i32, offset: i32, repeat: i32| {
+            traced(&mut caller, |c| c.data_mut().cast(Syscall::VideoAddStart { id: id as u32, after, offset, repeat }));
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_video_add_stop",
+        |mut caller: Caller<'_, HostState>, id: i32, after: i32| {
+            traced(&mut caller, |c| c.data_mut().cast(Syscall::VideoAddStop { id: id as u32, after }));
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_text_set",
+        |mut caller: Caller<'_, HostState>, id: i32, text_ptr: i32, text_len: i32| -> Result<()> {
+            traced(&mut caller, |caller| {
+                let text = read_str(caller, text_ptr, text_len)?;
+                caller.data_mut().cast(Syscall::SetText { id: id as u32, text });
+                Ok(())
             })
         },
     )?;
@@ -890,6 +1010,129 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
                 });
                 id as i32
             })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_effect_shader_create",
+        |mut caller: Caller<'_, HostState>, object: i32, expr: i32| -> i32 {
+            traced(&mut caller, |caller| {
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateShaderEffect {
+                    id,
+                    object: object as u32,
+                    expr: expr as u32,
+                });
+                id as i32
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_effect_mesh_create",
+        |mut caller: Caller<'_, HostState>, object: i32, expr: i32, cols: i32, rows: i32, mw: f32, mh: f32| -> i32 {
+            traced(&mut caller, |caller| {
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateMeshEffect {
+                    id,
+                    object: object as u32,
+                    expr: expr as u32,
+                    cols,
+                    rows,
+                    margin: [mw, mh],
+                });
+                id as i32
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_effect_shatter_create",
+        |mut caller: Caller<'_, HostState>,
+         object: i32,
+         expr: i32,
+         kind: i32,
+         a: i32,
+         b: i32,
+         seed: f32,
+         mw: f32,
+         mh: f32|
+         -> i32 {
+            traced(&mut caller, |caller| {
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateShatterEffect {
+                    id,
+                    object: object as u32,
+                    expr: expr as u32,
+                    kind,
+                    a,
+                    b,
+                    seed,
+                    margin: [mw, mh],
+                });
+                id as i32
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_effect_shatter_point",
+        |mut caller: Caller<'_, HostState>, effect: i32, polygon: i32, x: f32, y: f32| {
+            traced(&mut caller, |c| {
+                c.data_mut().cast(Syscall::AddShatterPoint { effect: effect as u32, polygon, x, y })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_particles_create",
+        |mut caller: Caller<'_, HostState>,
+         canvas: i32,
+         parent: i32,
+         path_ptr: i32,
+         path_len: i32,
+         z_index: i32,
+         x: f32,
+         y: f32,
+         units: i32,
+         expr: i32,
+         interval: i32,
+         lifetime: i32,
+         emit_for: i32,
+         height: f32|
+         -> Result<i32> {
+            traced(&mut caller, |caller| {
+                let path = read_str(caller, path_ptr, path_len)?;
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateParticles {
+                    id,
+                    canvas: canvas as u32,
+                    parent: parent as u32,
+                    path,
+                    z_index,
+                    x,
+                    y,
+                    units,
+                    expr: expr as u32,
+                    interval,
+                    lifetime,
+                    emit_for,
+                    height,
+                });
+                Ok(id as i32)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_random_seed",
+        |mut caller: Caller<'_, HostState>| -> i32 {
+            // OS の乱数 (エンジンを通さない。決定的でない値なので、エンジンの状態にしない)。
+            traced(&mut caller, |_| os_random() as i32)
         },
     )?;
     linker.func_wrap(

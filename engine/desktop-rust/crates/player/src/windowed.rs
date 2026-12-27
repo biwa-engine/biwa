@@ -12,6 +12,7 @@
 //! 縦横比を保って拡大・縮小する。余りは黒い帯 (レターボックス)。ウィンドウの大きさや全画面のモニタの
 //! 比が違っても、レイアウトは変わらない。ウィンドウの縦横比も、できる OS (Windows / macOS) では固定する。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -23,6 +24,7 @@ use biwa_player_core::image::{DecodedImage, ImageHandle};
 use biwa_player_audio_decode::SoundLoader;
 use biwa_player_audio_kira::AudioOutput;
 use biwa_player_image::ImageLoader;
+use biwa_player_video::VideoStream;
 use biwa_player_layout::TaffyLayouter;
 use biwa_player_platform::{App, Event, Flow, Waker, WheelUnit, Window, WindowOptions, WindowSize};
 use biwa_player_render::{FrameStatus, Renderer};
@@ -93,6 +95,8 @@ struct Player {
     audio: AudioOutput,
     /// 読めたが、描画の準備 (ウィンドウ) の前に届いた画像。
     unuploaded: Vec<(ImageHandle, DecodedImage)>,
+    /// 開いた動画 (絵を書き込むテクスチャの番号ごと)。
+    videos: HashMap<ImageHandle, VideoStream>,
     engine: Engine,
     text: TextSystem,
     layouter: TaffyLayouter,
@@ -134,6 +138,7 @@ impl Player {
             sounds: None,
             audio: AudioOutput::new(),
             unuploaded: Vec::new(),
+            videos: HashMap::new(),
             engine: Engine::new(),
             text: TextSystem::new(),
             layouter: TaffyLayouter::new(),
@@ -159,6 +164,7 @@ impl Player {
         self.audio = AudioOutput::new();
         self.pending = None;
         self.unuploaded.clear();
+        self.videos.clear();
         self.last_tick = None;
         // 画像の番号はエンジンごとに 1 から振り直すので、前のテクスチャは捨てる。
         self.engine = Engine::new();
@@ -258,6 +264,7 @@ impl Player {
                     }
                     self.request_images();
                     self.request_sounds();
+                    self.request_videos();
                     self.flush_audio();
                 }
                 VmEvent::Call(call, reply) => {
@@ -335,6 +342,57 @@ impl Player {
         }
     }
 
+    /// エンジンの動画の読み込みの依頼で、動画を開く (絵は裏のスレッドが作る)。
+    fn request_videos(&mut self) {
+        for request in self.engine.take_video_requests() {
+            match &self.game.assets {
+                Some(dir) => {
+                    let waker = self.waker.clone();
+                    let stream = VideoStream::open(dir.join(&request.path), move || waker.wake());
+                    self.videos.insert(request.image, stream);
+                }
+                None => self.engine.video_loaded(request.image, None),
+            }
+        }
+    }
+
+    /// 開けた動画の大きさと長さをエンジンに渡し、届いた絵を描画に上げる。
+    fn drain_videos(&mut self) {
+        let mut any = false;
+        for (image, stream) in &self.videos {
+            if let Some(result) = stream.take_opened() {
+                any = true;
+                match result {
+                    Ok(info) => self.engine.video_loaded(*image, Some((info.width, info.height, info.duration))),
+                    Err(e) => {
+                        eprintln!("[biwa] {e}");
+                        self.engine.video_loaded(*image, None);
+                    }
+                }
+            }
+            if let Some(frame) = stream.take_frame()
+                && let Some(renderer) = &mut self.renderer
+            {
+                renderer.update_image(*image, &frame);
+                any = true;
+            }
+        }
+        if any {
+            self.request_redraw();
+        }
+    }
+
+    /// 今見せる時刻を動画に伝える。消えた動画は閉じる。
+    fn seek_videos(&mut self) {
+        let times = self.engine.video_times();
+        self.videos.retain(|image, _| times.iter().any(|(i, _)| i == image));
+        for (image, time) in times {
+            if let Some(stream) = self.videos.get(&image) {
+                stream.set_time(time);
+            }
+        }
+    }
+
     /// 読めた画像を、エンジン (大きさ) と描画 (テクスチャ) に渡す。
     fn drain_images(&mut self) {
         while let Some((image, result)) = self.images.as_ref().and_then(ImageLoader::try_recv) {
@@ -371,6 +429,8 @@ impl Player {
             self.engine.update(step.as_secs_f32() * 1000.0);
         }
         self.flush_audio();
+        self.seek_videos();
+        self.drain_videos();
         self.last_tick = self.engine.is_animating().then_some(now);
         self.settle_call();
 
@@ -432,6 +492,7 @@ impl App for Player {
         self.window = Some(window);
         self.drain_images();
         self.drain_sounds();
+        self.drain_videos();
         let flow = self.drain_vm();
         // 最初のフレームは描き直しの知らせを待たずに描く。Windows は隠したまま作ったウィンドウをここで見せる
         // (隠れているウィンドウには描き直しの知らせが来ないことがある)。
@@ -501,6 +562,7 @@ impl App for Player {
                 }
                 self.drain_images();
                 self.drain_sounds();
+                self.drain_videos();
                 return self.drain_vm();
             }
             // F5。開発モードのときだけ読み直す。

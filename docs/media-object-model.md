@@ -1,4 +1,4 @@
-# canvas のオブジェクト・効果・マスク・アニメーション・転換 (ABI 13)
+# canvas のオブジェクト・効果・マスク・アニメーション・転換 (ABI 17)
 
 canvas (UI Element `Canvas` の中の描画領域) に置くもの、それを時間で動かす仕組み、画面の転換の取り決め。
 ネイティブ (`engine/desktop-rust/crates/core/src/canvas.rs`・`effect.rs`・`animation.rs`・`expr.rs`、描画は `crates/render`) と
@@ -9,6 +9,10 @@ std の境界は `library/std/src/game/runtime/canvas.biwa`。
 ABI 11 までは、1 つのパラメータに活性な遷移の区間が 1 つだけの形だった (同じパラメータに移動と揺れを重ねられず、
 アニメーションを名指しで止められなかった)。それより前の経緯は `docs/media-syscall-wasm.md` にある。
 ABI 13 でグループの単位・大きさの決め方・効果・マスク・高度な合成・グループの転換を足し、合成を sRGB の値に揃えた。
+ABI 14 でピクセルの式 (式から shader を作る効果) と、OS の乱数の種を足した。
+ABI 15 でメッシュ・破片の効果とパーティクルを足し、式の根の命令を `Pack(n)` (出す数を `value` で決める) にした。
+ABI 16 で回転の残り 2 軸 (phi / psi)・グループの perspective・せん断を足した (「パラメータ」と「奥行き」の節)。
+ABI 17 で canvas の文字と動画を足した (「文字」と「動画」の節)。
 
 ## 座標
 
@@ -89,11 +93,137 @@ sys_canvas_effect_delete(e)
 | 1〜7 | grayscale・sepia・saturate・hue-rotate (度)・invert・brightness・contrast | 0: 強さ |
 | 10 | ぼかし (ガウス) | 0: 横の標準偏差、1: 縦の標準偏差 (canvas の単位) |
 | 11 | モザイク | 0: ブロックの幅、1: 高さ (canvas の単位)。格子は物体の軸の点に揃う |
+| 12 | ピクセルの式 | 0..15: 式の `Param` が読む (初めは 0)。作るのは `sys_canvas_effect_shader_create` (下の節) |
+| 13 | メッシュ | 12 と同じ。作るのは `sys_canvas_effect_mesh_create` (「メッシュと破片」の節) |
+| 14 | 破片 | 12 と同じ。作るのは `sys_canvas_effect_shatter_create` |
 
 - 色の効果は CSS の filter 関数 (Filter Effects Module Level 1) と同じ行列で、乗算済みアルファを外してから掛ける。
 - 長さは物体の中の長さで、物体と一緒に拡大される。
 - パラメータは `sys_canvas_animation_attach(e, param, ...)` で動かせる (id に効果を渡す)。
 - 行列は `crates/core/src/effect.rs` / `effects.ts`、shader は `crates/render/src/effects.wgsl` / `EffectFilters.ts`。
+
+## ピクセルの式
+
+```
+e = sys_canvas_animation_create_expression()           // アニメーションの式と同じ番号と命令
+sys_canvas_animation_push_expression(e, op, value)     // r・g・b・a の式を順に積み、最後に Pack(4)
+id = sys_canvas_effect_shader_create(object, e)        // 式を使い切って効果にする
+```
+
+- 出すピクセルごとの色 (sRGB の値、0〜1、乗算済みアルファではない) を決める式。`U` / `V` は今のピクセルの物体の中の位置
+  (`Ox` / `Oy` と同じ: 箱の中心 0・端 ±50・v は上が正)、`Sample(ch)` は位置 (x, y) の元の絵の成分 (逆写像。描いた範囲の外は透明)。
+  `Time` は効果を足してからの ms、`Param(i)` は効果のパラメータ。`Progress` / `From` は使えない。
+- runtime は式を DAG にして同じ形の部分式を 1 つにまとめ、今のピクセルに依らない極大の部分式 (定数・時間・パラメータ) を
+  **スロット**にする。スロットは毎フレーム CPU が 64 bit で求めて uniform で渡す (時間が長くなっても sin の精度が落ちない)。
+  依る部分だけを shader (ネイティブ WGSL・Web GLSL) にし、生成した文を鍵にして使い回す (定数だけが違う式は同じ shader)。
+  スロットは 64 個まで。
+- 生成は `crates/core/src/shader.rs` / `engine/nodejs/src/engine/canvas/shadergen.ts`。数でない結果は 0 にし、色は 0〜1 に収める。
+
+### 式の命令 (ABI 14 で足したもの)
+
+| 番号 | 命令 | 取り出す数 |
+| --- | --- | --- |
+| 4 / 5 | u・v (ピクセルの式だけ) | 0 |
+| 6 | param (`value` が番号 0〜15。ピクセルの式だけ) | 0 |
+| 32 / 33 | hash(x, y, seed)・noise(x, y, seed) (0〜1。格子の点 `floor` と種から決まる。どの文脈でも) | 3 |
+| 60 | sample (`value` が成分 0 r・1 g・2 b・3 a。x, y を取り出す。ピクセルの式だけ) | 2 |
+| 70 | pack (`value` 個の出す値をまとめる。0 は 4 とみなす。式の根だけ。ABI 14 では pack4 だった) | `value` |
+
+hash は lowbias32 の撹拌で、CPU (`expr.rs` / `expr.ts`) と shader で同じ値になる。
+
+## メッシュと破片
+
+```
+id = sys_canvas_effect_mesh_create(object, e, cols, rows, margin_w, margin_h)
+id = sys_canvas_effect_shatter_create(object, e, kind, a, b, seed, margin_w, margin_h)
+sys_canvas_effect_shatter_point(id, polygon, x, y)    // kind 3 (決めた多角形) の多角形 polygon に頂点を足す
+```
+
+どちらも効果の列の 1 段で、前の段までの絵を三角形に貼って動かし、同じ大きさのテクスチャに描く。式は頂点ごとに GPU で求める
+(「ピクセルの式」と同じ生成で、頂点の shader になる。スロットも同じ)。`margin_w` / `margin_h` (canvas の単位) は描く範囲を
+物体の外へ広げる幅で、外へ動いた頂点も描けるようにする (ぼかしの広がりと同じ扱い)。
+
+- **メッシュ** (`e` の根は `Pack(2)`): 物体を格子に分け、各頂点 (`U`, `V`) を出した位置 (x, y。`Ox` / `Oy` と同じ単位) へ動かす。
+  絵は元の位置のものを貼る。`cols` / `rows` が 0 なら格子はテクスチャの 16 px ごと (1〜128)、正ならその数 (128 まで)。
+- **破片** (`e` の根は `Pack(5)`): 物体を破片に分け、破片ごとに (ずれ x, ずれ y, 回転 [度・反時計回り], 拡大率, 不透明度 0〜1) を出す。
+  回転と拡大は破片の中心のまわりに掛かる。変数は `U` / `V` (頂点の静止した位置)・`Index` (破片の番号)・`CenterX` / `CenterY`
+  (破片の中心)。`kind` は 0 格子 (`a` 列 × `b` 行、64 まで)・1 三角形 (格子の各長方形を 2 つに)・2 ボロノイ (`a` 個の点、512 まで。
+  点は `hash(i, 1, seed)` / `hash(i, 2, seed)` で置く)・3 決めた多角形 (凸でなくてよい。耳切りで三角形にする)。
+  分けるのは作るとき (と頂点を足したとき) の 1 度だけで、規則は `crates/core/src/shards.rs` / `engine/nodejs/src/engine/canvas/shards.ts`。
+
+## パーティクル
+
+```
+id = sys_canvas_particles_create(canvas, parent, path, z_index, x, y, units, e, interval, lifetime, emit_for, height)
+```
+
+発生源は位置・不透明度・回転・拡大率を持つ物体で (箱は大きさ 0 の点)、ほかの物体と同じく動かせる。粒は画像 `path` の四角形で、
+高さ `height` (canvas の単位。幅は画像の縦横比)。`interval` [ms] ごとに 1 つ生まれ、`lifetime` [ms] で消える。`emit_for` [ms] の
+間だけ生み、負ならずっと生む。
+
+- 粒ごとの状態は持たない。粒の数 `ceil(lifetime / interval)` (4096 まで) のインスタンスを毎フレーム描き、インスタンス `j` は今の
+  周期の中の時刻から自分の番号と年齢を求める。同じ時刻なら必ず同じ絵になる (飛ばし・セーブ・ロードでずれない)。
+- `e` の根は `Pack(5)`: (x, y [canvas の単位、発生源から], 拡大率, 回転 [度], 不透明度 0〜1)。変数は `Index` (生まれた順の通し番号)・
+  `Age` (生まれてからの ms)・`Life` (寿命の中の進み具合 0〜1)・`Time` (置いてからの ms)・`Param(i)`。
+- 式のパラメータ 0..15 は物体のパラメータ 32..47 で (段 D で足す物体のパラメータと重ならないよう、間を空けてある)、`sys_canvas_param_set` / `sys_canvas_animation_attach` で動かす。
+- 粒は発生源の箱に入らない (広がりは式で決まるため)。発生源やそれを含む Auto のグループに効果を掛けると、描く範囲は箱の大きさに
+  なって粒が切れる。効果を掛けるなら大きさを決めたグループ (`sized_group`) に入れる。
+
+### 式の命令 (ABI 15 で足したもの)
+
+| 番号 | 命令 | 使える文脈 |
+| --- | --- | --- |
+| 80 | index (破片・粒の番号) | 破片・パーティクル |
+| 81 / 82 | center_x・center_y (破片の中心) | 破片 |
+| 83 / 84 | age (ms)・life (0〜1) | パーティクル |
+
+`U` / `V` はピクセル・メッシュ・破片、`Sample` はピクセルの式だけで使える。
+
+## 文字
+
+```
+id = sys_canvas_text_create(canvas, parent, text, z_index, x, y, units, size, weight, rgb, font, max_width, align)
+sys_canvas_text_set(id, text)       // 文字列を変える (書式はそのまま)
+```
+
+- `size` は文字の大きさ (canvas の高さの単位)、`weight` は 100〜900、`rgb` は 0xRRGGBB、`font` は `sys_message_push_text` と同じ
+  形式の候補の列 (空なら既定)、`max_width` は折り返す幅 (canvas の幅の単位。負なら折り返さない)、`align` は 0 左・1 中央・2 右。
+  不透明度は物体の alpha (std は色の alpha をそこに入れる)。
+- 箱は整形した文字の大きさで (w / h は使わない。大きさを変えるなら `size` か拡大率で)、描く前に今の canvas の単位で測り直す。
+  位置は軸 (既定は中央) を指す。揃えは箱 (いちばん長い行の幅) の中の揃え。
+- 文字の外は透明な画像と同じで、効果・マスク・合成・アニメーション・回転の残り 2 軸を画像と同じに掛けられる。
+  ネイティブは文字の物体をいつもテクスチャに描き (グリフは画面に平行な矩形でしか描けないため)、UI と同じ整形器
+  (parley。禁則つき) で、画面の上の拡大率に合わせた大きさで整形する。Web は PixiJS の Text (canvas 2D の文字) で描くので、
+  折り返しの位置は少し違うことがある。縁取り・影・ルビは Message Subsystem と一緒に後で入れる。
+
+## 動画
+
+```
+id = sys_canvas_video_create(canvas, parent, path, z_index, x, y, w, h, alpha, units, fit)   // まだ流れない
+sys_canvas_video_add_start(id, after, offset, repeat)    // 次の発火から after ms 後に、offset ms の位置から repeat 回 (0 ならずっと)
+sys_canvas_video_add_stop(id, after)                     // その絵で止まる
+```
+
+- 形式は WebM。ネイティブは AV1 だけを読み (rav1d。`crates/video`)、VP9 は誤りにする (libvpx の同梱は後で)。Web は
+  `<video>` なので、ブラウザが読める AV1 / VP9 を読む。音は Opus。迷ったら AV1 + Opus にする。
+- 大きさの決め方は画像と同じ (w / h が負なら絵の大きさから、`fit` は Contain)。絵の大きさが分かるまで描かない。
+  流す前は 1 枚目を、終わったら (止めたら) その絵を見せる。
+- 時刻を決めるのはエンジン (ネイティブ `crates/core/src/video.rs`、Web `engine/nodejs/src/engine/canvas/Videos.ts`。同じ規則)。
+  開始と停止は音と同じく積んで、`sys_timeline_fire` で一斉に始まる。時計はエンジン時計で、ループは終わりで頭へ戻る。
+  有限の再生 (`repeat` ≥ 1) を sync で始めたら、終わるまで sync の待ちに加わり (長さが分かるまでは終わっていない)、
+  クリックで終わりへ飛ぶ (終わりの絵になる)。
+- ネイティブは動画ごとの裏のスレッドで、エンジンが決めた時刻の絵を復号して RGBA にし、同じテクスチャに書き直す。前へは順に、
+  戻るとき (ループ) と 2 秒より先へ飛ぶときはキーフレームまで戻って復号する。Web は音を消した `<video>` を、エンジンの時刻から
+  0.2 秒以上ずれたら合わせ直す (エンジン時計が止まっている間は止める)。
+- **音は同じファイルを音として鳴らす**。std の `CanvasVideo` は、置くときに同じパスの SoundObject を `video` バスに作り、
+  絵と同じ時に開始・停止を積む (同じ発火で始まる)。ネイティブの音のデコードは WebM の Opus も読む (`crates/audio-decode`)。
+  セーブ・ロードでシーク位置を戻すのは音と一緒に後で入れる。
+
+## 乱数の種
+
+`sys_random_seed() -> i32` は OS の乱数から 32 bit を返す (ネイティブは getrandom、Web は Worker の中で crypto.getRandomValues。
+エンジンの状態は変えない)。std の `random::Random` (ChaCha20) が鍵を作るのに使う。ゲームの乱数 (`Game::random`) の状態は
+scene の始まりの値 (`GameBase`) と一緒にセーブに入り、ロードの早送りで同じ列が出直す。
 
 ## マスク
 
@@ -115,9 +245,29 @@ sys_canvas_effect_delete(e)
 | 6 / 7 | anchor_x / anchor_y | 軸。オブジェクトの中の位置で、中央 0・左端 (下端) -50・右端 (上端) 50 |
 | 8 / 9 | scale_x / scale_y | 拡大率 (1 が等倍)。軸のまわり |
 | 10 / 11 | mask_progress / mask_vague | マスクだけ。rule / wipe の進み具合とぼかし |
+| 12 | phi | 横の軸 (x 軸) のまわりの回転 [度]。正で上端が手前へ倒れる |
+| 13 | psi | 縦の軸 (y 軸) のまわりの回転 [度]。正で右端が奥へ行く |
+| 14 / 15 | shear_x / shear_y | せん断 [度]。`x' = x + tan(a) y` (正で上が右へ)・`y' = y + tan(b) x` (正で右が上へ)。89 度まで |
+| 16 | perspective | グループだけ。視点の距離 (canvas の高さの 1/100 が 1。既定 200)。0 以下なら奥行きを付けない |
+| 32..47 | (パーティクルの式のパラメータ) | パーティクルの発生源だけ (「パーティクル」の節) |
 
-変換は `T(位置) · R(theta) · S(拡大率) · T(-軸)` (CSS の transform-origin、After Effects の anchor point と同じ)。
+変換は `T(位置) · Rz(theta) · Rx(phi) · Ry(psi) · Sh(shear) · S(拡大率) · T(-軸)` (CSS の transform-origin、After Effects の
+anchor point と同じ)。向きは x 右・y 上・z 手前の右手系で、theta (z のまわり、反時計回りが正) と同じ規則。
 軸の違う動きを重ねたいときは、グループに入れてグループにも変換を持たせる。
+
+### 奥行き (perspective)
+
+- phi / psi で傾いた物体は、親 (グループ、根なら canvas) の perspective で親の平面に写る (CSS の親の `perspective` と同じ)。
+  視点は親の箱の中心の正面、距離 d [px] で、点 (X, Y, Z) は `o + (P - o) d / (d - Z)` に写る。根の距離は既定の 200 で固定
+  (変えたいときはグループに入れる)。グループの既定も 200 (立ち絵のグループの中でも遠近が付くように)。
+- 平らな物体の点だけを写すので、親の中への変換は 3x3 の射影 (homography) になる。グループの境目では中身を平らに潰す
+  (CSS の `transform-style: flat`): 子はグループの平面に写り、グループの平面がまた親に写る (3x3 の掛け算)。
+  前後は奥行きで並べ替えず z_index のまま。見る人の後ろへ回った所は描かない (GPU の clip)。
+- Auto の箱 (子の外接矩形) は奥行きを入れない平行投影で求める (視点が箱の中心にあるので、入れると循環する)。
+- ネイティブは 3x3 をそのまま掛け合わせ、`DrawItem` の `perspective` (射影の行) で頂点 shader に渡す (w を出すので
+  テクスチャは透視補正で貼られる)。Web は PixiJS の Container が射影を合成できないので、親の中への変換が射影の物体を
+  テクスチャに描いて射影の四角形 (`ProjectiveQuad.ts`) で貼る。見え方は同じ。テクスチャの解像度は箱の角での最大の拡大率に合わせる。
+- パーティクルの発生源は箱を持たないので、発生源の点での線形近似で置く。
 
 ## アニメーション
 
@@ -206,5 +356,4 @@ sys_canvas_group_transition_add(group, kind, rule_path, param, duration)
 
 ## 残り
 
-- ピクセルの変形・式からシェーダを作る (段 B)、メッシュ・破片・パーティクル (段 C)。
-- 残りの回転 2 軸と perspective・せん断 (段 D)、canvas 上の文字・動画 (段 E)、`preload`。
+- 動画の VP9 (ネイティブ)、文字の縁取り・影・ルビ、`preload`。

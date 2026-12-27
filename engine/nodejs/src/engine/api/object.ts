@@ -3,7 +3,7 @@ import { markSyncStarted } from "./event";
 import { fastForward, isSkipping } from "./skip";
 
 /**
- * canvas の syscall の実装 (ABI 13)。
+ * canvas の syscall の実装 (ABI 17)。
  *
  * `vm/wasm/host.ts` がこれを呼ぶ。オブジェクトの id・式の番号・アニメーションのハンドルは Worker が採番して渡す
  * (メインスレッドと往復せずに戻り値を返すため。`contract.ts` の `alloc`)。
@@ -109,6 +109,119 @@ export function setParam(id: number, param: number, value: number): void {
 /** 効果を物体の列の末尾に足す。 */
 export function createEffect(id: number, object: number, kind: number, p0: number, p1: number, p2: number, p3: number): void {
   engine().objects.createEffect(id, object, kind, [p0, p1, p2, p3]);
+}
+
+/** ピクセルの式の効果を足す。`expr` は色の式 (根が色にまとめる命令) で、ここで使い切る。 */
+export function createShaderEffect(id: number, object: number, expr: number): void {
+  engine().objects.createShaderEffect(id, object, expr);
+}
+
+/** メッシュの効果を足す。`expr` は頂点の位置 (根が 2 つにまとめる命令)。`cols` / `rows` が 0 なら格子は自動。 */
+export function createMeshEffect(
+  id: number,
+  object: number,
+  expr: number,
+  cols: number,
+  rows: number,
+  mw: number,
+  mh: number,
+): void {
+  engine().objects.createMeshEffect(id, object, expr, cols, rows, [mw, mh]);
+}
+
+/** 破片の効果を足す。`kind` は 0 格子・1 三角形・2 ボロノイ・3 決めた多角形 (`a` / `b` は列・行か点の数)。 */
+export function createShatterEffect(
+  id: number,
+  object: number,
+  expr: number,
+  kind: number,
+  a: number,
+  b: number,
+  seed: number,
+  mw: number,
+  mh: number,
+): void {
+  engine().objects.createShatterEffect(id, object, expr, kind, a, b, seed, [mw, mh]);
+}
+
+/** 決めた多角形の破片 `polygon` に頂点を足す。 */
+export function addShatterPoint(effect: number, polygon: number, x: number, y: number): void {
+  engine().objects.addShatterPoint(effect, polygon, x, y);
+}
+
+/** パーティクルの発生源を置く。`expr` は粒の位置・拡大率・回転・不透明度 (根が 5 つにまとめる命令)。`emitFor` が負ならずっと生む。 */
+export function createParticles(
+  id: number,
+  canvasId: number,
+  parent: number,
+  path: string,
+  zIndex: number,
+  x: number,
+  y: number,
+  units: number,
+  expr: number,
+  interval: number,
+  lifetime: number,
+  emitFor: number,
+  height: number,
+): void {
+  engine().objects.createParticles(id, canvasId, parent, path, zIndex, x, y, units, expr, [interval, lifetime, emitFor], height);
+}
+
+/**
+ * 文字を置く。`size` は文字の大きさ (canvas の高さの単位)、`maxWidth` は折り返す幅 (canvas の幅の単位。負なら折り返さない)、
+ * `align` は 0 左・1 中央・2 右、`font` は `sys_message_push_text` と同じ形式 (空なら既定)。
+ */
+export function createText(
+  id: number,
+  canvasId: number,
+  parent: number,
+  text: string,
+  zIndex: number,
+  x: number,
+  y: number,
+  units: number,
+  size: number,
+  weight: number,
+  rgb: number,
+  font: string,
+  maxWidth: number,
+  align: number,
+): void {
+  engine().objects.createText(id, canvasId, parent, text, zIndex, x, y, units, { size, weight, rgb, font, maxWidth, align });
+}
+
+/** 動画を置く (まだ流れない)。音は std が同じファイルを `video` バスの音として鳴らす。 */
+export function createVideo(
+  id: number,
+  canvasId: number,
+  parent: number,
+  path: string,
+  zIndex: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  alpha: number,
+  units: number,
+  fit: number,
+): void {
+  engine().objects.createVideo(id, canvasId, parent, path, zIndex, [x, y, w, h, alpha, 0], units, fit);
+}
+
+/** 動画の開始を積む (次の発火で始まる)。`offset` [ms] から `repeat` 回 (0 ならずっと)。 */
+export function videoAddStart(id: number, after: number, offset: number, repeat: number): void {
+  engine().objects.videoAddStart(id, after, offset, repeat);
+}
+
+/** 動画の停止を積む。 */
+export function videoAddStop(id: number, after: number): void {
+  engine().objects.videoAddStop(id, after);
+}
+
+/** 文字の物体の文字列を変える。 */
+export function setText(id: number, text: string): void {
+  engine().objects.setText(id, text);
 }
 
 /** 効果を外す。 */

@@ -27,7 +27,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use biwa_player_core::draw::{Blend, DrawItem, DrawList, FilterOp, MaskMode, TransitionKind};
+use biwa_player_core::draw::{Blend, DrawItem, DrawList, FilterOp, MaskMode, ShaderSource, TransitionKind};
 use biwa_player_core::geometry::{Color, Rect};
 use biwa_player_core::image::{DecodedImage, ImageHandle};
 use biwa_player_core::text::GlyphRasterizer;
@@ -91,6 +91,8 @@ struct Instance {
     border: f32,
     /// 角丸の枠の中心と半分の大きさ (cx, cy, hw, hh。インスタンスの中心と同じ座標)。半径も枠も 0 なら使わない。
     mask: [f32; 4],
+    /// 射影の行 (g, h, i)。`DrawItem::Image` の `perspective` (アフィンなら 0, 0, 1)。
+    persp: [f32; 3],
 }
 
 const MODE_FILL: u32 = 0;
@@ -100,6 +102,7 @@ const MODE_IMAGE: u32 = 2;
 const MODE_LAYER: u32 = 3;
 
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+const NO_PERSPECTIVE: [f32; 3] = [0.0, 0.0, 1.0];
 
 /// 転換のシェーダの `Params` と同じ並び。
 #[repr(C)]
@@ -111,6 +114,15 @@ struct TransitionParams {
     param: f32,
     alpha: f32,
 }
+
+/// ピクセルの式の shader の uniform の数 (箱 4 つ・スロット 64 個。`core::shader` の `Params`)。
+const PROGRAM_UNIFORMS: usize = 68;
+
+/// メッシュ・破片の shader の uniform の数 (箱 4・(幅, 高さ, 列, 行) 4・スロット 64)。
+const GEOMETRY_UNIFORMS: usize = 72;
+
+/// パーティクルの shader の uniform の数 (m0・m1・e0・e1・e2 の 20・スロット 64)。
+const PARTICLE_UNIFORMS: usize = 84;
 
 /// 効果のシェーダ (`effects.wgsl`) の `Params` と同じ並び。
 #[repr(C)]
@@ -127,9 +139,18 @@ struct BlendParams {
     center: [f32; 2],
     size: [f32; 2],
     xform: [f32; 4],
+    /// 射影の行 (g, h, i, -)。
+    persp: [f32; 4],
     mode: u32,
     alpha: f32,
     _pad: [f32; 2],
+}
+
+/// 上げた画像 1 枚 (動画の絵は同じテクスチャに書き直す)。
+struct GpuImage {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    group: wgpu::BindGroup,
 }
 
 /// 描画の呼び出しが使うテクスチャ。
@@ -159,6 +180,14 @@ enum Command {
         rule: Option<ImageHandle>,
         params: TransitionParams,
     },
+    /// パーティクル (粒 `count` 個)。
+    Particles {
+        image: ImageHandle,
+        key: u64,
+        blend: Blend,
+        uniforms: Vec<f32>,
+        count: u32,
+    },
     /// 高度な合成: 描く先の今の中身を写してから、`layer` を混ぜて書き込む。
     Advanced {
         layer: u32,
@@ -185,6 +214,39 @@ enum Step {
         kind: EffectShader,
         params: EffectParams,
     },
+    /// メッシュ・破片の式の shader (頂点を動かして `src` を貼る)。`uniforms` は 72 個。
+    Geometry {
+        src: u32,
+        dst: u32,
+        key: u64,
+        uniforms: Vec<f32>,
+        shape: GeometryShape,
+    },
+    /// ピクセルの式の shader (`core::shader` が生成した WGSL)。`uniforms` は箱 4 つ・スロット 64 個。
+    Program {
+        src: u32,
+        dst: u32,
+        key: u64,
+        uniforms: Vec<f32>,
+    },
+}
+
+/// メッシュ・破片の頂点。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GeometryShape {
+    /// `cols` × `rows` の格子。
+    Mesh { cols: u32, rows: u32 },
+    /// 破片の頂点の列 (`DrawList::geometries` の鍵)。
+    Shatter { geometry: u64 },
+}
+
+/// 式から作る shader の使い方 (パイプラインの作り方が違う)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ProgramUse {
+    Pixel,
+    Mesh,
+    Shard,
+    Particle(Blend),
 }
 
 /// `effects.wgsl` の入口。
@@ -225,6 +287,13 @@ pub struct Renderer {
     pipelines: HashMap<Blend, wgpu::RenderPipeline>,
     transition_pipeline: wgpu::RenderPipeline,
     effect_pipelines: HashMap<EffectShader, wgpu::RenderPipeline>,
+    /// 式から作った shader のパイプライン (鍵は `ShaderSource::key` と使い方)。作れなかったものは `None`。
+    program_pipelines: HashMap<(u64, ProgramUse), Option<wgpu::RenderPipeline>>,
+    /// パーティクルの shader の引数の形 (uniform・粒の画像・sampler)。
+    particle_layout: wgpu::BindGroupLayout,
+    /// メッシュの格子の頂点 (大きさごと) と、破片の頂点 (鍵ごと)。値は (バッファ, 頂点の数)。
+    grid_buffers: HashMap<(u32, u32), (wgpu::Buffer, u32)>,
+    shard_buffers: HashMap<u64, (wgpu::Buffer, u32)>,
     advanced_pipeline: wgpu::RenderPipeline,
     globals_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
@@ -235,7 +304,7 @@ pub struct Renderer {
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
     atlas_bind_group: wgpu::BindGroup,
-    images: HashMap<ImageHandle, (wgpu::TextureView, wgpu::BindGroup)>,
+    images: HashMap<ImageHandle, GpuImage>,
     /// ルール画像が無いときに代わりに使う 1x1 の白。
     blank: wgpu::TextureView,
     /// ワイプのマスクの横のグラデーション (左が黒、右が白)。
@@ -439,7 +508,8 @@ impl Renderer {
         let effect_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("biwa effect"),
             entries: &[
-                uniform(0, wgpu::ShaderStages::FRAGMENT),
+                // メッシュ・破片の頂点 shader も読む。
+                uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 texture(1),
                 texture(2),
                 sampler_entry(3),
@@ -452,6 +522,23 @@ impl Renderer {
                 texture(1),
                 texture(2),
                 sampler_entry(3),
+            ],
+        });
+        let particle_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("biwa particles"),
+            entries: &[
+                uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                sampler_entry(2),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -473,7 +560,7 @@ impl Renderer {
                         step_mode: wgpu::VertexStepMode::Instance,
                         attributes: &wgpu::vertex_attr_array![
                             0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Uint32, 5 => Float32x4,
-                            6 => Float32x4, 7 => Float32, 8 => Float32x4
+                            6 => Float32x4, 7 => Float32, 8 => Float32x4, 9 => Float32x3
                         ],
                     })],
                 },
@@ -625,6 +712,10 @@ impl Renderer {
             pipelines,
             transition_pipeline,
             effect_pipelines,
+            program_pipelines: HashMap::new(),
+            particle_layout,
+            grid_buffers: HashMap::new(),
+            shard_buffers: HashMap::new(),
             advanced_pipeline,
             globals_layout,
             texture_layout,
@@ -707,7 +798,35 @@ impl Renderer {
             &self.sampler,
             "biwa image",
         );
-        self.images.insert(image, (view, group));
+        self.images.insert(image, GpuImage { texture, view, group });
+    }
+
+    /// 画像を差し替える (動画の新しい絵)。大きさが同じなら今のテクスチャに書き込み、違えば作り直す。
+    pub fn update_image(&mut self, image: ImageHandle, decoded: &DecodedImage) {
+        let Some(gpu) = self.images.get(&image) else {
+            self.upload_image(image, decoded);
+            return;
+        };
+        let size = gpu.texture.size();
+        if size.width != decoded.width || size.height != decoded.height || decoded.width == 0 || decoded.height == 0 {
+            self.upload_image(image, decoded);
+            return;
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &gpu.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &decoded.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(decoded.width * 4),
+                rows_per_image: Some(decoded.height),
+            },
+            size,
+        );
     }
 
     /// 読み込んだ画像のテクスチャを全部捨てる (ゲームをやり直すとき。画像の番号が振り直されるため)。
@@ -842,6 +961,7 @@ impl Renderer {
             color: rgba(list.clear),
             mode: MODE_FILL,
             xform: IDENTITY,
+            persp: NO_PERSPECTIVE,
             radius: [0.0; 4],
             mask: [0.0; 4],
             border: 0.0,
@@ -869,8 +989,10 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("biwa frame"),
             });
-        // テクスチャを用意し、画面より先に、描き終わった順に描く。
+        // テクスチャと shader を用意し、画面より先に、描き終わった順に描く。
         self.prepare_layers(&steps);
+        self.prepare_programs(&list.shaders, &steps, &surface_pass);
+        self.prepare_geometries(&list.geometries, &steps);
         for step in &steps {
             match step {
                 Step::Layer { layer, pass, .. } => {
@@ -889,6 +1011,19 @@ impl Renderer {
                     kind,
                     params,
                 } => self.run_effect(&mut encoder, *src, *aux, *dst, *kind, params),
+                Step::Program {
+                    src,
+                    dst,
+                    key,
+                    uniforms,
+                } => self.run_program(&mut encoder, *src, *dst, *key, uniforms),
+                Step::Geometry {
+                    src,
+                    dst,
+                    key,
+                    uniforms,
+                    shape,
+                } => self.run_geometry(&mut encoder, *src, *dst, *key, uniforms, *shape),
             }
         }
 
@@ -914,7 +1049,7 @@ impl Renderer {
             .iter()
             .map(|s| match s {
                 Step::Layer { layer, .. } => *layer,
-                Step::Effect { dst, .. } => *dst,
+                Step::Effect { dst, .. } | Step::Program { dst, .. } | Step::Geometry { dst, .. } => *dst,
             })
             .collect();
         self.layers.retain(|l, _| used.contains(l));
@@ -963,6 +1098,13 @@ impl Renderer {
                     _ => None,
                 })
                 .collect();
+            let particles: Vec<Option<wgpu::BindGroup>> = segment
+                .iter()
+                .filter_map(|c| match c {
+                    Command::Particles { image, uniforms, .. } => Some(self.particle_group(*image, uniforms)),
+                    _ => None,
+                })
+                .collect();
             {
                 let mut pass = begin_pass(encoder, view, load);
                 if let Some(area) = area {
@@ -977,6 +1119,7 @@ impl Renderer {
                     area,
                     &mut clip,
                     &mut transitions.iter(),
+                    &mut particles.iter(),
                 );
             }
             load = wgpu::LoadOp::Load;
@@ -990,6 +1133,7 @@ impl Renderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_segment<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
@@ -998,6 +1142,7 @@ impl Renderer {
         area: Option<(u32, u32, u32, u32)>,
         clip: &mut Option<Rect>,
         transitions: &mut dyn Iterator<Item = &'a wgpu::BindGroup>,
+        particles: &mut dyn Iterator<Item = &'a Option<wgpu::BindGroup>>,
     ) {
         pass.set_bind_group(0, globals, &[]);
         for command in commands {
@@ -1009,7 +1154,7 @@ impl Renderer {
                 } => {
                     let group = match binding {
                         Binding::Atlas => &self.atlas_bind_group,
-                        Binding::Image(image) => &self.images[image].1,
+                        Binding::Image(image) => &self.images[image].group,
                         Binding::Layer(layer) => match self.layers.get(layer) {
                             Some(t) => &t.sample_group,
                             None => continue,
@@ -1034,6 +1179,17 @@ impl Renderer {
                         pass.set_bind_group(0, globals, &[]);
                         pass.set_bind_group(1, group, &[]);
                         pass.draw(0..6, 0..1);
+                    }
+                }
+                Command::Particles { key, blend, count, .. } => {
+                    let group = particles.next();
+                    if let (Some(Some(group)), Some(Some(pipeline))) =
+                        (group, self.program_pipelines.get(&(*key, ProgramUse::Particle(*blend))))
+                    {
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, globals, &[]);
+                        pass.set_bind_group(1, group, &[]);
+                        pass.draw(0..6, 0..*count);
                     }
                 }
                 Command::Advanced { .. } => unreachable!("segments end before an advanced blend"),
@@ -1143,6 +1299,223 @@ impl Renderer {
         pass.draw(0..6, 0..1);
     }
 
+    /// 式から作った shader を、使い方ごとに、まだ無ければ作る。作れなければ (生成した WGSL の誤り) 名指しで叱り、その段は飛ばす。
+    fn prepare_programs(&mut self, sources: &[ShaderSource], steps: &[Step], surface: &Pass) {
+        let mut wanted: Vec<(u64, ProgramUse)> = Vec::new();
+        let from_pass = |pass: &Pass, wanted: &mut Vec<(u64, ProgramUse)>| {
+            for c in &pass.commands {
+                if let Command::Particles { key, blend, .. } = c {
+                    wanted.push((*key, ProgramUse::Particle(*blend)));
+                }
+            }
+        };
+        for step in steps {
+            match step {
+                Step::Program { key, .. } => wanted.push((*key, ProgramUse::Pixel)),
+                Step::Geometry { key, shape: GeometryShape::Mesh { .. }, .. } => wanted.push((*key, ProgramUse::Mesh)),
+                Step::Geometry { key, shape: GeometryShape::Shatter { .. }, .. } => {
+                    wanted.push((*key, ProgramUse::Shard))
+                }
+                Step::Layer { pass, .. } => from_pass(pass, &mut wanted),
+                Step::Effect { .. } => {}
+            }
+        }
+        from_pass(surface, &mut wanted);
+        for (key, usage) in wanted {
+            if self.program_pipelines.contains_key(&(key, usage)) {
+                continue;
+            }
+            let Some(source) = sources.iter().find(|s| s.key == key) else { continue };
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("biwa expression shader"),
+                source: wgpu::ShaderSource::Wgsl(source.wgsl.as_ref().into()),
+            });
+            let layouts: Vec<Option<&wgpu::BindGroupLayout>> = match usage {
+                ProgramUse::Particle(_) => vec![Some(&self.globals_layout), Some(&self.particle_layout)],
+                _ => vec![Some(&self.effect_layout)],
+            };
+            let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("biwa expression shader"),
+                bind_group_layouts: &layouts,
+                immediate_size: 0,
+            });
+            let mesh_attrs = wgpu::vertex_attr_array![0 => Float32x2];
+            let shard_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32];
+            let buffers: Vec<Option<wgpu::VertexBufferLayout>> = match usage {
+                ProgramUse::Mesh => vec![Some(wgpu::VertexBufferLayout {
+                    array_stride: 8,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &mesh_attrs,
+                })],
+                ProgramUse::Shard => vec![Some(wgpu::VertexBufferLayout {
+                    array_stride: (biwa_player_core::shards::VERTEX_FLOATS * 4) as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &shard_attrs,
+                })],
+                _ => Vec::new(),
+            };
+            let blend = match usage {
+                // ピクセルの式は合成を済ませた色をそのまま書く。
+                ProgramUse::Pixel => None,
+                ProgramUse::Particle(b) => Some(blend_state(basic(b))),
+                _ => Some(blend_state(Blend::Normal)),
+            };
+            let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("biwa expression shader"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.config.format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            let failed = pollster::block_on(scope.pop());
+            if let Some(e) = &failed {
+                eprintln!("[biwa] an expression could not be made into a shader: {e}");
+            }
+            self.program_pipelines.insert((key, usage), failed.is_none().then_some(pipeline));
+        }
+    }
+
+    /// メッシュの格子と破片の頂点のバッファを用意する。
+    fn prepare_geometries(&mut self, geometries: &[biwa_player_core::draw::GeometrySource], steps: &[Step]) {
+        let mut used_shards = Vec::new();
+        for step in steps {
+            let Step::Geometry { shape, .. } = step else { continue };
+            match *shape {
+                GeometryShape::Mesh { cols, rows } => {
+                    if self.grid_buffers.contains_key(&(cols, rows)) {
+                        continue;
+                    }
+                    let mut v: Vec<f32> = Vec::with_capacity((cols * rows * 12) as usize);
+                    for r in 0..rows {
+                        for c in 0..cols {
+                            let (x0, x1) = (c as f32 / cols as f32, (c + 1) as f32 / cols as f32);
+                            let (y0, y1) = (r as f32 / rows as f32, (r + 1) as f32 / rows as f32);
+                            v.extend([x0, y0, x1, y0, x0, y1, x0, y1, x1, y0, x1, y1]);
+                        }
+                    }
+                    let buffer = self.vertex_buffer(&v, "biwa mesh grid");
+                    self.grid_buffers.insert((cols, rows), (buffer, cols * rows * 6));
+                }
+                GeometryShape::Shatter { geometry } => {
+                    used_shards.push(geometry);
+                    if self.shard_buffers.contains_key(&geometry) {
+                        continue;
+                    }
+                    let Some(g) = geometries.iter().find(|g| g.key == geometry) else { continue };
+                    if g.vertices.is_empty() {
+                        continue;
+                    }
+                    let buffer = self.vertex_buffer(&g.vertices, "biwa shards");
+                    let count = (g.vertices.len() / biwa_player_core::shards::VERTEX_FLOATS) as u32;
+                    self.shard_buffers.insert(geometry, (buffer, count));
+                }
+            }
+        }
+        // 使わなくなった破片の頂点は捨てる (作り直した形の古いものが溜まらないように)。
+        self.shard_buffers.retain(|k, _| used_shards.contains(k));
+    }
+
+    fn vertex_buffer(&self, data: &[f32], label: &str) -> wgpu::Buffer {
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: (data.len() * 4) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(data));
+        buffer
+    }
+
+    /// メッシュ・破片の段: `src` を頂点で動かして `dst` に描く。
+    fn run_geometry(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        src: u32,
+        dst: u32,
+        key: u64,
+        uniforms: &[f32],
+        shape: GeometryShape,
+    ) {
+        let (Some(s), Some(d)) = (self.layers.get(&src), self.layers.get(&dst)) else { return };
+        let (usage, vertices) = match shape {
+            GeometryShape::Mesh { cols, rows } => (ProgramUse::Mesh, self.grid_buffers.get(&(cols, rows))),
+            GeometryShape::Shatter { geometry } => (ProgramUse::Shard, self.shard_buffers.get(&geometry)),
+        };
+        let Some(Some(pipeline)) = self.program_pipelines.get(&(key, usage)) else { return };
+        let buffer = self.uniform(bytemuck::cast_slice(uniforms), "biwa geometry params");
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("biwa geometry"),
+            layout: &self.effect_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&s.view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.blank) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        let mut pass = begin_pass(encoder, &d.view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+        let Some((vb, count)) = vertices else { return };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.set_vertex_buffer(0, vb.slice(..));
+        pass.draw(0..*count, 0..1);
+    }
+
+    /// パーティクルの shader の引数。画像がまだ無ければ `None`。
+    fn particle_group(&self, image: ImageHandle, uniforms: &[f32]) -> Option<wgpu::BindGroup> {
+        let view = &self.images.get(&image)?.view;
+        let buffer = self.uniform(bytemuck::cast_slice(uniforms), "biwa particle params");
+        Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("biwa particles"),
+            layout: &self.particle_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        }))
+    }
+
+    /// ピクセルの式の段: `src` を読んで `dst` に描く。
+    fn run_program(&self, encoder: &mut wgpu::CommandEncoder, src: u32, dst: u32, key: u64, uniforms: &[f32]) {
+        let (Some(s), Some(d)) = (self.layers.get(&src), self.layers.get(&dst)) else { return };
+        let Some(Some(pipeline)) = self.program_pipelines.get(&(key, ProgramUse::Pixel)) else { return };
+        let buffer = self.uniform(bytemuck::cast_slice(uniforms), "biwa pixel expression params");
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("biwa pixel expression"),
+            layout: &self.effect_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&s.view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.blank) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        let mut pass = begin_pass(encoder, &d.view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..6, 0..1);
+    }
+
     fn uniform(&self, bytes: &[u8], label: &str) -> wgpu::Buffer {
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
@@ -1184,7 +1557,7 @@ impl Renderer {
                         advanced,
                     });
                 }
-                Step::Effect { src, dst, .. } => {
+                Step::Effect { src, dst, .. } | Step::Program { src, dst, .. } | Step::Geometry { src, dst, .. } => {
                     let size = sizes.get(src).copied().unwrap_or((1, 1));
                     sizes.insert(*dst, size);
                     want.push(Want {
@@ -1290,7 +1663,7 @@ impl Renderer {
         };
         // ルール画像がまだ読めていなければクロスフェードにする。
         let rule = match rule.and_then(|r| self.images.get(&r)) {
-            Some((view, _)) => view,
+            Some(gpu) => &gpu.view,
             None => {
                 if params.kind == 2 {
                     params.kind = 0;
@@ -1363,7 +1736,7 @@ impl Renderer {
             push(&mut out, &mut surface, Binding::Atlas, Blend::Normal, bg);
         }
         let quad =
-            |center: [f32; 2], size: [f32; 2], mode: u32, color: [f32; 4], xform: [f32; 4]| {
+            |center: [f32; 2], size: [f32; 2], mode: u32, color: [f32; 4], xform: [f32; 4], persp: [f32; 3]| {
                 Instance {
                     center,
                     size,
@@ -1371,6 +1744,7 @@ impl Renderer {
                     color,
                     mode,
                     xform,
+                    persp,
                     radius: [0.0; 4],
                     mask: [0.0; 4],
                     border: 0.0,
@@ -1395,6 +1769,7 @@ impl Renderer {
                         color: rgba(color),
                         mode: MODE_FILL,
                         xform: IDENTITY,
+                        persp: NO_PERSPECTIVE,
                         radius: [0.0; 4],
                         mask: [0.0; 4],
                         border: 0.0,
@@ -1417,6 +1792,7 @@ impl Renderer {
                         color: rgba(color),
                         mode: MODE_FILL,
                         xform: IDENTITY,
+                        persp: NO_PERSPECTIVE,
                         radius,
                         border,
                         mask: [
@@ -1446,6 +1822,7 @@ impl Renderer {
                             color: rgba(color),
                             mode: MODE_GLYPH,
                             xform: IDENTITY,
+                            persp: NO_PERSPECTIVE,
                             radius: [0.0; 4],
                             mask: [0.0; 4],
                             border: 0.0,
@@ -1459,6 +1836,7 @@ impl Renderer {
                     width,
                     height,
                     transform,
+                    perspective,
                     alpha,
                     mask,
                     blend,
@@ -1479,6 +1857,7 @@ impl Renderer {
                             color: [1.0, 1.0, 1.0, alpha],
                             mode: MODE_IMAGE,
                             xform: transform,
+                            persp: perspective,
                             radius: mask.map_or([0.0; 4], |m| m.radius),
                             mask: mask.map_or([0.0; 4], |m| {
                                 let r = m.rect;
@@ -1499,6 +1878,7 @@ impl Renderer {
                     width,
                     height,
                     transform,
+                    perspective,
                     color,
                     blend,
                 } => push(
@@ -1513,6 +1893,7 @@ impl Renderer {
                         color: rgba(color),
                         mode: MODE_FILL,
                         xform: transform,
+                        persp: perspective,
                         radius: [0.0; 4],
                         mask: [0.0; 4],
                         border: 0.0,
@@ -1524,6 +1905,7 @@ impl Renderer {
                     width,
                     height,
                     transform,
+                    perspective,
                 } => push(
                     &mut out,
                     pass,
@@ -1535,6 +1917,7 @@ impl Renderer {
                         MODE_IMAGE,
                         [1.0; 4],
                         transform,
+                        perspective,
                     ),
                 ),
                 DrawItem::Layer {
@@ -1544,6 +1927,7 @@ impl Renderer {
                     width,
                     height,
                     transform,
+                    perspective,
                     alpha,
                     blend,
                 } => {
@@ -1554,6 +1938,7 @@ impl Renderer {
                                 center: [center_x, center_y],
                                 size: [width, height],
                                 xform: transform,
+                                persp: [perspective[0], perspective[1], perspective[2], 0.0],
                                 mode: blend.raw(),
                                 alpha,
                                 _pad: [0.0; 2],
@@ -1571,6 +1956,7 @@ impl Renderer {
                                 MODE_LAYER,
                                 [1.0, 1.0, 1.0, alpha],
                                 transform,
+                                perspective,
                             ),
                         );
                     }
@@ -1581,6 +1967,40 @@ impl Renderer {
                     if let Some((layer, rect, pass)) = stack.pop() {
                         steps.push(Step::Layer { layer, rect, pass });
                     }
+                }
+                DrawItem::Particles { image, key, uniforms, count, origin_x, origin_y, blend } => {
+                    let at = uniforms as usize;
+                    let mut values: Vec<f32> =
+                        list.uniforms.get(at..at + PARTICLE_UNIFORMS).map_or_else(Vec::new, <[f32]>::to_vec);
+                    values.resize(PARTICLE_UNIFORMS, 0.0);
+                    // m1 の平行移動 (変換の tx, ty)。
+                    values[4] = origin_x;
+                    values[5] = origin_y;
+                    pass.commands.push(Command::Particles { image, key, blend, uniforms: values, count });
+                }
+                DrawItem::Filter { src, dst, op: FilterOp::Mesh { key, uniforms, cols, rows } } => {
+                    let at = uniforms as usize;
+                    let mut values: Vec<f32> =
+                        list.uniforms.get(at..at + GEOMETRY_UNIFORMS).map_or_else(Vec::new, <[f32]>::to_vec);
+                    values.resize(GEOMETRY_UNIFORMS, 0.0);
+                    steps.push(Step::Geometry { src, dst, key, uniforms: values, shape: GeometryShape::Mesh { cols, rows } });
+                }
+                DrawItem::Filter { src, dst, op: FilterOp::Shatter { key, uniforms, geometry } } => {
+                    let at = uniforms as usize;
+                    let mut values: Vec<f32> =
+                        list.uniforms.get(at..at + GEOMETRY_UNIFORMS).map_or_else(Vec::new, <[f32]>::to_vec);
+                    values.resize(GEOMETRY_UNIFORMS, 0.0);
+                    steps.push(Step::Geometry { src, dst, key, uniforms: values, shape: GeometryShape::Shatter { geometry } });
+                }
+                DrawItem::Filter {
+                    src,
+                    dst,
+                    op: FilterOp::Shader { key, uniforms },
+                } => {
+                    let at = uniforms as usize;
+                    let mut values: Vec<f32> = list.uniforms.get(at..at + PROGRAM_UNIFORMS).map_or_else(Vec::new, <[f32]>::to_vec);
+                    values.resize(PROGRAM_UNIFORMS, 0.0);
+                    steps.push(Step::Program { src, dst, key, uniforms: values });
                 }
                 DrawItem::Filter { src, dst, op } => {
                     let (kind, params) = filter_params(op);
@@ -1690,6 +2110,9 @@ fn filter_params(op: FilterOp) -> (EffectShader, EffectParams) {
                 a: [dx, dy, sigma, 0.0],
             },
         ),
+        FilterOp::Shader { .. } | FilterOp::Mesh { .. } | FilterOp::Shatter { .. } => {
+            unreachable!("expression shaders are built as their own steps")
+        }
         FilterOp::Mosaic {
             block_w,
             block_h,
@@ -1878,6 +2301,24 @@ mod tests {
             .validate(&module)
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
         }
+    }
+
+    /// ピクセルの式から生成した WGSL も検査を通る。
+    #[test]
+    fn generated_pixel_shaders_are_valid() {
+        use biwa_player_core::expr::Op;
+        let mut ops = Vec::new();
+        for ch in 0..4 {
+            ops.extend([Op::U, Op::Time, Op::Const(300.0), Op::Div, Op::Sin, Op::Add, Op::V, Op::Const(3.0), Op::Div]);
+            ops.extend([Op::Sample(ch), Op::U, Op::V, Op::Const(1.0), Op::Hash, Op::Mul]);
+            ops.extend([Op::U, Op::V, Op::Param(1), Op::Noise, Op::Mul, Op::EaseInOut, Op::WaveTriangle]);
+        }
+        ops.push(Op::Pack(4));
+        let program = biwa_player_core::shader::PixelProgram::build(ops).unwrap();
+        let module = naga::front::wgsl::parse_str(&program.wgsl).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&program.wgsl)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{e:?}\n{}", program.wgsl));
     }
 
     #[test]

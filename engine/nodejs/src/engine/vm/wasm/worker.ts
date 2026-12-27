@@ -283,6 +283,12 @@ function syscall(
   }) as WebAssembly.ImportValue;
 }
 
+/** Worker の中で答える syscall (`contract.ts` の `local`)。 */
+const LOCAL_SYSCALLS: Record<string, (...args: unknown[]) => number> = {
+  // OS の乱数 (決定的でない値なので、エンジンの状態にしない)。
+  sys_random_seed: () => crypto.getRandomValues(new Uint32Array(1))[0] | 0,
+};
+
 /** 区分 (`SyscallKind`) に応じた syscall の実体。文字列はもう JS の文字列になっている。 */
 function kindedSyscall(
   name: string,
@@ -296,6 +302,12 @@ function kindedSyscall(
       channel.cast(name, args);
       if (flush) channel.flush();
     }) as WebAssembly.ImportValue;
+  }
+
+  if (kind === "local") {
+    const local = LOCAL_SYSCALLS[name];
+    if (local === undefined) throw new Error(`no local implementation of ${name}`);
+    return local as WebAssembly.ImportValue;
   }
 
   if (kind === "alloc") {

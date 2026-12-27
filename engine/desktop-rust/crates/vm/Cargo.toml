@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 biwa-player-core.workspace = true
 wasmtime.workspace = true
+getrandom.workspace = true
