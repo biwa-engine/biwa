@@ -43,6 +43,15 @@ pub fn run(options: &Options, wasm: Vec<u8>) -> Result<(), String> {
                     }
                 }
                 engine.take_image_requests();
+                for request in engine.take_video_requests() {
+                    let info = options.assets.as_ref().and_then(|dir| {
+                        biwa_player_video::probe(&dir.join(&request.path))
+                            .map_err(|e| eprintln!("[biwa] failed to open the video \"{}\": {e}", request.path))
+                            .ok()
+                            .map(|i| (i.width, i.height, i.duration))
+                    });
+                    engine.video_loaded(request.image, info);
+                }
                 for request in engine.take_sound_requests() {
                     let length = options.assets.as_ref().and_then(|dir| {
                         biwa_player_audio_decode::decode_file(&dir.join(&request.path))

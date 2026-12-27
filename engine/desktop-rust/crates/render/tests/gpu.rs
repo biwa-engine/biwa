@@ -8,7 +8,7 @@ use biwa_player_core::draw::{Blend, DrawList, TransitionKind};
 use biwa_player_core::effect::EffectKind;
 use biwa_player_core::expr::{Expr, Op};
 use biwa_player_core::geometry::{Color, Rect};
-use biwa_player_core::text::{GlyphImage, GlyphKey, GlyphRasterizer};
+use biwa_player_core::text::{GlyphImage, GlyphKey, GlyphRasterizer, ParagraphStyle, ShapedText, TextShaper, TextSpan};
 use biwa_player_render::Renderer;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -16,6 +16,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 const W: u32 = 100;
 const H: u32 = 100;
 const CANVAS: u32 = 1;
+
+/// 文字を描かない整形器 (この場面に文字は無い)。
+struct NoText;
+
+impl TextShaper for NoText {
+    fn shape(&mut self, _spans: &[TextSpan], _paragraph: ParagraphStyle) -> ShapedText {
+        ShapedText::default()
+    }
+}
 
 struct NoGlyphs;
 
@@ -66,7 +75,7 @@ fn draw(renderer: &mut Renderer, canvas: &mut Canvas, now: f64) -> Vec<u8> {
     let area = Rect::new(0.0, 0.0, W as f32, H as f32);
     let mut items = Vec::new();
     canvas.begin_frame();
-    canvas.draw(CANVAS, area, now, &mut items);
+    canvas.draw(CANVAS, area, now, &mut NoText, &mut items);
     if std::env::var("GPU_DEBUG").is_ok() {
         eprintln!("{items:#?}");
     }

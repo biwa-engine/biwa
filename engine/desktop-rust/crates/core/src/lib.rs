@@ -29,6 +29,7 @@ pub mod layout;
 pub mod message;
 pub mod shader;
 pub mod shards;
+pub mod video;
 pub mod sound;
 pub mod syscall;
 pub mod text;

@@ -2,7 +2,8 @@
 //!
 //! 外から見えるのは [`SoundLoader`] / [`decode_file`] と、`core::sound` の型だけである。
 //!
-//! - 段 1 の形式は Tier 1 の MP3・WAV (PCM)・Ogg Vorbis (`docs/sound.md`)。
+//! - 段 1 の形式は Tier 1 の MP3・WAV (PCM)・Ogg Vorbis (`docs/sound.md`)。動画 (WebM) の音 (Opus) も読む
+//!   (動画の音は、同じファイルを `video` バスの音として鳴らす。`docs/media-object-model.md` の「動画」)。
 //!   m4a (AAC) はここでは読まない (段 2 で OS のデコーダを使う)。読めない形式は誤りを返し、
 //!   エンジンは長さ 0 の音として扱う。
 //! - モノラルはステレオに広げる。3 チャンネル以上はまだ扱わない (誤りを返す)。
@@ -17,6 +18,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use biwa_player_core::sound::{DecodedSound, SoundHandle, SoundRequest};
+
+mod webm;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
@@ -69,6 +72,9 @@ impl SoundLoader {
 
 /// ファイルをデコードする。
 pub fn decode_file(path: &Path) -> Result<DecodedSound, String> {
+    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("webm")) {
+        return webm::decode(path);
+    }
     let file = File::open(path).map_err(|e| e.to_string())?;
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {

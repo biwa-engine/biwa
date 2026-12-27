@@ -16,7 +16,12 @@
 //  13. 横のせん断 20 度: 上が右へ傾いた平行四辺形。
 //  14. 効果 (グレースケール) つきのグループを横の軸で 45 度: 灰色の marker が、上の辺が長い台形で下の方に出る。
 //  15. perspective の無い (`Perspective::Flat`) グループの中で縦の軸で 60 度: 長方形のまま幅が半分になる。
-//  16. パーティクル: marker の粒が上から降り、生まれてから回り続ける (反時計回り)。
+//  16. 文字: 太字・中央揃えの 2 行 (「文字の物体 Text」「二行目」) が下の方に出る。
+//  17. 文字にぼかしを掛け、縦の軸で 40 度回す: 右側が奥へ行き、ぼけた文字の台形。
+//  18. 文字列を「書き換えた」に変える (ぼかしと回転はそのまま)。
+//  19. 動画 (グレースケール): 流す前は 1 枚目 (ウユニ塩湖の全景)。
+//  20. 動画を 2 秒の位置から流して 1 秒後 (3 秒の位置。少し寄った絵)。止めずに次へ進むと消える。
+//  21. パーティクル: marker の粒が上から降り、生まれてから回り続ける (反時計回り)。
 //
 // ネイティブ: `biwa build --platform web` してから `biwa-runtime --wasm dist/web/game.wasm --assets assets`
 // (`biwa dev` でもよい)。Web: `biwa dev --platform web`。
@@ -53,6 +58,12 @@ import std::game::canvas::Effect;
 import std::game::canvas::Mask;
 import std::game::canvas::Blend;
 import std::game::canvas::Perspective;
+import std::game::canvas::CanvasTextStyle;
+import std::game::font::TextWeight;
+import std::game::ui::TextAlign;
+import std::game::canvas::Video;
+import std::game::canvas::VideoPlayback;
+import std::game::sound::SoundRepetition;
 import std::game::canvas::MeshWarp;
 import std::game::canvas::Shatter;
 import std::game::canvas::ShardPattern;
@@ -146,6 +157,22 @@ scene opening(g: CheckGame) -> CheckGame {{
     #inner.set_psi(theta(60.0))
     平らなグループの中で縦の軸で 60 度。 >>
     #flat.delete(ms(0))
+    #let style = CanvasTextStyle::new(ch(8.0)).weight(TextWeight::bold()).align(TextAlign::Center).max_width(cw(40.0))
+    #let label = g.canvas().text("文字の物体 Text\n二行目", z_index(4), cx(0.0), cy(-18.0), style)
+    文字 (中央揃え・2 行)。 >>
+    #label.add_effect(Effect::Blur(cw(0.3), ch(0.3)))
+    #label.set_psi(theta(40.0))
+    文字にぼかしを掛け、縦の軸で 40 度。 >>
+    #label.set_text("書き換えた")
+    文字列を書き換えた。 >>
+    #label.delete(ms(0))
+    #let movie = g.canvas().video(Video::silent("movies/uyuni-av1.webm"), z_index(4), cx(0.0), cy(-20.0), CanvasSize::width(cw(40.0)))
+    #movie.add_effect(Effect::Grayscale(1.0))
+    動画 (まだ流さない。1 枚目)。 >>
+    #movie.play_free(VideoPlayback::new(SoundRepetition::Count(1), ms(2000)))
+    #g.pause_story_for(ms(1000))
+    動画を 2 秒の位置から流し、1 秒後。 >>
+    #movie.delete(ms(0))
     #let px = ParticleExpr::rand(1.0, 3.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(90.0))
     #let py = ParticleExpr::num(45.0).sub(ParticleExpr::life().mul(ParticleExpr::num(90.0)))
     #let emitter = ParticleEmitter::new(ms(50), ms(3000)).height(ch(4.0)).position(ParticleVec2::new(px, py)).angle(ParticleExpr::age().div(ParticleExpr::num(10.0)))

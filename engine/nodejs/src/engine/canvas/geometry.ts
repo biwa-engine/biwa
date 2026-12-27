@@ -60,7 +60,7 @@ export const Fit = { Exact: 0, Contain: 1 } as const;
 /** マスクの種類 (`sys_canvas_mask_create` の `kind`)。 */
 export const MaskKind = { Alpha: 0, Luminance: 1, Rule: 2, Wipe: 3 } as const;
 
-export type Kind = "image" | "color" | "group" | "mask" | "particles";
+export type Kind = "image" | "color" | "group" | "mask" | "particles" | "text";
 
 /** 求めるのに要る物体の性質。 */
 export interface GeoObject {
@@ -382,6 +382,8 @@ export class Frame {
     }
     if (o.kind === "mask") return [w < 0 ? pb.w : w, h < 0 ? pb.h : h];
     if (o.kind === "group" && !o.sized) return null;
+    // 文字の箱は整形した大きさ (w / h は使わない)。
+    if (o.kind === "text") return o.natural === null ? null : [o.natural.w, o.natural.h];
     return [Math.max(w, 0), Math.max(h, 0)];
   }
 

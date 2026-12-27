@@ -1,4 +1,4 @@
-# canvas のオブジェクト・効果・マスク・アニメーション・転換 (ABI 16)
+# canvas のオブジェクト・効果・マスク・アニメーション・転換 (ABI 17)
 
 canvas (UI Element `Canvas` の中の描画領域) に置くもの、それを時間で動かす仕組み、画面の転換の取り決め。
 ネイティブ (`engine/desktop-rust/crates/core/src/canvas.rs`・`effect.rs`・`animation.rs`・`expr.rs`、描画は `crates/render`) と
@@ -12,6 +12,7 @@ ABI 13 でグループの単位・大きさの決め方・効果・マスク・�
 ABI 14 でピクセルの式 (式から shader を作る効果) と、OS の乱数の種を足した。
 ABI 15 でメッシュ・破片の効果とパーティクルを足し、式の根の命令を `Pack(n)` (出す数を `value` で決める) にした。
 ABI 16 で回転の残り 2 軸 (phi / psi)・グループの perspective・せん断を足した (「パラメータ」と「奥行き」の節)。
+ABI 17 で canvas の文字と動画を足した (「文字」と「動画」の節)。
 
 ## 座標
 
@@ -178,6 +179,46 @@ id = sys_canvas_particles_create(canvas, parent, path, z_index, x, y, units, e, 
 
 `U` / `V` はピクセル・メッシュ・破片、`Sample` はピクセルの式だけで使える。
 
+## 文字
+
+```
+id = sys_canvas_text_create(canvas, parent, text, z_index, x, y, units, size, weight, rgb, font, max_width, align)
+sys_canvas_text_set(id, text)       // 文字列を変える (書式はそのまま)
+```
+
+- `size` は文字の大きさ (canvas の高さの単位)、`weight` は 100〜900、`rgb` は 0xRRGGBB、`font` は `sys_message_push_text` と同じ
+  形式の候補の列 (空なら既定)、`max_width` は折り返す幅 (canvas の幅の単位。負なら折り返さない)、`align` は 0 左・1 中央・2 右。
+  不透明度は物体の alpha (std は色の alpha をそこに入れる)。
+- 箱は整形した文字の大きさで (w / h は使わない。大きさを変えるなら `size` か拡大率で)、描く前に今の canvas の単位で測り直す。
+  位置は軸 (既定は中央) を指す。揃えは箱 (いちばん長い行の幅) の中の揃え。
+- 文字の外は透明な画像と同じで、効果・マスク・合成・アニメーション・回転の残り 2 軸を画像と同じに掛けられる。
+  ネイティブは文字の物体をいつもテクスチャに描き (グリフは画面に平行な矩形でしか描けないため)、UI と同じ整形器
+  (parley。禁則つき) で、画面の上の拡大率に合わせた大きさで整形する。Web は PixiJS の Text (canvas 2D の文字) で描くので、
+  折り返しの位置は少し違うことがある。縁取り・影・ルビは Message Subsystem と一緒に後で入れる。
+
+## 動画
+
+```
+id = sys_canvas_video_create(canvas, parent, path, z_index, x, y, w, h, alpha, units, fit)   // まだ流れない
+sys_canvas_video_add_start(id, after, offset, repeat)    // 次の発火から after ms 後に、offset ms の位置から repeat 回 (0 ならずっと)
+sys_canvas_video_add_stop(id, after)                     // その絵で止まる
+```
+
+- 形式は WebM。ネイティブは AV1 だけを読み (rav1d。`crates/video`)、VP9 は誤りにする (libvpx の同梱は後で)。Web は
+  `<video>` なので、ブラウザが読める AV1 / VP9 を読む。音は Opus。迷ったら AV1 + Opus にする。
+- 大きさの決め方は画像と同じ (w / h が負なら絵の大きさから、`fit` は Contain)。絵の大きさが分かるまで描かない。
+  流す前は 1 枚目を、終わったら (止めたら) その絵を見せる。
+- 時刻を決めるのはエンジン (ネイティブ `crates/core/src/video.rs`、Web `engine/nodejs/src/engine/canvas/Videos.ts`。同じ規則)。
+  開始と停止は音と同じく積んで、`sys_timeline_fire` で一斉に始まる。時計はエンジン時計で、ループは終わりで頭へ戻る。
+  有限の再生 (`repeat` ≥ 1) を sync で始めたら、終わるまで sync の待ちに加わり (長さが分かるまでは終わっていない)、
+  クリックで終わりへ飛ぶ (終わりの絵になる)。
+- ネイティブは動画ごとの裏のスレッドで、エンジンが決めた時刻の絵を復号して RGBA にし、同じテクスチャに書き直す。前へは順に、
+  戻るとき (ループ) と 2 秒より先へ飛ぶときはキーフレームまで戻って復号する。Web は音を消した `<video>` を、エンジンの時刻から
+  0.2 秒以上ずれたら合わせ直す (エンジン時計が止まっている間は止める)。
+- **音は同じファイルを音として鳴らす**。std の `CanvasVideo` は、置くときに同じパスの SoundObject を `video` バスに作り、
+  絵と同じ時に開始・停止を積む (同じ発火で始まる)。ネイティブの音のデコードは WebM の Opus も読む (`crates/audio-decode`)。
+  セーブ・ロードでシーク位置を戻すのは音と一緒に後で入れる。
+
 ## 乱数の種
 
 `sys_random_seed() -> i32` は OS の乱数から 32 bit を返す (ネイティブは getrandom、Web は Worker の中で crypto.getRandomValues。
@@ -315,4 +356,4 @@ sys_canvas_group_transition_add(group, kind, rule_path, param, duration)
 
 ## 残り
 
-- canvas 上の文字・動画 (段 E)、`preload`。
+- 動画の VP9 (ネイティブ)、文字の縁取り・影・ルビ、`preload`。

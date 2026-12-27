@@ -10,12 +10,15 @@ import {
   RenderTexture,
   Shader,
   Sprite,
+  Text,
   Texture,
   UniformGroup,
+  VideoSource,
   type BLEND_MODES,
   type Renderer,
 } from "pixi.js";
 import { resolveAssetUrl } from "../api/assets";
+import { fontRegistry, parseFontStack, type FontStack } from "../ui/fonts";
 import { Animations, Composite } from "./Animations";
 import { Expr, type Instr } from "./expr";
 import type { CanvasSurface, CanvasSurfaces, TransitionView } from "./CanvasSurfaces";
@@ -24,6 +27,7 @@ import { BlurPass, ColorMatrixPass, MaskPass, MosaicPass } from "./EffectFilters
 import { TransitionFilter } from "./TransitionFilter";
 import { GEOMETRY_FRAGMENT, MAX_SLOTS, PARTICLE_FRAGMENT, PixelProgram, ProgramPass } from "./shadergen";
 import { ProjectiveQuad } from "./ProjectiveQuad";
+import { Playback } from "./Videos";
 import { VERTEX_FLOATS, addShardPoint, shardPatternFromRaw, triangulate, type ShardPattern } from "./shards";
 import {
   BLUR_EXTENT,
@@ -132,6 +136,10 @@ class CanvasObject implements GeoObject {
   readonly targets: RenderTexture[] = [];
   /** パーティクルの発生源の出し方 (`kind` が "particles" のときだけ)。 */
   particles: ParticleSpec | null = null;
+  /** 文字の中身 (`kind` が "text" のときだけ)。 */
+  text: TextState | null = null;
+  /** 動画の中身 (動画の画像のときだけ)。 */
+  video: VideoState | null = null;
 
   constructor(init: {
     id: number;
@@ -207,6 +215,49 @@ interface ParticleSpec {
   /** 今の Geometry の粒の数。 */
   count: number;
 }
+
+/** 文字の物体の書式 (`sys_canvas_text_create`)。 */
+export interface TextInit {
+  /** 文字の大きさ (canvas の高さの単位)。 */
+  size: number;
+  weight: number;
+  /** 0xRRGGBB。 */
+  rgb: number;
+  /** `sys_message_push_text` と同じ形式の候補の列 (空なら既定)。 */
+  font: string;
+  /** 折り返す幅 (canvas の幅の単位)。負なら折り返さない。 */
+  maxWidth: number;
+  /** 0 左・1 中央・2 右。 */
+  align: number;
+}
+
+/** 文字の物体の状態。 */
+interface TextState {
+  init: TextInit;
+  stack: FontStack | null;
+  text: string;
+  node: Text;
+  /** 書式を当てたときの canvas の単位 (変われば当て直す)。 */
+  unit: [number, number];
+  /** 文字列やフォントの読み込みが変わり、測り直しが要る。 */
+  dirty: boolean;
+  /** 今の解像度 (拡大されてもにじまないように、画面の上の拡大率に合わせる)。 */
+  resolution: number;
+}
+
+const TEXT_ALIGNS = ["left", "center", "right"] as const;
+
+/** 動画の物体の状態。絵は `<video>` (音は消してある。音は std が同じファイルを音として鳴らす)。 */
+interface VideoState {
+  element: HTMLVideoElement;
+  source: VideoSource;
+  playback: Playback;
+  /** 前のフレームで見せた時刻 [s] (エンジン時計が止まっている間は `<video>` も止める)。 */
+  lastTime: number | null;
+}
+
+/** `<video>` の位置がエンジンの時刻からこれ以上ずれたら合わせ直す [s]。 */
+const VIDEO_DRIFT = 0.2;
 
 /** パーティクルの式のパラメータ 0..15 は、物体のパラメータ 32..47 (ネイティブの `PARTICLE_PARAMS`)。 */
 const PARTICLE_PARAMS = 32;
@@ -394,6 +445,10 @@ export class CanvasObjects {
 
   constructor(surfaces: CanvasSurfaces) {
     this.surfaces = surfaces;
+    // 同梱したフォントが読めたら、文字を測り直す (読めるまでは代わりのフォントで描いている)。
+    fontRegistry.onChange(() => {
+      for (const o of this.objects.values()) if (o.text !== null) o.text.dirty = true;
+    });
   }
 
   // --- syscall の実体 ---------------------------------------------------
@@ -653,6 +708,172 @@ export class CanvasObjects {
       return `canvas object ${id} is not a mask (param ${param} belongs to masks)`;
     }
     return null;
+  }
+
+  /**
+   * 文字を置く。箱は整形した大きさで、描く前に測る (`measureTexts`)。PixiJS の Text (canvas 2D の文字) で描くので、
+   * 折り返しの位置はネイティブ (CSS に合わせた組版) と少し違うことがある。
+   */
+  createText(
+    id: number,
+    canvasId: number,
+    parent: number,
+    text: string,
+    zIndex: number,
+    x: number,
+    y: number,
+    units: number,
+    init: TextInit,
+  ): void {
+    if (!(init.align >= 0 && init.align <= 2)) {
+      console.error(`[biwa] unknown text align: ${init.align}`);
+      return;
+    }
+    const node = new Text({ text, style: { fontSize: 16 } });
+    node.anchor.set(0.5);
+    const object = this.insert({
+      id,
+      kind: "text",
+      canvasId,
+      parent,
+      zIndex,
+      values: [x, y, -1, -1, 255, 0],
+      units: units & (UNIT_X | UNIT_Y),
+      fit: Fit.Exact,
+      sprite: null,
+      content: node,
+      hasImage: false,
+    });
+    if (object === null) {
+      node.destroy();
+      return;
+    }
+    object.text = { init, stack: parseFontStack(init.font), text, node, unit: [0, 0], dirty: true, resolution: 1 };
+  }
+
+  /**
+   * 動画を置く (まだ流れない)。大きさの決め方は画像と同じで、絵の大きさが分かるまで描かない。
+   * `<video>` は音を消して流し、時刻はエンジン時計 (`Videos.ts` の `Playback`) に合わせる。
+   */
+  createVideo(
+    id: number,
+    canvasId: number,
+    parent: number,
+    path: string,
+    zIndex: number,
+    values: readonly number[],
+    units: number,
+    fit: number,
+  ): void {
+    if (fit !== Fit.Exact && fit !== Fit.Contain) {
+      console.error(`[biwa] unknown canvas fit: ${fit}`);
+      return;
+    }
+    let url: string;
+    try {
+      url = resolveAssetUrl(path);
+    } catch (e: unknown) {
+      console.error(`[biwa] bad asset path "${path}":`, e);
+      return;
+    }
+    const sprite = new Sprite(Texture.EMPTY);
+    sprite.anchor.set(0.5);
+    sprite.visible = false;
+    const object = this.insert({ id, kind: "image", canvasId, parent, zIndex, values, units, fit, sprite, hasImage: true });
+    if (object === null) return;
+    const element = document.createElement("video");
+    element.muted = true;
+    element.playsInline = true;
+    element.preload = "auto";
+    element.src = url;
+    const source = new VideoSource({ resource: element, autoPlay: false });
+    const playback = new Playback();
+    object.video = { element, source, playback, lastTime: null };
+    element.addEventListener("loadedmetadata", () => {
+      if (!object.alive) return;
+      object.natural = { w: element.videoWidth, h: element.videoHeight };
+      playback.setDuration(element.duration * 1000);
+      sprite.texture = new Texture({ source });
+      sprite.visible = true;
+    });
+    element.addEventListener("error", () => {
+      const detail = element.error === null ? "" : ` (${element.error.code}: ${element.error.message})`;
+      console.error(`[biwa] failed to load the video "${path}"${detail} (looked for ${url}; use WebM with AV1 or VP9)`);
+      playback.setDuration(0);
+    });
+  }
+
+  private playbackOrLog(id: number): Playback | null {
+    const playback = this.objects.get(id)?.video?.playback;
+    if (playback === undefined) {
+      console.error(`[biwa] canvas object ${id} is not a video`);
+      return null;
+    }
+    return playback;
+  }
+
+  /** 動画の開始を積む (次の発火で始まる)。`repeat` が 0 ならずっと流す。 */
+  videoAddStart(id: number, after: number, offset: number, repeat: number): void {
+    this.playbackOrLog(id)?.addStart(after, offset, repeat > 0 ? repeat : null);
+  }
+
+  /** 動画の停止を積む (その絵で止まる)。 */
+  videoAddStop(id: number, after: number): void {
+    this.playbackOrLog(id)?.addStop(after);
+  }
+
+  /** `<video>` をエンジンの時刻に合わせる。 */
+  private syncVideo(state: VideoState): void {
+    const { element, playback } = state;
+    const t = playback.time(this.now) / 1000;
+    if (element.readyState < 1) return;
+    const advancing = playback.isRunning() && state.lastTime !== null && t !== state.lastTime;
+    if (advancing) {
+      if (element.paused) void element.play().catch(() => {});
+      element.playbackRate = clamp(this.timeScale, 0.0625, 16);
+      if (Math.abs(element.currentTime - t) > VIDEO_DRIFT) element.currentTime = t;
+    } else {
+      if (!element.paused) element.pause();
+      if (Math.abs(element.currentTime - t) > 0.02) element.currentTime = t;
+    }
+    state.lastTime = t;
+  }
+
+  /** 文字の物体の文字列を変える。 */
+  setText(id: number, text: string): void {
+    const state = this.objects.get(id)?.text;
+    if (state === undefined || state === null) {
+      console.error(`[biwa] canvas object ${id} is not text`);
+      return;
+    }
+    state.text = text;
+    state.dirty = true;
+  }
+
+  /** 文字の物体に今の canvas の単位で書式を当てて測る (箱が決まる)。変わったものだけ。 */
+  private measureTexts(surface: CanvasSurface): void {
+    const unit: [number, number] = [surface.width / 100, surface.height / 100];
+    for (const o of this.objects.values()) {
+      const t = o.text;
+      if (t === null || o.surface !== surface) continue;
+      if (!t.dirty && t.unit[0] === unit[0] && t.unit[1] === unit[1]) continue;
+      const { init } = t;
+      t.node.style = {
+        fontFamily: fontRegistry.css(t.stack),
+        fontSize: Math.max(init.size * unit[1], 0),
+        fontWeight: String(Math.min(Math.max(Math.round(init.weight / 100) * 100, 100), 900)) as "400",
+        fill: init.rgb & 0xffffff,
+        align: TEXT_ALIGNS[init.align],
+        wordWrap: init.maxWidth >= 0,
+        wordWrapWidth: Math.max(init.maxWidth * unit[0], 0),
+        breakWords: true,
+      };
+      t.node.text = t.text;
+      t.node.scale.set(1);
+      o.natural = { w: t.node.width, h: t.node.height };
+      t.unit = unit;
+      t.dirty = false;
+    }
   }
 
   /** 効果を物体の列の末尾に足す。 */
@@ -1054,6 +1275,11 @@ export class CanvasObjects {
    */
   start(sync: boolean): void {
     this.params.start(sync, this.now);
+    for (const o of this.objects.values()) {
+      if (o.video === null) continue;
+      o.video.playback.fire(sync, this.now);
+      o.video.playback.update(this.now);
+    }
     for (const [canvasId, screen] of this.screens) {
       if (screen.pending === null) continue;
       const spec = screen.pending;
@@ -1078,6 +1304,7 @@ export class CanvasObjects {
   /** 完了していない sync 印の演出があるか。 */
   hasSync(): boolean {
     if (this.params.hasSync()) return true;
+    for (const o of this.objects.values()) if (o.video?.playback.hasSync() === true) return true;
     for (const screen of [...this.screens.values(), ...this.groupScreens.values()]) {
       if (screen.running?.sync === true) return true;
     }
@@ -1134,6 +1361,9 @@ export class CanvasObjects {
    */
   skipSync(): boolean {
     let skipped = this.params.skipSync(this.now);
+    for (const o of this.objects.values()) {
+      if (o.video !== null && o.video.playback.skipSync()) skipped = true;
+    }
     for (const [canvasId, screen] of this.screens) {
       if (screen.running?.sync === true) {
         this.endTransition(canvasId, screen);
@@ -1168,6 +1398,11 @@ export class CanvasObjects {
     }
     this.params.update(now);
     this.finishTransitions();
+    for (const o of this.objects.values()) {
+      if (o.video === null) continue;
+      o.video.playback.update(now);
+      this.syncVideo(o.video);
+    }
     const surfaces = new Set<CanvasSurface>();
     for (const object of this.objects.values()) surfaces.add(object.surface);
     for (const surface of surfaces) this.layout(surface);
@@ -1262,6 +1497,7 @@ export class CanvasObjects {
     if (width === 0 || height === 0) return;
     const canvasIds = new Set<number>();
     for (const o of this.objects.values()) if (o.surface === surface) canvasIds.add(o.canvasId);
+    this.measureTexts(surface);
     for (const canvasId of canvasIds) {
       this.resolveSizes(surface, canvasId);
       const frame = this.frame(surface);
@@ -1316,6 +1552,14 @@ export class CanvasObjects {
     } else {
       this.placeSprite(object, own);
     }
+    if (object.text !== null) {
+      // 拡大されてもにじまないよう、画面の上の拡大率に合わせて描き直す (0.5 刻み。毎フレーム描き直さないように)。
+      const r = Math.min(Math.max(Math.ceil(magnitudeOver(m, boxBounds(own)) * 2) / 2, 1), 4);
+      if (r !== object.text.resolution) {
+        object.text.resolution = r;
+        object.text.node.resolution = r;
+      }
+    }
     const tilted = affine === null;
     if ((this.needsLayer(object, alpha) || tilted) && renderer !== null && alpha > 0) {
       object.node.alpha = 1;
@@ -1327,7 +1571,8 @@ export class CanvasObjects {
     } else {
       this.onscreen(object);
       object.node.alpha = alpha;
-      if (object.sprite !== null) object.sprite.blendMode = blendName(object.blend < 4 ? object.blend : 0);
+      const plain = object.sprite ?? object.text?.node ?? null;
+      if (plain !== null) plain.blendMode = blendName(object.blend < 4 ? object.blend : 0);
       // Mesh の自前の shader は node の不透明度を読まないので、uniform で渡す。
       this.updateParticles(object, frame.unit, alpha, object.blend < 4 ? object.blend : 0);
     }
@@ -1367,8 +1612,12 @@ export class CanvasObjects {
     spec.mesh.visible = true;
   }
 
-  /** Sprite を自分の箱に合わせる。 */
+  /** Sprite (文字なら Text) を自分の箱に合わせる。 */
   private placeSprite(object: CanvasObject, own: BoxPx): void {
+    if (object.text !== null) {
+      object.text.node.position.set(own.cx, own.cy);
+      return;
+    }
     const sprite = object.sprite;
     if (sprite === null) return;
     const tw = sprite.texture.width;
@@ -1797,6 +2046,14 @@ export class CanvasObjects {
       if (parent !== undefined && parent.mask === object.id) parent.mask = null;
     }
     object.quad?.release();
+    if (object.video !== null) {
+      const { element, source } = object.video;
+      element.pause();
+      element.removeAttribute("src");
+      element.load();
+      source.destroy();
+      object.video = null;
+    }
     for (const t of object.targets) t.destroy(true);
     object.targets.length = 0;
     const screen = this.groupScreens.get(object.id);
