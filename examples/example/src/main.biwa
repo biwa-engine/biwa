@@ -1066,22 +1066,33 @@ scene explain_details(g: MyGame) -> MyGame {{
     #world.show(
         Image::new("images/background/background-countryside.jpg"),
         z_index(0), cx(0.0), cy(0.0), CanvasSize::height(ch(100.0)), Alpha::opaque())
-    // 立ち絵は足元 (下端の中央) を軸にし、その点を画面の下端に置く。
-    #let pic = world.show(
-        Image::new("images/character/biwa/josei_20_a.png"),
-        z_index(1), cx(0.0), cy(-50.0), CanvasSize::height(ch(85.0)), Alpha::opaque()).
+    // 立ち絵と、その影絵を 1 つのグループ (chara) に入れる。グループの位置が足元 (Auto のグループの軸は位置そのもの)。
+    // 動き (呼吸・移動) はグループに付けるので、立ち絵と影絵は一緒に動く。
+    #let biwa_image = Image::new("images/character/biwa/josei_20_a.png")
+    #let chara = world.group(z_index(1), cx(0.0), cy(-50.0))
+    // 影絵: 同じ画像の明るさを 0 にする (不透明な所は黒、透明な所は透明のまま)。立ち絵から x・y の正の向き (右上) へずらす。
+    #let shadow = chara.show(biwa_image, z_index(0), cx(1.5), cy(1.5), CanvasSize::height(ch(85.0)), Alpha::transparent()).
+        set_anchor(ox(0.0), oy(-50.0))
+    #shadow.add_effect(Effect::Brightness(0.0))
+    // 立ち絵は足元 (下端の中央) を軸にし、その点をグループの位置に置く。
+    #chara.show(biwa_image, z_index(1), cx(0.0), cy(0.0), CanvasSize::height(ch(85.0)), Alpha::opaque()).
         set_anchor(ox(0.0), oy(-50.0))
     // 呼吸: 縦と横の拡大率に 1 + 0.005 sin(2π t / 4000) を掛け続ける (足元が軸なので足は浮かない)。
     #let breathing = Expr::num(1.0).add(Expr::num(0.005).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(4000.0)))))
-    #let breath = pic.animate_free_with(
+    #let breath = chara.animate_free_with(
         CanvasAnimation::new(CanvasParam::ScaleY, Composite::Multiply, breathing, Lasting::Forever),
         CanvasAnimation::new(CanvasParam::ScaleX, Composite::Multiply, breathing, Lasting::Forever))
     詳しい説明の scene へ溶けるように移りました (`transition_canvas`)。
     立ち絵はずっと息をしています (縦と横の拡大率に掛ける式のアニメーション)。 >>
 
-    // 呼吸 (Multiply) は残したまま、位置 (Replace) だけを動かす。
-    #pic.and().x_easeout_and(cx(22.0)).animate_for(ms(1200))
-    呼吸を続けたまま、右へ動きます。 >>
+    // 影絵を半透明で現す。
+    #shadow.alpha_then().linear_then(Alpha::alpha(150), ms(500)).animate()
+    立ち絵の影絵を、右上へ少しずらして後ろに重ねました (同じ画像に明るさ 0 の効果)。 >>
+
+    // 呼吸 (Multiply) は残したまま、位置 (Replace) だけを動かす。影絵も同じグループなので一緒に動く。
+    #chara.and().x_easeout_and(cx(22.0)).animate_for(ms(1200))
+    呼吸を続けたまま、影絵と一緒に右へ動きます。 >>
+    #shadow.alpha_then().linear_then(Alpha::transparent(), ms(500)).animate()
 
     // 画面全体の揺れ: グループの x に、減衰する揺れを足す (Add)。
     #world.animate_with(CanvasAnimation::new(
