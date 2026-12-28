@@ -72,6 +72,7 @@ import std::game::canvas::ShardPattern;
 import std::game::canvas::ParticleEmitter;
 import std::game::canvas::Figure;
 import std::game::canvas::FigureStyle;
+import std::game::canvas::MaskValue;
 import std::game::canvas::CanvasPoint;
 import std::game::canvas::FillRule;
 import std::game::animation::ParticleColor;
@@ -1069,23 +1070,26 @@ scene prologue(g: MyGame) -> MyGame {{
 }}
 
 scene explain_details(g: MyGame) -> MyGame {{
-    // canvas のグループ・軸・式のアニメーション・単色の面・合成方法を見せる。
+    // canvas のグループ・軸・式のアニメーション・図形・マスク・合成方法を見せる。
     // 背景と立ち絵を 1 つのグループ (world) に入れる。グループを揺らせば画面全体が揺れる。
     #let world = g.canvas().group(z_index(0), cx(0.0), cy(0.0))
     #world.image(
         Image::new("images/background/background-countryside.jpg"),
         z_index(0), cx(0.0), cy(0.0), CanvasSize::height(ch(100.0)), Alpha::opaque())
-    // 立ち絵と、その影絵を 1 つのグループ (chara) に入れる。グループの位置が足元 (Auto のグループの軸は位置そのもの)。
-    // 動き (呼吸・移動) はグループに付けるので、立ち絵と影絵は一緒に動く。
+    // 立ち絵を 1 つのグループ (chara) に入れる。グループの位置が足元 (Auto のグループの軸は位置そのもの)。
+    // 動き (呼吸・移動) はグループに付ける。
     #let biwa_image = Image::new("images/character/biwa/josei_20_a.png")
-    #let chara = world.group(z_index(1), cx(0.0), cy(-50.0))
-    // 影絵: 同じ画像の明るさを 0 にする (不透明な所は黒、透明な所は透明のまま)。立ち絵から x・y の正の向き (右上) へずらす。
-    #let shadow = chara.image(biwa_image, z_index(0), cx(1.5), cy(1.5), CanvasSize::height(ch(85.0)), Alpha::transparent()).
+    #let chara = world.group(z_index(2), cx(0.0), cy(-50.0))
+    // 影絵の型: 同じ画像を描かない物体 (参照) として、立ち絵から x・y の正の向き (右上) へずらして置く。
+    // chara の中にあるので、呼吸や移動も一緒に受ける。
+    #let shadow_shape = chara.image_reference(biwa_image, z_index(0), cx(1.5), cy(1.5), CanvasSize::height(ch(85.0)), Alpha::opaque()).
         set_anchor(ox(0.0), oy(-50.0))
-    #shadow.add_effect(ColorFilter::brightness(0.0))
     // 立ち絵は足元 (下端の中央) を軸にし、その点をグループの位置に置く。
     #chara.image(biwa_image, z_index(1), cx(0.0), cy(0.0), CanvasSize::height(ch(85.0)), Alpha::opaque()).
         set_anchor(ox(0.0), oy(-50.0))
+    // 影絵: 画面いっぱいの黒い矩形を、型の不透明度で切り抜く (`mask_by`)。マスクは型が画面に描かれる位置に追従する。
+    #let shadow = world.figure(Figure::rect(cx(0.0), cy(0.0), cw(100.0), ch(100.0)), z_index(1), FigureStyle::fill(Color::black()), Alpha::transparent())
+    #shadow.mask_by(shadow_shape, MaskValue::alpha())
     // 呼吸: 縦と横の拡大率に 1 + 0.005 sin(2π t / 4000) を掛け続ける (足元が軸なので足は浮かない)。
     #let breathing = Expr::num(1.0).add(Expr::num(0.005).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(4000.0)))))
     #let breath = chara.animate_free_with(
@@ -1096,9 +1100,9 @@ scene explain_details(g: MyGame) -> MyGame {{
 
     // 影絵を半透明で現す。
     #shadow.alpha_then().linear_then(Alpha::alpha(150), ms(500)).animate()
-    立ち絵の影絵を、右上へ少しずらして後ろに重ねました (同じ画像に明るさ 0 の効果)。 >>
+    立ち絵の影絵を、右上へ少しずらして後ろに重ねました (黒い矩形を、描かない立ち絵の形で切り抜くマスク)。 >>
 
-    // 呼吸 (Multiply) は残したまま、位置 (Replace) だけを動かす。影絵も同じグループなので一緒に動く。
+    // 呼吸 (Multiply) は残したまま、位置 (Replace) だけを動かす。影絵の型も同じグループなので、影絵も一緒に動く。
     #chara.and().x_easeout_and(cx(22.0)).animate_for(ms(1200))
     呼吸を続けたまま、影絵と一緒に右へ動きます。 >>
     #shadow.alpha_then().linear_then(Alpha::transparent(), ms(500)).animate()

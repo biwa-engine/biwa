@@ -656,7 +656,7 @@ let f = Flagged { on = TRUE };          // 条件式を抜ければ元どおり
 | `CanvasImage::animate_with(..)` / `animate_free_with(..)` | 一斉に始める (presentations か、物語の進行と無関係か)。始めたもの全部を指すハンドルを 1 つ返す |
 | `CanvasAnimationHandle::stop()` / `split()` / `join(other)` | 全部すぐ止める・1 つずつのハンドルに分ける・別々に始めたものを合わせる |
 | `ZIndex::z_index(n)` | 同じ親の中での前後 (CSS の z-index と同じく兄弟の間だけで比べる。負でもよい) |
-| `CanvasHandle::image` / `fill` / `group` / `sized_group`、`CanvasGroup` の同名のもの | 画像・単色の面・グループ (`AutoCanvasGroup` / `SizedCanvasGroup`)。`CanvasGroup` の版はグループの中に置く |
+| `CanvasHandle::image` / `figure` / `group` / `sized_group` (と `_reference` の版)、`CanvasGroup` の同名のもの | 画像・図形・グループ (`AutoCanvasGroup` / `SizedCanvasGroup`)。`CanvasGroup` の版はグループの中に置く |
 | `CanvasGroup::animate_with` / `set_blend` / `x_then` など | グループそのものを動かす (中身ごと)。大きさは `SizedCanvasGroup` だけが持つ |
 | `CanvasImage::set_blend(Blend)` / `set_anchor(Ox, Oy)` | 合成方法・軸 (`ox` / `oy` はオブジェクトの中の位置で、中央 0・端 ±50) |
 | `Game::transition_canvas(CanvasTransition)` | `Crossfade(d)`・`Wipe(WipeDirection, d)`・`Rule(Image, ぼかし, d)` |
