@@ -61,19 +61,22 @@ import std::game::save::SaveData;
 import std::game::save::CheckpointRecord;
 import std::game::canvas::CanvasSize;
 import std::game::canvas::CanvasTransition;
-import std::game::canvas::Effect;
+import std::game::canvas::ColorFilter;
+import std::game::canvas::ColorFilterParam;
+import std::game::canvas::Blur;
+import std::game::canvas::BlurParam;
+import std::game::canvas::PixelShader;
 import std::game::canvas::MeshWarp;
 import std::game::canvas::Shatter;
 import std::game::canvas::ShardPattern;
 import std::game::canvas::ParticleEmitter;
 import std::game::canvas::EffectAnimation;
-import std::game::canvas::EffectParam;
-import std::game::canvas::Mask;
+import std::game::canvas::RevealMask;
 import std::game::canvas::CanvasOverflow;
 import std::game::canvas::WipeDirection;
 import std::game::canvas::CanvasAnimation;
 import std::game::canvas::CanvasParam;
-import std::game::canvas::Theta::theta;
+import std::game::canvas::Angle::angle;
 import std::game::canvas::CanvasTextStyle;
 import std::game::font::TextWeight;
 import std::game::canvas::Video;
@@ -82,6 +85,7 @@ import std::game::canvas::Composite;
 import std::game::canvas::Lasting;
 import std::game::canvas::Blend;
 import std::game::animation::Expr;
+import std::game::animation::EffectVar;
 import std::game::animation::PixelExpr;
 import std::game::animation::PixelVec2;
 import std::game::animation::MeshExpr;
@@ -960,7 +964,7 @@ scene prologue(g: MyGame) -> MyGame {{
         biwa_normal)
     // 背景描画
     // 今はstdの低レベルAPIを直で叩いているがいずれ抽象化される予定
-    #let bg = g.canvas().show(
+    #let bg = g.canvas().image(
         Image::new("images/background/background-countryside.jpg"),
         z_index(0),
         cx(0.0),
@@ -1063,7 +1067,7 @@ scene explain_details(g: MyGame) -> MyGame {{
     // canvas のグループ・軸・式のアニメーション・単色の面・合成方法を見せる。
     // 背景と立ち絵を 1 つのグループ (world) に入れる。グループを揺らせば画面全体が揺れる。
     #let world = g.canvas().group(z_index(0), cx(0.0), cy(0.0))
-    #world.show(
+    #world.image(
         Image::new("images/background/background-countryside.jpg"),
         z_index(0), cx(0.0), cy(0.0), CanvasSize::height(ch(100.0)), Alpha::opaque())
     // 立ち絵と、その影絵を 1 つのグループ (chara) に入れる。グループの位置が足元 (Auto のグループの軸は位置そのもの)。
@@ -1071,11 +1075,11 @@ scene explain_details(g: MyGame) -> MyGame {{
     #let biwa_image = Image::new("images/character/biwa/josei_20_a.png")
     #let chara = world.group(z_index(1), cx(0.0), cy(-50.0))
     // 影絵: 同じ画像の明るさを 0 にする (不透明な所は黒、透明な所は透明のまま)。立ち絵から x・y の正の向き (右上) へずらす。
-    #let shadow = chara.show(biwa_image, z_index(0), cx(1.5), cy(1.5), CanvasSize::height(ch(85.0)), Alpha::transparent()).
+    #let shadow = chara.image(biwa_image, z_index(0), cx(1.5), cy(1.5), CanvasSize::height(ch(85.0)), Alpha::transparent()).
         set_anchor(ox(0.0), oy(-50.0))
-    #shadow.add_effect(Effect::Brightness(0.0))
+    #shadow.add_effect(ColorFilter::brightness(0.0))
     // 立ち絵は足元 (下端の中央) を軸にし、その点をグループの位置に置く。
-    #chara.show(biwa_image, z_index(1), cx(0.0), cy(0.0), CanvasSize::height(ch(85.0)), Alpha::opaque()).
+    #chara.image(biwa_image, z_index(1), cx(0.0), cy(0.0), CanvasSize::height(ch(85.0)), Alpha::opaque()).
         set_anchor(ox(0.0), oy(-50.0))
     // 呼吸: 縦と横の拡大率に 1 + 0.005 sin(2π t / 4000) を掛け続ける (足元が軸なので足は浮かない)。
     #let breathing = Expr::num(1.0).add(Expr::num(0.005).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(4000.0)))))
@@ -1117,15 +1121,15 @@ scene explain_details(g: MyGame) -> MyGame {{
 
     // 回想: 画面全体 (world) にセピアの効果を足し、強さを 0 から 1 へ動かす。
     #tint.alpha_then().linear_then(Alpha::transparent(), ms(600)).animate()
-    #let sepia = world.add_effect(Effect::Sepia(0.0))
-    #sepia.animate_with(EffectAnimation::new(EffectParam::Amount, Composite::Replace,
+    #let sepia = world.add_effect(ColorFilter::sepia(0.0))
+    #sepia.animate_with(EffectAnimation::new(ColorFilterParam::Amount, Composite::Replace,
         Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::ease_out(Expr::progress())), Lasting::For(ms(1200))))
     画面全体がセピアになりました (グループに掛けた効果)。 >>
     // 背景だけをぼかす。ぼけた分は外へ広がる。
-    #let blur = world.add_effect(Effect::Blur(cw(0.0), ch(0.0)))
+    #let blur = world.add_effect(Blur::new(cw(0.0), ch(0.0)))
     #blur.animate_with(
-        EffectAnimation::new(EffectParam::X, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(0.4), Expr::progress()), Lasting::For(ms(800))),
-        EffectAnimation::new(EffectParam::Y, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(0.6), Expr::progress()), Lasting::For(ms(800))))
+        EffectAnimation::new(BlurParam::Width, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(0.4), Expr::progress()), Lasting::For(ms(800))),
+        EffectAnimation::new(BlurParam::Height, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(0.6), Expr::progress()), Lasting::For(ms(800))))
     効果は足した順に掛かります (セピアの後にぼかし)。 >>
     #sepia.remove()
     #blur.remove()
@@ -1136,7 +1140,7 @@ scene explain_details(g: MyGame) -> MyGame {{
     #card.fill(Color::orange(), z_index(1), gx(-35.0), gy(0.0), gw(20.0), gh(70.0), Alpha::opaque())
     #card.fill(Color::white(), z_index(1), gx(15.0), gy(0.0), gw(55.0), gh(12.0), Alpha::opaque())
     // ワイプのマスクで左から現す。
-    #let reveal = card.mask_fill(Mask::wipe(0.3))
+    #let reveal = card.mask_fill(RevealMask::wipe(0.3))
     #reveal.reveal(ms(900))
     #g.pause_story_until_presentations_end()
     カードがワイプのマスクで左から現れました (`sized_group` と `mask_fill`)。 >>
@@ -1145,11 +1149,12 @@ scene explain_details(g: MyGame) -> MyGame {{
     箱を縮めると中身も合わせて並び直します。 >>
     #card.delete(ms(0))
 
-    // ピクセルの式: 画面全体を陽炎のように揺らす。強さは効果のパラメータ 0 で、0 から 1 へ動かす。
-    #let amp = PixelExpr::param(0).mul(PixelExpr::num(1.2))
+    // ピクセルの式: 画面全体を陽炎のように揺らす。強さは式の変数 strength で、0 から 1 へ動かす。
+    #let strength = EffectVar::new("strength", 0.0)
+    #let amp = PixelExpr::var(strength).mul(PixelExpr::num(1.2))
     #let shimmer = amp.mul(PixelExpr::sin(PixelExpr::v().div(PixelExpr::num(3.0)).add(PixelExpr::time().div(PixelExpr::num(180.0)))))
-    #let haze = world.add_effect(Effect::Shader(PixelColor::sample(PixelVec2::new(PixelExpr::u().add(shimmer), PixelExpr::v()))))
-    #haze.animate_with(EffectAnimation::new(EffectParam::Entry(0), Composite::Replace,
+    #let haze = world.add_effect(PixelShader::new(PixelColor::sample(PixelVec2::new(PixelExpr::u().add(shimmer), PixelExpr::v()))))
+    #haze.animate_with(EffectAnimation::new(strength, Composite::Replace,
         Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::progress()), Lasting::For(ms(800))))
     陽炎のように揺れます (ピクセルの式から runtime が作った shader)。 >>
     #haze.remove()
@@ -1158,20 +1163,22 @@ scene explain_details(g: MyGame) -> MyGame {{
     サイコロを振りました: $(roll) (`g.random()`。ロードしても同じ目になります)。 >>
 
     // メッシュ: 画面全体を旗のようになびかせる。頂点の位置を式で動かす (格子の細かさは自動)。
-    #let wave = MeshExpr::param(0).mul(MeshExpr::sin(MeshExpr::u().div(MeshExpr::num(8.0)).add(MeshExpr::time().div(MeshExpr::num(250.0)))))
-    #let flag = world.add_effect(Effect::Mesh(MeshWarp::new(MeshVec2::new(MeshExpr::u(), MeshExpr::v().add(wave.mul(MeshExpr::num(3.0)))))))
-    #flag.animate_with(EffectAnimation::new(EffectParam::Entry(0), Composite::Replace,
+    #let swing = EffectVar::new("swing", 0.0)
+    #let wave = MeshExpr::var(swing).mul(MeshExpr::sin(MeshExpr::u().div(MeshExpr::num(8.0)).add(MeshExpr::time().div(MeshExpr::num(250.0)))))
+    #let flag = world.add_effect(MeshWarp::new(MeshVec2::new(MeshExpr::u(), MeshExpr::v().add(wave.mul(MeshExpr::num(3.0))))))
+    #flag.animate_with(EffectAnimation::new(swing, Composite::Replace,
         Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::progress()), Lasting::For(ms(800))))
     旗のようになびきます (メッシュの効果。頂点の式から runtime が作った shader)。 >>
     #flag.remove()
 
-    // 破片: 画面がガラスのように割れて散る (param 0 を 0 から 1 へ)。
-    #let t = ShardExpr::param(0)
+    // 破片: 画面がガラスのように割れて散る (式の変数 broken を 0 から 1 へ)。
+    #let broken = EffectVar::new("broken", 0.0)
+    #let t = ShardExpr::var(broken)
     #let away = ShardVec2::new(ShardExpr::center_x(), ShardExpr::center_y()).scale(t.mul(ShardExpr::num(1.5)))
     #let turn = t.mul(ShardExpr::rand(1.0, 7.0).sub(ShardExpr::num(0.5))).mul(ShardExpr::num(360.0))
     #let shards = Shatter::new(ShardPattern::Voronoi(40, 7.0)).offset(away).angle(turn).alpha(ShardExpr::num(1.0).sub(t))
-    #let glass = world.add_effect(Effect::Shatter(shards.margin(cw(30.0), ch(30.0))))
-    #glass.animate_with(EffectAnimation::new(EffectParam::Entry(0), Composite::Replace,
+    #let glass = world.add_effect(shards.margin(cw(30.0), ch(30.0)))
+    #glass.animate_with(EffectAnimation::new(broken, Composite::Replace,
         Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::ease_in(Expr::progress())), Lasting::For(ms(1500))))
     #g.pause_story_until_presentations_end()
     画面が割れて散りました (破片の効果。ボロノイ分割の 40 枚)。 >>
@@ -1197,14 +1204,14 @@ scene explain_details(g: MyGame) -> MyGame {{
     #g.pause_story_until_presentations_end()
     カードが縦の軸のまわりに 1 回転しました (`CanvasParam::Psi`。奥行きは perspective)。 >>
     // 横の軸で傾け、せん断も掛ける。
-    #card3d.set_phi(theta(35.0)).set_shear(theta(15.0), theta(0.0))
+    #card3d.set_phi(angle(35.0)).set_shear(angle(15.0), angle(0.0))
     横の軸で手前へ倒し、せん断で傾けました (`set_phi` / `set_shear`)。 >>
     #card3d.delete(ms(0))
 
     // canvas の文字: 画像と同じく効果やアニメーションを掛けられる。
     #let caption = g.canvas().text("第二章　塩の湖", z_index(7), cx(0.0), cy(25.0), CanvasTextStyle::new(ch(8.0)).weight(TextWeight::bold()).align(TextAlign::Center))
-    #caption.add_effect(Effect::Blur(cw(0.4), ch(0.4)))
-    #caption.set_psi(theta(30.0))
+    #caption.add_effect(Blur::new(cw(0.4), ch(0.4)))
+    #caption.set_psi(angle(30.0))
     canvas に文字を置き、ぼかして縦の軸で傾けました (`CanvasHandle::text`)。 >>
     #caption.delete(ms(0))
     // 動画: 絵は canvas に、音は同じファイルを video バスで鳴らす。1 回流して終わりまで待つ (クリックで飛ばせる)。
@@ -1234,7 +1241,7 @@ scene ending(g: MyGame) -> MyGame {{
     #biwa.appear(z_index(1), cx(-20.0), cy(0.0), CanvasSize::height(ch(80.0)), Alpha::opaque())
     // 背景描画
     // 今はstdの低レベルAPIを直で叩いているがいずれ抽象化される予定
-    #let bg = g.canvas().show(
+    #let bg = g.canvas().image(
         Image::new("images/background/background-countryside.jpg"),
         z_index(0),
         cx(0.0),
