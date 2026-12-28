@@ -258,6 +258,14 @@ name = "biwa-player-core"
 version = "0.1.0"
 
 [[package]]
+name = "biwa-player-figure"
+version = "0.1.0"
+dependencies = [
+ "biwa-player-core",
+ "tiny-skia",
+]
+
+[[package]]
 name = "biwa-player-image"
 version = "0.1.0"
 dependencies = [
@@ -289,6 +297,7 @@ name = "biwa-player-render"
 version = "0.1.0"
 dependencies = [
  "biwa-player-core",
+ "biwa-player-figure",
  "bytemuck",
  "etagere",
  "naga",

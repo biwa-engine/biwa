@@ -10,7 +10,8 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-use crate::canvas::{Canvas, Fit, MaskKind, Placement, TextSpec};
+use crate::canvas::{Canvas, ColorKey, Fit, MaskKind, NodeMaskMode, Placement, TextSpec};
+use crate::figure::{FigureSpec, FigureStyle, Length, LengthUnit, PathCmd, Primitive};
 use crate::video::VideoRequest;
 use crate::draw::{Blend, DrawItem, DrawList, IDENTITY, RoundedMask, TransitionKind};
 use crate::effect::EffectKind;
@@ -274,6 +275,7 @@ impl Engine {
                 theta,
                 units,
                 fit,
+                reference,
             } => {
                 self.check_canvas(canvas)?;
                 let fit = Fit::from_raw(fit)
@@ -294,34 +296,7 @@ impl Engine {
                         natural,
                     )
                     .map_err(UiError)?;
-            }
-            Syscall::CreateColor {
-                id,
-                canvas,
-                parent,
-                z_index,
-                x,
-                y,
-                width,
-                height,
-                alpha,
-                theta,
-                rgb,
-                units,
-            } => {
-                self.check_canvas(canvas)?;
-                let color = Color::rgba((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255);
-                self.canvas
-                    .create_color(
-                        id,
-                        canvas,
-                        (parent != 0).then_some(parent),
-                        color,
-                        z_index,
-                        placement(x, y, width, height, alpha, theta),
-                        units as u8,
-                    )
-                    .map_err(UiError)?;
+                self.canvas.set_reference(id, reference != 0).map_err(UiError)?;
             }
             Syscall::CreateText {
                 id,
@@ -338,6 +313,7 @@ impl Engine {
                 font,
                 max_width,
                 align,
+                reference,
             } => {
                 self.check_canvas(canvas)?;
                 let family = FontStack::parse(&font).map_err(UiError)?.map(SharedFontStack::new);
@@ -368,9 +344,10 @@ impl Engine {
                         units as u8,
                     )
                     .map_err(UiError)?;
+                self.canvas.set_reference(id, reference != 0).map_err(UiError)?;
             }
             Syscall::SetText { id, text } => self.canvas.set_text(id, text).map_err(UiError)?,
-            Syscall::CreateVideo { id, canvas, parent, path, z_index, x, y, width, height, alpha, units, fit } => {
+            Syscall::CreateVideo { id, canvas, parent, path, z_index, x, y, width, height, alpha, units, fit, reference } => {
                 self.check_canvas(canvas)?;
                 let fit = Fit::from_raw(fit).ok_or_else(|| UiError(format!("unknown canvas fit: {fit}")))?;
                 let path = normalize_asset_path(&path).map_err(UiError)?;
@@ -388,6 +365,7 @@ impl Engine {
                         fit,
                     )
                     .map_err(UiError)?;
+                self.canvas.set_reference(id, reference != 0).map_err(UiError)?;
                 self.video_requests.push(VideoRequest { image, path });
             }
             Syscall::VideoAddStart { id, after, offset, repeat } => self
@@ -407,6 +385,7 @@ impl Engine {
                 alpha,
                 theta,
                 units,
+                reference,
             } => {
                 self.check_canvas(canvas)?;
                 self.canvas
@@ -419,6 +398,7 @@ impl Engine {
                         units as u8,
                     )
                     .map_err(UiError)?;
+                self.canvas.set_reference(id, reference != 0).map_err(UiError)?;
             }
             Syscall::CreateMask {
                 id,
@@ -460,6 +440,97 @@ impl Engine {
                         fit,
                     )
                     .map_err(UiError)?;
+            }
+            Syscall::CreateFigure {
+                id,
+                canvas,
+                parent,
+                z_index,
+                x,
+                y,
+                units,
+                half_w,
+                half_h,
+                size_units,
+                primitive,
+                reference,
+            } => {
+                self.check_canvas(canvas)?;
+                let unit = |raw: i32| LengthUnit::from_raw(raw).ok_or_else(|| UiError(format!("unknown length unit: {raw}")));
+                let half = (Length::new(f64::from(half_w), unit(size_units)?), Length::new(f64::from(half_h), unit(size_units >> 2)?));
+                let primitive = match primitive {
+                    0 => Primitive::Path,
+                    1 => Primitive::Ellipse,
+                    other => return Err(UiError(format!("unknown figure primitive: {other}"))),
+                };
+                let spec = FigureSpec::new(primitive, half);
+                self.canvas
+                    .create_figure(id, canvas, (parent != 0).then_some(parent), z_index, (f64::from(x), f64::from(y)), units as u8, spec)
+                    .map_err(UiError)?;
+                self.canvas.set_reference(id, reference != 0).map_err(UiError)?;
+            }
+            Syscall::FigurePath { id, op, values, units } => {
+                let cmd = PathCmd::from_raw(op, values.map(f64::from), units)
+                    .ok_or_else(|| UiError(format!("unknown figure path op: {op}")))?;
+                self.canvas.add_figure_path(id, cmd).map_err(UiError)?;
+            }
+            Syscall::FigureStyle {
+                id,
+                fill,
+                stroke_width,
+                stroke_unit,
+                cap,
+                join,
+                miter_limit,
+                corner,
+                corner_unit,
+                softness,
+                softness_unit,
+            } => {
+                let style = FigureStyle::from_raw(
+                    fill,
+                    f64::from(stroke_width),
+                    stroke_unit,
+                    cap,
+                    join,
+                    f64::from(miter_limit),
+                    (f64::from(corner), corner_unit),
+                    (f64::from(softness), softness_unit),
+                )
+                .ok_or_else(|| UiError(format!("bad figure style for canvas object {id}")))?;
+                self.canvas.set_figure_style(id, style).map_err(UiError)?;
+            }
+            Syscall::CreateNodeMask {
+                id,
+                object,
+                source,
+                mode,
+                invert,
+                key_rgb,
+                key_a,
+                color_range,
+                alpha_range,
+                color_softness,
+                alpha_softness,
+            } => {
+                let mode = match mode {
+                    0 => NodeMaskMode::Alpha,
+                    1 => NodeMaskMode::Luminance,
+                    2 => NodeMaskMode::ColorKey(ColorKey {
+                        color: [
+                            ((key_rgb >> 16) & 255) as f32 / 255.0,
+                            ((key_rgb >> 8) & 255) as f32 / 255.0,
+                            (key_rgb & 255) as f32 / 255.0,
+                            (key_a / 255.0).clamp(0.0, 1.0),
+                        ],
+                        color_range: color_range.max(0.0),
+                        alpha_range: alpha_range.max(0.0),
+                        color_softness: color_softness.max(0.0),
+                        alpha_softness: alpha_softness.max(0.0),
+                    }),
+                    other => return Err(UiError(format!("unknown node mask mode: {other}"))),
+                };
+                self.canvas.create_node_mask(id, object, source, mode, invert != 0).map_err(UiError)?;
             }
             Syscall::SetOverflow { id, clip } => {
                 self.canvas.set_overflow(id, clip != 0).map_err(UiError)?
@@ -507,7 +578,7 @@ impl Engine {
                 id,
                 canvas,
                 parent,
-                path,
+                source,
                 z_index,
                 x,
                 y,
@@ -521,15 +592,12 @@ impl Engine {
                 self.check_canvas(canvas)?;
                 let ops = self.take_expression(expr)?;
                 let program = PixelProgram::build_kind(ops, ProgramKind::Particle).map_err(UiError)?;
-                let image = register_image(&mut self.images, &mut self.image_requests, &path).map_err(UiError)?;
-                let natural = self.image_sizes.get(&image).copied();
                 self.canvas
                     .create_particles(
                         id,
                         canvas,
                         (parent != 0).then_some(parent),
-                        image,
-                        natural,
+                        source,
                         z_index,
                         f64::from(x),
                         f64::from(y),
@@ -1348,7 +1416,9 @@ impl Engine {
             shaders: Vec::new(),
             uniforms: Vec::new(),
             geometries: Vec::new(),
+            figures: Vec::new(),
         };
+
         self.hits.clear();
         self.drawn_paint = self.ui.paint_generation();
         self.frame_count += 1;
@@ -1367,7 +1437,8 @@ impl Engine {
             shaper,
             &mut list.items,
         );
-        (list.shaders, list.uniforms, list.geometries) = self.canvas.take_frame_data();
+        let data = self.canvas.take_frame_data();
+        (list.shaders, list.uniforms, list.geometries, list.figures) = (data.shaders, data.uniforms, data.geometries, data.figures);
         self.layout = Some(layout);
         // 木や配置が変われば、ポインタが動かなくても下の要素が変わる。
         if self.pointer_at.is_some() || self.hover_target.is_some() {
@@ -2267,6 +2338,7 @@ mod tests {
             parent: 0,
             units: 0,
             fit: 0,
+                reference: 0,
         })
         .unwrap();
     }
@@ -2329,6 +2401,7 @@ mod tests {
                 parent: 0,
                 units: 0,
                 fit: 0,
+                reference: 0,
             })
             .is_err()
         };

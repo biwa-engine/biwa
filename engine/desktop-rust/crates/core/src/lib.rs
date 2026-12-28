@@ -22,6 +22,7 @@ pub mod effect;
 pub mod engine;
 pub mod event;
 pub mod expr;
+pub mod figure;
 pub mod font;
 pub mod geometry;
 pub mod image;

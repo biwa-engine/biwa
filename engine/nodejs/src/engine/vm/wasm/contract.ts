@@ -73,10 +73,13 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   sys_message_is_revealing: "call",
   sys_timeline_set_skip: "cast",
 
-  /** canvas に画像・単色の面・グループを置く。id を返すが、止まらない。 */
+  /** canvas に画像・グループを置く。id を返すが、止まらない。 */
   sys_canvas_object_create: "alloc",
-  sys_canvas_color_create: "alloc",
   sys_canvas_group_create: "alloc",
+  /** canvas に図形を置く (id を返す)・パスと書式を決める (ABI 18)。 */
+  sys_canvas_figure_create: "alloc",
+  sys_canvas_figure_path: "cast",
+  sys_canvas_figure_style: "cast",
   /** canvas に文字を置く (id を返す)・文字列を変える。 */
   sys_canvas_text_create: "alloc",
   sys_canvas_text_set: "cast",
@@ -84,8 +87,9 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   sys_canvas_video_create: "alloc",
   sys_canvas_video_add_start: "cast",
   sys_canvas_video_add_stop: "cast",
-  /** 物体のマスクを置く (id を返す)。 */
+  /** 物体のマスクを置く (id を返す)。物体を元にしたマスクも (ABI 18)。 */
   sys_canvas_mask_create: "alloc",
+  sys_canvas_mask_node_create: "alloc",
   sys_canvas_object_set_blend: "cast",
   sys_canvas_object_set_overflow: "cast",
   /** パラメータの落ち着いた値をすぐ変える。 */
@@ -219,7 +223,6 @@ export const STRING_ARGS: Record<string, readonly number[]> = {
   sys_message_push_text: [1, 11],
   sys_canvas_object_create: [1],
   sys_canvas_mask_create: [1],
-  sys_canvas_particles_create: [2],
   sys_canvas_text_create: [2, 11],
   sys_canvas_text_set: [1],
   sys_canvas_video_create: [2],

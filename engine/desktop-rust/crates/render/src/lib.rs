@@ -27,7 +27,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use biwa_player_core::draw::{Blend, DrawItem, DrawList, FilterOp, MaskMode, ShaderSource, TransitionKind};
+use biwa_player_core::draw::{Blend, DrawItem, DrawList, FilterOp, MaskMode, ParticleTexture, ShaderSource, TransitionKind};
 use biwa_player_core::geometry::{Color, Rect};
 use biwa_player_core::image::{DecodedImage, ImageHandle};
 use biwa_player_core::text::GlyphRasterizer;
@@ -122,7 +122,12 @@ const PROGRAM_UNIFORMS: usize = 68;
 const GEOMETRY_UNIFORMS: usize = 72;
 
 /// パーティクルの shader の uniform の数 (m0・m1・e0・e1・e2 の 20・スロット 64)。
-const PARTICLE_UNIFORMS: usize = 84;
+const PARTICLE_UNIFORMS: usize = 88;
+
+/// 図形のテクスチャか (番号が `FIGURE_IMAGE_BASE` から動画の番号の前まで)。
+fn is_figure(image: ImageHandle) -> bool {
+    (biwa_player_core::figure::FIGURE_IMAGE_BASE..0x8000_0000).contains(&image.0)
+}
 
 /// 効果のシェーダ (`effects.wgsl`) の `Params` と同じ並び。
 #[repr(C)]
@@ -182,7 +187,7 @@ enum Command {
     },
     /// パーティクル (粒 `count` 個)。
     Particles {
-        image: ImageHandle,
+        texture: ParticleTexture,
         key: u64,
         blend: Blend,
         uniforms: Vec<f32>,
@@ -305,6 +310,8 @@ pub struct Renderer {
     globals_group: wgpu::BindGroup,
     atlas_bind_group: wgpu::BindGroup,
     images: HashMap<ImageHandle, GpuImage>,
+    /// 図形のテクスチャの中身の鍵 (同じなら描き直さない)。
+    figure_keys: HashMap<ImageHandle, u64>,
     /// ルール画像が無いときに代わりに使う 1x1 の白。
     blank: wgpu::TextureView,
     /// ワイプのマスクの横のグラデーション (左が黒、右が白)。
@@ -727,6 +734,7 @@ impl Renderer {
             globals_group,
             atlas_bind_group,
             images: HashMap::new(),
+            figure_keys: HashMap::new(),
             blank,
             ramp_group,
             layers: HashMap::new(),
@@ -832,6 +840,21 @@ impl Renderer {
     /// 読み込んだ画像のテクスチャを全部捨てる (ゲームをやり直すとき。画像の番号が振り直されるため)。
     pub fn clear_images(&mut self) {
         self.images.clear();
+        self.figure_keys.clear();
+    }
+
+    /// このフレームの図形をテクスチャに描く (中身が変わったものだけ)。描かなかった図形のテクスチャは捨てる。
+    fn upload_figures(&mut self, list: &DrawList) {
+        for r in &list.figures {
+            if self.figure_keys.get(&r.image) != Some(&r.key) {
+                let image = biwa_player_figure::rasterize(r);
+                self.update_image(r.image, &image);
+                self.figure_keys.insert(r.image, r.key);
+            }
+        }
+        let live: std::collections::HashSet<ImageHandle> = list.figures.iter().map(|r| r.image).collect();
+        self.figure_keys.retain(|h, _| live.contains(h));
+        self.images.retain(|h, _| !is_figure(*h) || live.contains(h));
     }
 
     /// 1 フレーム描く。グリフの画像が要れば `glyphs` に頼む。
@@ -950,6 +973,7 @@ impl Renderer {
         glyphs: &mut dyn GlyphRasterizer,
         area: Rect,
     ) -> wgpu::CommandEncoder {
+        self.upload_figures(list);
         let (surface_w, surface_h) = (self.config.width, self.config.height);
         let area = clamp_area(area, surface_w, surface_h);
         let full = area == (0, 0, surface_w, surface_h);
@@ -1101,7 +1125,7 @@ impl Renderer {
             let particles: Vec<Option<wgpu::BindGroup>> = segment
                 .iter()
                 .filter_map(|c| match c {
-                    Command::Particles { image, uniforms, .. } => Some(self.particle_group(*image, uniforms)),
+                    Command::Particles { texture, uniforms, .. } => Some(self.particle_group(*texture, uniforms)),
                     _ => None,
                 })
                 .collect();
@@ -1480,9 +1504,12 @@ impl Renderer {
         pass.draw(0..*count, 0..1);
     }
 
-    /// パーティクルの shader の引数。画像がまだ無ければ `None`。
-    fn particle_group(&self, image: ImageHandle, uniforms: &[f32]) -> Option<wgpu::BindGroup> {
-        let view = &self.images.get(&image)?.view;
+    /// パーティクルの shader の引数。粒の絵 (元を描いたテクスチャ) がまだ無ければ `None`。
+    fn particle_group(&self, texture: ParticleTexture, uniforms: &[f32]) -> Option<wgpu::BindGroup> {
+        let view = match texture {
+            ParticleTexture::Layer(layer) => &self.layers.get(&layer)?.view,
+            ParticleTexture::None => &self.blank,
+        };
         let buffer = self.uniform(bytemuck::cast_slice(uniforms), "biwa particle params");
         Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("biwa particles"),
@@ -1968,7 +1995,7 @@ impl Renderer {
                         steps.push(Step::Layer { layer, rect, pass });
                     }
                 }
-                DrawItem::Particles { image, key, uniforms, count, origin_x, origin_y, blend } => {
+                DrawItem::Particles { texture, key, uniforms, count, origin_x, origin_y, blend } => {
                     let at = uniforms as usize;
                     let mut values: Vec<f32> =
                         list.uniforms.get(at..at + PARTICLE_UNIFORMS).map_or_else(Vec::new, <[f32]>::to_vec);
@@ -1976,7 +2003,7 @@ impl Renderer {
                     // m1 の平行移動 (変換の tx, ty)。
                     values[4] = origin_x;
                     values[5] = origin_y;
-                    pass.commands.push(Command::Particles { image, key, blend, uniforms: values, count });
+                    pass.commands.push(Command::Particles { texture, key, blend, uniforms: values, count });
                 }
                 DrawItem::Filter { src, dst, op: FilterOp::Mesh { key, uniforms, cols, rows } } => {
                     let at = uniforms as usize;
@@ -2021,15 +2048,18 @@ impl Renderer {
                     progress,
                     vague,
                 } => {
+                    let mut m = [[0.0; 4]; 5];
                     let mode = match mode {
                         MaskMode::Alpha => 0.0,
                         MaskMode::Luminance => 1.0,
                         MaskMode::Rule => 2.0,
+                        MaskMode::ColorKey { color, ranges } => {
+                            m[0] = color;
+                            m[1] = ranges;
+                            3.0
+                        }
                     };
-                    let params = EffectParams {
-                        m: [[0.0; 4]; 5],
-                        a: [mode, if invert { 1.0 } else { 0.0 }, progress, vague],
-                    };
+                    let params = EffectParams { m, a: [mode, if invert { 1.0 } else { 0.0 }, progress, vague] };
                     steps.push(Step::Effect {
                         src,
                         aux: Some(mask),

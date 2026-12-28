@@ -110,6 +110,27 @@ void main()
 const maskFragment = `${common}
 uniform sampler2D uMaskTexture;
 uniform vec4 uMask;
+// 色キー: キーの色 (乗算済みでない 0〜1) と、(色の距離のしきい値, 不透明度の距離のしきい値, 色のぼかしの幅, 不透明度のぼかしの幅)。
+uniform vec4 uKey;
+uniform vec4 uKeyRanges;
+
+// 距離 d がしきい値 range までなら 1、そこから幅 soft で 0 へ落ちる (幅 0 ならそこで切る)。
+float near(float d, float range, float soft)
+{
+    if (soft <= 0.0) return d <= range ? 1.0 : 0.0;
+    return 1.0 - clamp((d - range) / soft, 0.0, 1.0);
+}
+
+// 色キー: マスクの色 (乗算済みアルファ) がキーにどれだけ近いか。どちらかが透明なら色の距離は見ない。
+float colorKey(vec4 k)
+{
+    float alphaMatch = near(abs(k.a - uKey.a), uKeyRanges.y, uKeyRanges.w);
+    float colorMatch = 1.0;
+    if (k.a > 0.5 / 255.0 && uKey.a > 0.5 / 255.0) {
+        colorMatch = near(length(k.rgb / k.a - uKey.rgb) / sqrt(3.0), uKeyRanges.x, uKeyRanges.z);
+    }
+    return colorMatch * alphaMatch;
+}
 
 // しきい値 threshold (0〜1) より先に切り替わった割合。soft は境目の幅 (転換の shader と同じ)。
 float sweep(float threshold, float p, float soft)
@@ -125,8 +146,9 @@ void main()
     // 乗算済みアルファのままの輝度 (透明な所は黒)。
     float level = dot(k.rgb, vec3(0.2126, 0.7152, 0.0722));
     float m = k.a;
-    if (uMask.x > 0.5 && uMask.x < 1.5) m = level;
+    if (uMask.x > 2.5) m = colorKey(k);
     else if (uMask.x > 1.5) m = sweep(level, uMask.z, uMask.w);
+    else if (uMask.x > 0.5) m = level;
     if (uMask.y > 0.5) m = 1.0 - m;
     finalColor = c * m;
 }
@@ -204,17 +226,33 @@ export class MaskPass extends Filter {
         maskUniforms: new UniformGroup({
           uFilterMatrix: { value: new Matrix(), type: "mat3x3<f32>" },
           uMask: { value: new Float32Array(4), type: "vec4<f32>" },
+          uKey: { value: new Float32Array(4), type: "vec4<f32>" },
+          uKeyRanges: { value: new Float32Array(4), type: "vec4<f32>" },
         }),
         uMaskTexture: Texture.WHITE.source,
       },
     });
   }
 
-  /** `sprite` はフィルタを掛ける Sprite (マスクと同じ大きさのテクスチャ)。 */
-  set(mask: Texture, mode: number, invert: boolean, progress: number, vague: number, sprite: Sprite): void {
+  /**
+   * `sprite` はフィルタを掛ける Sprite (マスクと同じ大きさのテクスチャ)。`mode` は 0 alpha・1 luminance・2 rule・3 色キー
+   * (`key` がキーの色と距離のしきい値・ぼかしの幅)。
+   */
+  set(
+    mask: Texture,
+    mode: number,
+    invert: boolean,
+    progress: number,
+    vague: number,
+    sprite: Sprite,
+    key: { color: readonly number[]; ranges: readonly number[] } | null = null,
+  ): void {
     this.sprite = sprite;
     this.resources.uMaskTexture = mask.source;
-    this.resources.maskUniforms.uniforms.uMask = new Float32Array([mode, invert ? 1 : 0, progress, vague]);
+    const u = this.resources.maskUniforms.uniforms;
+    u.uMask = new Float32Array([mode, invert ? 1 : 0, progress, vague]);
+    u.uKey = new Float32Array(key?.color ?? [0, 0, 0, 0]);
+    u.uKeyRanges = new Float32Array(key?.ranges ?? [0, 0, 0, 0]);
   }
 
   override apply(filterManager: FilterSystem, input: Texture, output: RenderSurface, clearMode: CLEAR_OR_BOOL): void {

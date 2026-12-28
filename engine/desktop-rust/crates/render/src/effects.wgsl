@@ -10,7 +10,8 @@ struct Params {
     m3: vec4<f32>,
     m4: vec4<f32>,
     // ぼかし: (dx, dy, sigma, 0)。モザイク: (block_w, block_h, origin_x, origin_y)。
-    // マスク: (mode, invert, progress, vague)。mode は 0 alpha・1 luminance・2 rule。
+    // マスク: (mode, invert, progress, vague)。mode は 0 alpha・1 luminance・2 rule・3 色キー。
+    // 色キーは m0 がキーの色 (乗算済みでない 0〜1)、m1 が (色の距離のしきい値, 不透明度の距離のしきい値, 色のぼかしの幅, 不透明度のぼかしの幅)。
     a: vec4<f32>,
 };
 
@@ -94,6 +95,28 @@ fn sweep(threshold: f32, p: f32, soft: f32) -> f32 {
     return clamp((p * (1.0 + s) - threshold) / s, 0.0, 1.0);
 }
 
+// 距離 `d` がしきい値 `range` までなら 1、そこから幅 `soft` で 0 へ落ちる (幅 0 ならそこで切る)。
+fn near(d: f32, range: f32, soft: f32) -> f32 {
+    if soft <= 0.0 {
+        return select(0.0, 1.0, d <= range);
+    }
+    return 1.0 - clamp((d - range) / soft, 0.0, 1.0);
+}
+
+// 色キー: マスクの色 (乗算済みアルファ) がキーにどれだけ近いか。どちらかが透明なら色の距離は見ない。
+fn color_key(k: vec4<f32>) -> f32 {
+    let key = params.m0;
+    let r = params.m1;
+    let a = k.a;
+    let alpha_match = near(abs(a - key.a), r.y, r.w);
+    var color_match = 1.0;
+    if a > 0.5 / 255.0 && key.a > 0.5 / 255.0 {
+        let rgb = k.rgb / a;
+        color_match = near(length(rgb - key.rgb) / sqrt(3.0), r.x, r.z);
+    }
+    return color_match * alpha_match;
+}
+
 @fragment
 fn fs_mask(in: VertexOut) -> @location(0) vec4<f32> {
     let c = textureSampleLevel(src, tex_sampler, in.uv, 0.0);
@@ -101,10 +124,12 @@ fn fs_mask(in: VertexOut) -> @location(0) vec4<f32> {
     // 乗算済みアルファのままの輝度 (透明な所は黒)。
     let level = dot(k.rgb, vec3(0.2126, 0.7152, 0.0722));
     var m = k.a;
-    if params.a.x > 0.5 && params.a.x < 1.5 {
-        m = level;
+    if params.a.x > 2.5 {
+        m = color_key(k);
     } else if params.a.x > 1.5 {
         m = sweep(level, params.a.z, params.a.w);
+    } else if params.a.x > 0.5 {
+        m = level;
     }
     if params.a.y > 0.5 {
         m = 1.0 - m;

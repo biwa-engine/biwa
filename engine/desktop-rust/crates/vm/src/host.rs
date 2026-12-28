@@ -718,7 +718,8 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
          alpha: f32,
          theta: f32,
          units: i32,
-         fit: i32|
+         fit: i32,
+         reference: i32|
          -> Result<i32> {
             traced(&mut caller, |caller| {
                 let path = read_str(caller, path_ptr, path_len)?;
@@ -738,6 +739,7 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
                     theta,
                     units,
                     fit,
+                    reference,
                 });
                 Ok(id as i32)
             })
@@ -761,7 +763,8 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
          font_ptr: i32,
          font_len: i32,
          max_width: f32,
-         align: i32|
+         align: i32,
+         reference: i32|
          -> Result<i32> {
             traced(&mut caller, |caller| {
                 let text = read_str(caller, text_ptr, text_len)?;
@@ -783,6 +786,7 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
                     font,
                     max_width,
                     align,
+                    reference,
                 });
                 Ok(id as i32)
             })
@@ -803,7 +807,8 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
          height: f32,
          alpha: f32,
          units: i32,
-         fit: i32|
+         fit: i32,
+         reference: i32|
          -> Result<i32> {
             traced(&mut caller, |caller| {
                 let path = read_str(caller, path_ptr, path_len)?;
@@ -822,6 +827,7 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
                     alpha,
                     units,
                     fit,
+                    reference,
                 });
                 Ok(id as i32)
             })
@@ -854,36 +860,112 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
     )?;
     linker.func_wrap(
         ENGINE,
-        "sys_canvas_color_create",
+        "sys_canvas_figure_create",
         |mut caller: Caller<'_, HostState>,
          canvas: i32,
          parent: i32,
          z_index: i32,
          x: f32,
          y: f32,
-         width: f32,
-         height: f32,
-         alpha: f32,
-         theta: f32,
-         rgb: i32,
-         units: i32|
+         units: i32,
+         half_w: f32,
+         half_h: f32,
+         size_units: i32,
+         primitive: i32,
+         reference: i32|
          -> i32 {
             traced(&mut caller, |caller| {
                 let state = caller.data_mut();
                 let id = state.alloc_id();
-                state.cast(Syscall::CreateColor {
+                state.cast(Syscall::CreateFigure {
                     id,
                     canvas: canvas as u32,
                     parent: parent as u32,
                     z_index,
                     x,
                     y,
-                    width,
-                    height,
-                    alpha,
-                    theta,
-                    rgb,
                     units,
+                    half_w,
+                    half_h,
+                    size_units,
+                    primitive,
+                    reference,
+                });
+                id as i32
+            })
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_figure_path",
+        |mut caller: Caller<'_, HostState>, id: i32, op: i32, a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, units: i32| {
+            traced(&mut caller, |caller| {
+                caller.data_mut().cast(Syscall::FigurePath { id: id as u32, op, values: [a, b, c, d, e, f], units })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_figure_style",
+        |mut caller: Caller<'_, HostState>,
+         id: i32,
+         fill: i32,
+         stroke_width: f32,
+         stroke_unit: i32,
+         cap: i32,
+         join: i32,
+         miter_limit: f32,
+         corner: f32,
+         corner_unit: i32,
+         softness: f32,
+         softness_unit: i32| {
+            traced(&mut caller, |caller| {
+                caller.data_mut().cast(Syscall::FigureStyle {
+                    id: id as u32,
+                    fill,
+                    stroke_width,
+                    stroke_unit,
+                    cap,
+                    join,
+                    miter_limit,
+                    corner,
+                    corner_unit,
+                    softness,
+                    softness_unit,
+                })
+            });
+        },
+    )?;
+    linker.func_wrap(
+        ENGINE,
+        "sys_canvas_mask_node_create",
+        |mut caller: Caller<'_, HostState>,
+         object: i32,
+         source: i32,
+         mode: i32,
+         invert: i32,
+         key_rgb: i32,
+         key_a: f32,
+         color_range: f32,
+         alpha_range: f32,
+         color_softness: f32,
+         alpha_softness: f32|
+         -> i32 {
+            traced(&mut caller, |caller| {
+                let state = caller.data_mut();
+                let id = state.alloc_id();
+                state.cast(Syscall::CreateNodeMask {
+                    id,
+                    object: object as u32,
+                    source: source as u32,
+                    mode,
+                    invert,
+                    key_rgb,
+                    key_a,
+                    color_range,
+                    alpha_range,
+                    color_softness,
+                    alpha_softness,
                 });
                 id as i32
             })
@@ -902,7 +984,8 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
          height: f32,
          alpha: f32,
          theta: f32,
-         units: i32|
+         units: i32,
+         reference: i32|
          -> i32 {
             traced(&mut caller, |caller| {
                 let state = caller.data_mut();
@@ -919,6 +1002,7 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
                     alpha,
                     theta,
                     units,
+                    reference,
                 });
                 id as i32
             })
@@ -1092,8 +1176,7 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
         |mut caller: Caller<'_, HostState>,
          canvas: i32,
          parent: i32,
-         path_ptr: i32,
-         path_len: i32,
+         source: i32,
          z_index: i32,
          x: f32,
          y: f32,
@@ -1103,16 +1186,15 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
          lifetime: i32,
          emit_for: i32,
          height: f32|
-         -> Result<i32> {
+         -> i32 {
             traced(&mut caller, |caller| {
-                let path = read_str(caller, path_ptr, path_len)?;
                 let state = caller.data_mut();
                 let id = state.alloc_id();
                 state.cast(Syscall::CreateParticles {
                     id,
                     canvas: canvas as u32,
                     parent: parent as u32,
-                    path,
+                    source: source as u32,
                     z_index,
                     x,
                     y,
@@ -1123,7 +1205,7 @@ fn define_canvas(linker: &mut Linker<HostState>) -> Result<()> {
                     emit_for,
                     height,
                 });
-                Ok(id as i32)
+                id as i32
             })
         },
     )?;

@@ -1,0 +1,11 @@
+[package]
+name = "biwa-player-figure"
+description = "Rasterizes the figures (paths with fill and stroke) of the Biwa native player's canvas into RGBA images."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# パスのラスタライズ (tiny-skia) はここだけが使う。外に出すのは core の型だけである。
+[dependencies]
+biwa-player-core.workspace = true
+tiny-skia.workspace = true
