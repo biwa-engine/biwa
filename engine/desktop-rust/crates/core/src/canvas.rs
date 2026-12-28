@@ -4032,8 +4032,10 @@ mod tests {
     fn soft_figures_are_blurred_through_a_texture() {
         let mut c = Canvas::default();
         square_figure(&mut c, 7);
-        let mut style = figure::FigureStyle::default();
-        style.softness = crate::figure::Length::new(1.0, crate::figure::LengthUnit::CanvasHeight);
+        let style = figure::FigureStyle {
+            softness: crate::figure::Length::new(1.0, crate::figure::LengthUnit::CanvasHeight),
+            ..Default::default()
+        };
         c.set_figure_style(7, style).unwrap();
         let out = draw(&mut c, 0.0);
         assert!(out.iter().any(|i| matches!(i, DrawItem::Filter { op: FilterOp::Blur { .. }, .. })), "{out:?}");
@@ -4043,7 +4045,7 @@ mod tests {
     #[test]
     fn particles_draw_their_source_or_an_analytic_ellipse() {
         use crate::shader::ProgramKind;
-        let mut ops: Vec<Op> = (0..10).map(|i| Op::Const(if i == 2 || i >= 4 && i < 9 { 1.0 } else { 0.0 })).collect();
+        let mut ops: Vec<Op> = (0..10).map(|i| Op::Const(if i == 2 || (4..9).contains(&i) { 1.0 } else { 0.0 })).collect();
         ops.push(Op::Pack(10));
         let program = PixelProgram::build_kind(ops, ProgramKind::Particle).unwrap();
         let mut c = canvas_with_object();

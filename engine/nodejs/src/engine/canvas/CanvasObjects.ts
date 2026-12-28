@@ -1858,7 +1858,10 @@ export class CanvasObjects {
       this.visiting.add(object.id);
       this.project(frame, source.id, spb, sworld, renderer);
       const scale = Math.max(magnitudeOver(m, { x0: -1, y0: -1, x1: 1, y1: 1 }), 1e-6);
+      const attached = source.content.parent === source.node;
       const layer = this.renderLayer(frame, source, spb, sbox, Math.max(k * scale, 1e-3), renderer, source.sourceTargets);
+      // 元が場面に描かれている (テクスチャを使わない) なら、中身を戻す。
+      if (attached) source.node.addChildAt(source.content, 0);
       this.visiting.delete(object.id);
       if (layer === null) return;
       spec.shader.resources.uTexture = layer.texture.source;
@@ -1971,7 +1974,8 @@ export class CanvasObjects {
    * 物体の姿 (自分の中の座標。自分の位置・回転・不透明度は掛けない。効果・マスクは掛ける) を、倍率 `s` でテクスチャに描く
    * (ネイティブの `Painter::render_layer`)。テクスチャは `pool` から使い回す。`m` は物体の canvas の上の変換
    * (物体を元にしたマスクの元を、描かれた位置へ持ってくるのに使う。省くと物体の今の変換を求める)。
-   * `region` はテクスチャの範囲 (物体の中の px)。描くものが無ければ null。中身の Container は `node` に戻しておく。
+   * `region` はテクスチャの範囲 (物体の中の px)。描くものが無ければ null。中身の Container は `node` から外れたままになる
+   * (`node` に置き直すのは呼んだ側。テクスチャを表示に使うなら置き直さない)。
    */
   private renderLayer(
     frame: Frame,
@@ -1986,8 +1990,7 @@ export class CanvasObjects {
     // マスクの画像が読めるまでは描かない (中身が一瞬だけ全部見えないように)。
     const mask = object.mask === null ? undefined : this.objects.get(object.mask);
     if (mask !== undefined && mask.hasImage && mask.natural === null) return null;
-    const attached = object.content.parent === object.node;
-    if (attached) object.node.removeChild(object.content);
+    if (object.content.parent === object.node) object.node.removeChild(object.content);
     const screen = object.kind === "group" ? this.groupScreens.get(object.id) : undefined;
     const captured = screen?.frozen ?? null;
     const running = screen?.running ?? null;
@@ -1996,10 +1999,7 @@ export class CanvasObjects {
     let region = this.contentRegion(object, own, captured, running !== null || captured === null);
     region = { x0: region.x0 - pad[0], y0: region.y0 - pad[1], x1: region.x1 + pad[0], y1: region.y1 + pad[1] };
     const longest = Math.max(region.x1 - region.x0, region.y1 - region.y0) * s;
-    if (!(longest > 0)) {
-      if (attached) object.node.addChildAt(object.content, 0);
-      return null;
-    }
+    if (!(longest > 0)) return null;
     if (longest > MAX_TEXTURE) s *= MAX_TEXTURE / longest;
     const w = Math.max(Math.ceil((region.x1 - region.x0) * s), 1);
     const h = Math.max(Math.ceil((region.y1 - region.y0) * s), 1);
@@ -2034,7 +2034,6 @@ export class CanvasObjects {
         current = mixed;
       }
     }
-    if (attached) object.node.addChildAt(object.content, 0);
     // 図形のふちのぼかし (効果より先に掛ける)。
     if (object.figure !== null) {
       const sigma = lengthPx(object.figure.style.softness, frame.unit, [pb.w, pb.h]) * s;
