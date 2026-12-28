@@ -70,6 +70,11 @@ import std::game::canvas::MeshWarp;
 import std::game::canvas::Shatter;
 import std::game::canvas::ShardPattern;
 import std::game::canvas::ParticleEmitter;
+import std::game::canvas::Figure;
+import std::game::canvas::FigureStyle;
+import std::game::canvas::CanvasPoint;
+import std::game::canvas::FillRule;
+import std::game::animation::ParticleColor;
 import std::game::canvas::EffectAnimation;
 import std::game::canvas::RevealMask;
 import std::game::canvas::CanvasOverflow;
@@ -1107,13 +1112,13 @@ scene explain_details(g: MyGame) -> MyGame {{
             mul(Expr::num(1.0).sub(Expr::progress())),
         Lasting::For(ms(700))))
     // 白い面で一瞬光る。
-    #let flash = g.canvas().fill(Color::white(), z_index(5), cx(0.0), cy(0.0), cw(100.0), ch(100.0), Alpha::transparent())
+    #let flash = g.canvas().figure(Figure::rect(cx(0.0), cy(0.0), cw(100.0), ch(100.0)), z_index(5), FigureStyle::fill(Color::white()), Alpha::transparent())
     #flash.alpha_then().linear_then(Alpha::alpha(220), ms(80)).linear_then(Alpha::transparent(), ms(500)).animate()
     #g.pause_story_until_presentations_end()
     揺れと光は、終わってから本文が出ます (`pause_story_until_presentations_end`)。 >>
 
     // 夕方の色: 橙の面を乗算 (multiply) で重ねる。
-    #let tint = g.canvas().fill(Color::orange(), z_index(4), cx(0.0), cy(0.0), cw(100.0), ch(100.0), Alpha::transparent()).
+    #let tint = g.canvas().figure(Figure::rect(cx(0.0), cy(0.0), cw(100.0), ch(100.0)), z_index(4), FigureStyle::fill(Color::orange()), Alpha::transparent()).
         set_blend(Blend::Multiply)
     #tint.alpha_then().linear_then(Alpha::alpha(150), ms(1500)).animate()
     #g.pause_story_for(ms(600))
@@ -1136,9 +1141,9 @@ scene explain_details(g: MyGame) -> MyGame {{
 
     // 大きさを決めたグループ (カード)。中身はグループの単位 (gx / gw) で、カードの箱に合わせて並ぶ。
     #let card = g.canvas().sized_group(z_index(6), cx(0.0), cy(25.0), cw(70.0), ch(24.0)).set_overflow(CanvasOverflow::Clip)
-    #card.fill(Color::black(), z_index(0), gx(0.0), gy(0.0), gw(100.0), gh(100.0), Alpha::alpha(170))
-    #card.fill(Color::orange(), z_index(1), gx(-35.0), gy(0.0), gw(20.0), gh(70.0), Alpha::opaque())
-    #card.fill(Color::white(), z_index(1), gx(15.0), gy(0.0), gw(55.0), gh(12.0), Alpha::opaque())
+    #card.figure(Figure::rect(gx(0.0), gy(0.0), gw(100.0), gh(100.0)), z_index(0), FigureStyle::fill(Color::black()), Alpha::alpha(170))
+    #card.figure(Figure::rect(gx(-35.0), gy(0.0), gw(20.0), gh(70.0)), z_index(1), FigureStyle::fill(Color::orange()), Alpha::opaque())
+    #card.figure(Figure::rect(gx(15.0), gy(0.0), gw(55.0), gh(12.0)), z_index(1), FigureStyle::fill(Color::white()), Alpha::opaque())
     // ワイプのマスクで左から現す。
     #let reveal = card.mask_fill(RevealMask::wipe(0.3))
     #reveal.reveal(ms(900))
@@ -1190,15 +1195,43 @@ scene explain_details(g: MyGame) -> MyGame {{
     #let py = ParticleExpr::num(55.0).sub(ParticleExpr::life().mul(ParticleExpr::num(110.0)))
     #let spin = ParticleExpr::age().div(ParticleExpr::num(5.0)).mul(ParticleExpr::rand(2.0, 3.0).add(ParticleExpr::num(0.5)))
     #let fade = ParticleExpr::num(1.0).sub(ParticleExpr::life().mul(ParticleExpr::life()))
-    #let emitter = ParticleEmitter::new(ms(60), ms(4000)).height(ch(2.5)).position(ParticleVec2::new(px.add(sway), py)).angle(spin).alpha(fade)
-    #let confetti = g.canvas().particles(Image::new("sample.png"), z_index(8), cx(0.0), cy(0.0), emitter)
-    紙吹雪が降ります (パーティクル)。 >>
+    // 粒の元は描かない白い長方形 (参照の図形)。色は粒ごとの乱数で付ける (tint)。
+    #let paper = g.canvas().figure_reference(Figure::rect(cx(0.0), cy(0.0), ch(1.2), ch(2.0)), z_index(0), FigureStyle::fill(Color::white()), Alpha::opaque())
+    #let hue = ParticleColor::new(ParticleExpr::rand(4.0, 3.0), ParticleExpr::rand(5.0, 3.0), ParticleExpr::rand(6.0, 3.0), ParticleExpr::num(1.0))
+    #let emitter = ParticleEmitter::new(ms(60), ms(4000)).height(ch(2.5)).position(ParticleVec2::new(px.add(sway), py)).angle(spin).alpha(fade).tint(hue)
+    #let confetti = g.canvas().particles(paper, z_index(8), cx(0.0), cy(0.0), emitter)
+    紙吹雪が降ります (パーティクル。粒の元は描かない白い長方形で、色は粒ごとの乱数)。 >>
     #confetti.delete(ms(0))
+    #paper.delete(ms(0))
+
+    // 雪: 白い円を粒にし、大きさとふちのぼかしを粒ごとの乱数で変える (円の図形なら粒ごとにぼかせる)。
+    #let flake = g.canvas().figure_reference(Figure::circle(cx(0.0), cy(0.0), ch(1.0)), z_index(0), FigureStyle::fill(Color::white()), Alpha::opaque())
+    #let sx = ParticleExpr::rand(1.0, 9.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(110.0)).add(ParticleExpr::num(3.0).mul(ParticleExpr::sin(ParticleExpr::age().div(ParticleExpr::num(700.0)))))
+    #let sy = ParticleExpr::num(55.0).sub(ParticleExpr::life().mul(ParticleExpr::num(110.0)))
+    #let size = ParticleExpr::rand(2.0, 9.0).mul(ParticleExpr::num(1.2)).add(ParticleExpr::num(0.3))
+    #let soft = ParticleExpr::rand(3.0, 9.0).mul(ParticleExpr::num(0.5))
+    #let snow = g.canvas().particles(flake, z_index(8), cx(0.0), cy(0.0),
+        ParticleEmitter::new(ms(30), ms(7000)).height(ch(1.5)).position(ParticleVec2::new(sx, sy)).scale(size).softness(soft).alpha(ParticleExpr::num(0.9)))
+    雪が降ります (白い円の粒。大きさとぼかしは粒ごとの乱数)。 >>
+    #snow.delete(ms(0))
+    #flake.delete(ms(0))
+
+    // 図形: 円・角丸の矩形・扇形 (ドーナツ状)・多角形。塗りと線の色は動かせる。
+    #let sun = g.canvas().figure(Figure::circle(cx(-30.0), cy(20.0), ch(10.0)), z_index(7), FigureStyle::fill(Color::yellow()).with_stroke(ch(0.8), Color::orange()), Alpha::opaque())
+    #let panel = g.canvas().figure(Figure::rect(cx(10.0), cy(20.0), cw(30.0), ch(20.0)), z_index(7), FigureStyle::fill(Color::white()).with_stroke(ch(0.6), Color::black()).corner_radius(ch(3.0)), Alpha::alpha(220))
+    #let ring = g.canvas().figure(Figure::sector(cx(35.0), cy(20.0), ch(10.0), ch(5.0), angle(90.0), angle(-270.0)), z_index(7), FigureStyle::fill(Color::aqua()), Alpha::opaque())
+    #let star = g.canvas().figure(Figure::polygon(CanvasPoint::new(cx(-12.0), cy(10.0)), CanvasPoint::new(cx(-8.0), cy(-8.0)), CanvasPoint::new(cx(-21.0), cy(3.0)), CanvasPoint::new(cx(-3.0), cy(3.0)), CanvasPoint::new(cx(-16.0), cy(-8.0))), z_index(7), FigureStyle::fill(Color::red()).fill_rule(FillRule::EvenOdd), Alpha::opaque())
+    #sun.fill_color_to(Color::orange(), ms(1000))
+    図形を置きました (円・角丸の矩形・扇形・星形の多角形)。円の色が変わります。 >>
+    #sun.delete(ms(0))
+    #panel.delete(ms(0))
+    #ring.delete(ms(0))
+    #star.delete(ms(0))
 
     // 回転の残り 2 軸: カードを縦の軸のまわりに 1 回転させる (奥行きは canvas の perspective)。
     #let card3d = g.canvas().sized_group(z_index(6), cx(0.0), cy(20.0), cw(40.0), ch(30.0))
-    #card3d.fill(Color::orange(), z_index(0), gx(0.0), gy(0.0), gw(100.0), gh(100.0), Alpha::opaque())
-    #card3d.fill(Color::white(), z_index(1), gx(0.0), gy(30.0), gw(80.0), gh(12.0), Alpha::opaque())
+    #card3d.figure(Figure::rect(gx(0.0), gy(0.0), gw(100.0), gh(100.0)), z_index(0), FigureStyle::fill(Color::orange()), Alpha::opaque())
+    #card3d.figure(Figure::rect(gx(0.0), gy(30.0), gw(80.0), gh(12.0)), z_index(1), FigureStyle::fill(Color::white()), Alpha::opaque())
     #card3d.animate_with(CanvasAnimation::new(CanvasParam::Psi, Composite::Replace,
         Expr::mix(Expr::start_value(), Expr::num(360.0), Expr::ease_in_out(Expr::progress())), Lasting::For(ms(1600))))
     #g.pause_story_until_presentations_end()
