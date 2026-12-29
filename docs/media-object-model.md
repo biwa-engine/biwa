@@ -1,4 +1,4 @@
-# canvas のオブジェクト・効果・マスク・アニメーション・転換 (ABI 17)
+# canvas のオブジェクト・効果・マスク・アニメーション・転換 (ABI 18)
 
 canvas (UI Element `Canvas` の中の描画領域) に置くもの、それを時間で動かす仕組み、画面の転換の取り決め。
 ネイティブ (`engine/desktop-rust/crates/core/src/canvas.rs`・`effect.rs`・`animation.rs`・`expr.rs`、描画は `crates/render`) と
@@ -13,6 +13,8 @@ ABI 14 でピクセルの式 (式から shader を作る効果) と、OS の乱�
 ABI 15 でメッシュ・破片の効果とパーティクルを足し、式の根の命令を `Pack(n)` (出す数を `value` で決める) にした。
 ABI 16 で回転の残り 2 軸 (phi / psi)・グループの perspective・せん断を足した (「パラメータ」と「奥行き」の節)。
 ABI 17 で canvas の文字と動画を足した (「文字」と「動画」の節)。
+ABI 18 で図形 (単色の面 `sys_canvas_color_create` はこれに替えて廃止)・描かない物体 (参照)・物体を元にしたマスク・
+任意の物体を粒にするパーティクルを足した (「図形」「描かない物体」「物体を元にしたマスク」「パーティクル」の節)。
 
 ## 座標
 
@@ -37,10 +39,13 @@ ABI 17 で canvas の文字と動画を足した (「文字」と「動画」の
 
 | 種類 | syscall | 中身 |
 | --- | --- | --- |
-| 画像 | `sys_canvas_object_create(canvas, path, parent, z_index, x, y, w, h, alpha, theta, units, fit) -> id` | 非同期に読む。読めるまで描かない |
-| 単色の面 | `sys_canvas_color_create(canvas, parent, z_index, x, y, w, h, alpha, theta, rgb, units) -> id` | 暗転・フラッシュ・色を重ねる |
-| グループ | `sys_canvas_group_create(canvas, parent, z_index, x, y, w, h, alpha, theta, units) -> id` | 入れ物。w / h が負なら Auto |
+| 画像 | `sys_canvas_object_create(canvas, path, parent, z_index, x, y, w, h, alpha, theta, units, fit, reference) -> id` | 非同期に読む。読めるまで描かない |
+| 図形 | `sys_canvas_figure_create(canvas, parent, z_index, x, y, units, half_w, half_h, size_units, primitive, reference) -> id` | 塗りと線 (「図形」の節)。暗転・フラッシュも矩形の図形で |
+| グループ | `sys_canvas_group_create(canvas, parent, z_index, x, y, w, h, alpha, theta, units, reference) -> id` | 入れ物。w / h が負なら Auto |
 | マスク | `sys_canvas_mask_create(object, path, kind, invert, x, y, w, h, theta, units, fit) -> id` | `object` のマスク (下の節) |
+| 物体を元にしたマスク | `sys_canvas_mask_node_create(object, source, mode, invert, key_rgb, key_a, color_range, alpha_range, color_softness, alpha_softness) -> id` | `object` のマスク (「物体を元にしたマスク」の節) |
+
+- `reference` が 0 でなければ描かない物体 (参照) にする (「描かない物体」の節)。文字と動画の create も末尾に同じ引数を持つ。
 
 - `parent` はグループの id (0 なら canvas の直下)。グループは自分の位置・回転・拡大率・不透明度を中身に掛ける。
   Auto のグループの軸はグループの位置そのもの。Sized のグループの軸は箱の中の位置 (画像と同じ)。
@@ -59,7 +64,8 @@ ABI 17 で canvas の文字と動画を足した (「文字」と「動画」の
 - 色はどちらも **sRGB の値の上で**合成する (ネイティブは描く先も画像も sRGB でない形式にし、GPU に線形へ戻させない)。
 - `sys_canvas_object_set_overflow(id, clip)`: 0 なら中身が箱からはみ出しても切らない (既定)、1 なら箱で切る。
 - `sys_canvas_param_set(id, param, value)`: パラメータ (物体でも効果でもよい) の落ち着いた値をすぐ変える。走っているアニメーションは止めない。
-- `sys_canvas_object_delete(id, after)` で `after` ms 後に消す (グループは中身ごと、効果とマスクも一緒に。マスクを消すと親のマスクが外れる)。
+- `sys_canvas_object_delete(id, after)` で `after` ms 後に消す (グループは中身ごと、効果とマスクも一緒に。マスクを消すと親のマスクが外れる。
+  その物体を元にしたマスクも外れ、それを粒にしていたパーティクルは何も描かなくなる)。
   `sys_canvas_clear(canvas)` はその canvas のものをすべて今すぐ消す (std が scene の切れ目で呼ぶ)。
 - id は UI Element と同じ空間で vm が採番する (Web は Worker の `alloc`)。効果の id も同じ空間。
 
@@ -113,6 +119,8 @@ id = sys_canvas_effect_shader_create(object, e)        // 式を使い切って�
 - 出すピクセルごとの色 (sRGB の値、0〜1、乗算済みアルファではない) を決める式。`U` / `V` は今のピクセルの物体の中の位置
   (`Ox` / `Oy` と同じ: 箱の中心 0・端 ±50・v は上が正)、`Sample(ch)` は位置 (x, y) の元の絵の成分 (逆写像。描いた範囲の外は透明)。
   `Time` は効果を足してからの ms、`Param(i)` は効果のパラメータ。`Progress` / `From` は使えない。
+  std はこの番号を見せない。ゲームは式の変数 (`EffectVar`) を名前で作って式に埋め込み、std が効果を足すときに出てきた順に番号を振る
+  (`docs/std-api.md` の「式の変数」)。
 - runtime は式を DAG にして同じ形の部分式を 1 つにまとめ、今のピクセルに依らない極大の部分式 (定数・時間・パラメータ) を
   **スロット**にする。スロットは毎フレーム CPU が 64 bit で求めて uniform で渡す (時間が長くなっても sin の精度が落ちない)。
   依る部分だけを shader (ネイティブ WGSL・Web GLSL) にし、生成した文を鍵にして使い回す (定数だけが違う式は同じ shader)。
@@ -154,18 +162,23 @@ sys_canvas_effect_shatter_point(id, polygon, x, y)    // kind 3 (決めた多角
 ## パーティクル
 
 ```
-id = sys_canvas_particles_create(canvas, parent, path, z_index, x, y, units, e, interval, lifetime, emit_for, height)
+id = sys_canvas_particles_create(canvas, parent, source, z_index, x, y, units, e, interval, lifetime, emit_for, height)
 ```
 
-発生源は位置・不透明度・回転・拡大率を持つ物体で (箱は大きさ 0 の点)、ほかの物体と同じく動かせる。粒は画像 `path` の四角形で、
-高さ `height` (canvas の単位。幅は画像の縦横比)。`interval` [ms] ごとに 1 つ生まれ、`lifetime` [ms] で消える。`emit_for` [ms] の
-間だけ生み、負ならずっと生む。
+発生源は位置・不透明度・回転・拡大率を持つ物体で (箱は大きさ 0 の点)、ほかの物体と同じく動かせる。粒は物体 `source` (同じ canvas の
+物体かグループ。ふつうは描かない物体) の**姿**で、置かれた位置・回転は使わず、元の箱の高さを `height` (canvas の単位) に合わせて
+縮める (幅は箱の縦横比)。元の効果・マスク・不透明度・アニメーションは粒にも出る (毎フレーム元を 1 枚のテクスチャに描いて全部の粒で使う)。
+`interval` [ms] ごとに 1 つ生まれ、`lifetime` [ms] で消える。`emit_for` [ms] の間だけ生み、負ならずっと生む。
 
 - 粒ごとの状態は持たない。粒の数 `ceil(lifetime / interval)` (4096 まで) のインスタンスを毎フレーム描き、インスタンス `j` は今の
   周期の中の時刻から自分の番号と年齢を求める。同じ時刻なら必ず同じ絵になる (飛ばし・セーブ・ロードでずれない)。
-- `e` の根は `Pack(5)`: (x, y [canvas の単位、発生源から], 拡大率, 回転 [度], 不透明度 0〜1)。変数は `Index` (生まれた順の通し番号)・
+- `e` の根は `Pack(10)`: (x, y [canvas の単位、発生源から], 拡大率, 回転 [度], 不透明度 0〜1, 色に掛ける r, g, b, a [0〜1],
+  ぼかし [canvas の高さの単位])。色は元の姿の色 (乗算済みアルファ) に成分ごとに掛かる (白い元なら粒の色になる)。
+  ぼかしは元が楕円の図形 (塗りだけ・効果とマスクなし) のときだけ効き、そのときは粒を shader で解析的に描く (テクスチャを使わない)。
+  ほかの元ではぼかしは無視する (同じぼかしで足りるなら元の図形の `softness` を使う)。変数は `Index` (生まれた順の通し番号)・
   `Age` (生まれてからの ms)・`Life` (寿命の中の進み具合 0〜1)・`Time` (置いてからの ms)・`Param(i)`。
 - 式のパラメータ 0..15 は物体のパラメータ 32..47 で (段 D で足す物体のパラメータと重ならないよう、間を空けてある)、`sys_canvas_param_set` / `sys_canvas_animation_attach` で動かす。
+- 元が粒を描いている物体自身・その祖先 (描くと循環する) なら、その粒は描かない。
 - 粒は発生源の箱に入らない (広がりは式で決まるため)。発生源やそれを含む Auto のグループに効果を掛けると、描く範囲は箱の大きさに
   なって粒が切れる。効果を掛けるなら大きさを決めたグループ (`sized_group`) に入れる。
 
@@ -219,6 +232,56 @@ sys_canvas_video_add_stop(id, after)                     // その絵で止ま�
   絵と同じ時に開始・停止を積む (同じ発火で始まる)。ネイティブの音のデコードは WebM の Opus も読む (`crates/audio-decode`)。
   セーブ・ロードでシーク位置を戻すのは音と一緒に後で入れる。
 
+## 図形
+
+```
+id = sys_canvas_figure_create(canvas, parent, z_index, x, y, units, half_w, half_h, size_units, primitive, reference)
+sys_canvas_figure_path(id, op, v0, v1, v2, v3, v4, v5, units)      // primitive 0 (パス) の命令を 1 つ足す
+sys_canvas_figure_style(id, fill, stroke_width, stroke_unit, cap, join, miter_limit, corner, corner_unit, softness, softness_unit)
+```
+
+- `x` / `y` は図形の位置 (外接矩形の中心。`units` は画像と同じビット)。`half_w` / `half_h` は外接矩形の半分の幅・高さで、
+  単位は `size_units` (ビット 0〜1 が幅・2〜3 が高さ。0 cw・1 ch・2 gw・3 gh。gw / gh は親の箱の幅・高さの 1/100)。
+  箱は線の太さとぼかしを含まない (線とぼかしは箱の外へはみ出して描く)。
+- `primitive`: 1 楕円 (箱に内接する。円は std が `half_w` と `half_h` を同じ長さにして作る)、0 パス。
+- パスの命令 `op`: 0 移動 (x, y)・1 直線 (x, y)・2 2 次ベジェ (制御点, 点)・3 3 次ベジェ (制御点 2 つ, 点)・4 円弧 (x, y, rx, ry。
+  SVG の `A` で、`units` のビット 12 が大きい方の弧・13 が画面の上で時計回り)・5 閉じる。点は図形の位置からのずれで y は上が正。
+  値 i の長さの単位は `units` のビット 2i〜2i+1 (0 cw・1 ch・2 gw・3 gh)。描くたびに今の canvas・親の箱で px に直す。
+  円・矩形・扇形・多角形・折れ線は std がパスに組む (`library/std/src/game/canvas.biwa` の `Figure`)。
+- 書式: `fill` は 0 塗らない・1 nonzero・2 evenodd。`stroke_unit` が負なら線を引かない (線だけの図形も作れる)。線は輪郭の上を中心に引く。
+  `cap` は 0 butt (既定)・1 round・2 square、`join` は 0 miter・1 round・2 bevel、`miter_limit` は SVG と同じ (既定 4)。
+  `corner` は角の丸めの半径 (図形全体で 1 つ。直線どうしの角だけを丸める。半径は隣の辺の半分まで)。
+  `softness` はふちのぼかし (ガウスの標準偏差。ぼかしの効果と同じ。0 で無し)。
+- 色は物体のパラメータ: 20〜23 塗りの RGBA・24〜27 線の RGBA (0〜255)。ほかのパラメータと同じく `param_set` / `animation_attach`
+  で動かせる。物体の alpha は塗りと線の両方に掛かる。パスの点は動かせない。
+- 描画: CPU でテクスチャに描く (ネイティブは tiny-skia を使う `crates/figure`、Web は canvas 2D)。描く先の拡大率で描き、
+  パス・書式・色・px の大きさが同じ間は使い回す (色や大きさが動いている間は毎フレーム描き直す)。効果・マスク・合成・回転の残り 2 軸は画像と同じに掛かる。
+  パスの組み立て (単位・角の丸め・円弧を 3 次ベジェに) はネイティブ `crates/core/src/figure.rs`・Web `figure.ts` で同じ規則。
+
+## 描かない物体 (参照)
+
+create の `reference` が 0 でない物体 (画像・図形・文字・動画・グループ) は、木の中に置かれて位置・アニメーション・効果・マスクを
+ふつうに持つが、描く順のたどりで飛ばされる (グループなら中身ごと)。パーティクルの粒の元とマスクの元として使う。
+Auto のグループの箱にも入らない。std は `image_reference` などの `_reference` の付いたメソッドで作る (`docs/std-api.md`)。
+
+## 物体を元にしたマスク
+
+```
+m = sys_canvas_mask_node_create(object, source, mode, invert, key_rgb, key_a, color_range, alpha_range, color_softness, alpha_softness)
+```
+
+- 物体 `object` に、物体 `source` (同じ canvas の物体かグループ。描かない物体でもよい) を元にしたマスクを付ける
+  (前のマスクは消える)。元は**画面に描かれている位置と姿のまま**使う (元を動かせばマスクも動く)。描かない物体も、描いたとすれば
+  そこに出る位置で使う。`object` の中の座標へは `object` の画面の上の変換の逆を掛けて持ってくる。
+- 元にできないもの: マスク自身、`object` 自身とその祖先 (描くと `object` を含むので循環する)。描く途中で循環に当たったら
+  (粒やマスクを介した循環) その元は描かない。
+- `mode`: 0 alpha・1 luminance (透明な所は黒)・2 色キー。`invert` で反転する。
+- 色キーは、元のピクセルがキーの色 `key_rgb` (0xRRGGBB)・不透明度 `key_a` (0〜255) にどれだけ近いかで見せる。
+  距離は色が sRGB の値の距離を √3 で割ったもの、不透明度が差の絶対値 (どちらも 0〜1)。各軸で、距離が `*_range` までなら 1、
+  そこから `*_softness` の幅で 0 へ落ちる (`1 - clamp((d - range) / softness, 0, 1)`。softness が 0 なら段差)。
+  マスクの値は 2 軸の積。ピクセルかキーのどちらかが透明なら色の距離は見ず、不透明度だけで決める。
+  式はネイティブ `effects.wgsl` の `color_key`・Web `EffectFilters.ts` の `colorKey` で同じ。
+
 ## 乱数の種
 
 `sys_random_seed() -> i32` は OS の乱数から 32 bit を返す (ネイティブは getrandom、Web は Worker の中で crypto.getRandomValues。
@@ -249,6 +312,7 @@ scene の始まりの値 (`GameBase`) と一緒にセーブに入り、ロード
 | 13 | psi | 縦の軸 (y 軸) のまわりの回転 [度]。正で右端が奥へ行く |
 | 14 / 15 | shear_x / shear_y | せん断 [度]。`x' = x + tan(a) y` (正で上が右へ)・`y' = y + tan(b) x` (正で右が上へ)。89 度まで |
 | 16 | perspective | グループだけ。視点の距離 (canvas の高さの 1/100 が 1。既定 200)。0 以下なら奥行きを付けない |
+| 20..23 / 24..27 | 塗りの r, g, b, a / 線の r, g, b, a | 図形だけ (0〜255。「図形」の節) |
 | 32..47 | (パーティクルの式のパラメータ) | パーティクルの発生源だけ (「パーティクル」の節) |
 
 変換は `T(位置) · Rz(theta) · Rx(phi) · Ry(psi) · Sh(shear) · S(拡大率) · T(-軸)` (CSS の transform-origin、After Effects の

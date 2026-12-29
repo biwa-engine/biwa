@@ -33,7 +33,7 @@ import std::game::canvas::Cx::cx;
 import std::game::canvas::Cy::cy;
 import std::game::canvas::Cw::cw;
 import std::game::canvas::Ch::ch;
-import std::game::canvas::Theta::theta;
+import std::game::canvas::Angle::angle;
 import std::game::canvas::ZIndex::z_index;
 
 [[serialize]]
@@ -43,31 +43,31 @@ type CheckGame = Game[CheckState];
 type CheckUi = UiElement;
 
 fn main() {
-  let canvas = Canvas::new().width(percent(50.0)).height(percent(100.0));
-  let message_area = MessageArea::new().
-      width(percent(100.0)).
-      height(percent(20.0)).
-      margin_top(vh(80.0)).
-      padding_top(percent(1.0)).
-      padding_left(percent(2.0)).
-      background_color(Color::new(0, 0, 0, 191));
-  let selector_area = SelectorArea::new();
-  let body: CheckUi = Layers::new(canvas.into(), message_area.into(), selector_area.into()).into();
-  let scene_page = ScenePage::new(canvas.canvas_id(), message_area.message_area_id(), selector_area.selector_area_id(), body);
-  // Page を渡さないので、ScenePage がすぐに見え、`start_game` が `None` で呼ばれる。
-  Window::new(scene_page.on_load(start_game)).show();
+    let canvas = Canvas::new().width(percent(50.0)).height(percent(100.0));
+    let message_area = MessageArea::new().
+        width(percent(100.0)).
+        height(percent(20.0)).
+        margin_top(vh(80.0)).
+        padding_top(percent(1.0)).
+        padding_left(percent(2.0)).
+        background_color(Color::new(0, 0, 0, 191));
+    let selector_area = SelectorArea::new();
+    let body: CheckUi = Layers::new(canvas.into(), message_area.into(), selector_area.into()).into();
+    let scene_page = ScenePage::new(canvas.canvas_id(), message_area.message_area_id(), selector_area.selector_area_id(), body);
+    // Page を渡さないので、ScenePage がすぐに見え、`start_game` が `None` で呼ばれる。
+    Window::new(scene_page.on_load(start_game)).show();
 }
 
 fn start_game(window: WindowHandle, save: Option[SaveData]) {
-  let g: CheckGame = Game::new(window, "canvascheck", CheckState {});
-  g.exec(opening);
+    let g: CheckGame = Game::new(window, "canvascheck", CheckState {});
+    g.exec(opening);
 }
 
 scene opening(g: CheckGame) -> CheckGame {{
-    #let marker = g.canvas().show(Image::new("marker.png"), z_index(1), cx(0.0), cy(0.0), CanvasSize::width(cw(40.0)), Alpha::opaque())
-    #let panel = g.canvas().show(Image::new("panel.png"), z_index(0), cx(0.0), cy(0.0), CanvasSize::exact(cw(100.0), ch(100.0)), Alpha::opaque())
+    #let marker = g.canvas().image(Image::new("marker.png"), z_index(1), cx(0.0), cy(0.0), CanvasSize::width(cw(40.0)), Alpha::opaque())
+    #let panel = g.canvas().image(Image::new("panel.png"), z_index(0), cx(0.0), cy(0.0), CanvasSize::exact(cw(100.0), ch(100.0)), Alpha::opaque())
     回転なし。上端に白い帯、左が赤、右が青。 >>
-    #marker.and().rotate_and(theta(30.0)).animate_for(ms(300))
+    #marker.and().rotate_and(angle(30.0)).animate_for(ms(300))
     30 度 (反時計回り)。白い帯が右上がりになる。 >>
     #marker.and().x_move_and(cx(45.0)).animate_for(ms(300))
     右へ動かした。Canvas (左半分) の右端で切れる。 >>

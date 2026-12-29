@@ -47,7 +47,10 @@ describe("GLSL", () => {
       PixelProgram.build([i(Op.U), i(Op.V), i(Op.Const, 0), i(Op.Hash), i(Op.V), i(Op.U), i(Op.Const, 1), i(Op.Pack, 4)]),
       PixelProgram.build([i(Op.U), i(Op.V), i(Op.Pack, 2)], "mesh"),
       PixelProgram.build([i(Op.U), i(Op.V), i(Op.Index), i(Op.CenterX), i(Op.CenterY), i(Op.Pack, 5)], "shard"),
-      PixelProgram.build([i(Op.Index), i(Op.Age), i(Op.Life), i(Op.Index), i(Op.Age), i(Op.Pack, 5)], "particle"),
+      PixelProgram.build(
+        [i(Op.Index), i(Op.Age), i(Op.Life), i(Op.Index), i(Op.Age), i(Op.Const, 1), i(Op.Const, 1), i(Op.Const, 1), i(Op.Const, 1), i(Op.Life), i(Op.Pack, 10)],
+        "particle",
+      ),
     ];
     for (const p of programs) {
       if (typeof p === "string") throw new Error(p);

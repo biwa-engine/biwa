@@ -9,6 +9,8 @@
  * - Sized のグループの箱は自分の矩形、Auto のグループの箱は canvas の単位で置いた子の落ち着いた値の外接矩形。
  */
 
+import { figureSize, type FigureSpec } from "./figure";
+
 /** パラメータの番号 (ネイティブの `canvas::Param` と同じ)。 */
 export const Param = {
   X: 0,
@@ -60,7 +62,12 @@ export const Fit = { Exact: 0, Contain: 1 } as const;
 /** マスクの種類 (`sys_canvas_mask_create` の `kind`)。 */
 export const MaskKind = { Alpha: 0, Luminance: 1, Rule: 2, Wipe: 3 } as const;
 
-export type Kind = "image" | "color" | "group" | "mask" | "particles" | "text";
+export type Kind = "image" | "color" | "group" | "mask" | "nodemask" | "particles" | "text" | "figure";
+
+/** マスク (画像のマスクと物体を元にしたマスク)。描かず、親の物体に掛かる。 */
+export function isMaskKind(kind: Kind): boolean {
+  return kind === "mask" || kind === "nodemask";
+}
 
 /** 求めるのに要る物体の性質。 */
 export interface GeoObject {
@@ -81,6 +88,10 @@ export interface GeoObject {
   /** 負の w / h と Contain を決め終えたか。 */
   readonly resolved: boolean;
   readonly mask: number | null;
+  /** 描かない物体 (参照。ABI 18)。中身も描かれない。 */
+  readonly reference: boolean;
+  /** 図形の中身 (`kind` が "figure" のときだけ)。 */
+  readonly figure: FigureSpec | null;
 }
 
 export interface GeoValues {
@@ -155,6 +166,18 @@ export function projMultiply(m: Projective, n: Projective): Projective {
     }
   }
   return out;
+}
+
+/** 逆の変換 (特異なら null)。 */
+export function projInverse(m: Projective): Projective | null {
+  const [a, b, c, d, e, f, g, h, i] = m;
+  const A = e * i - f * h;
+  const B = -(d * i - f * g);
+  const C = d * h - e * g;
+  const det = a * A + b * B + c * C;
+  if (Math.abs(det) < 1e-12) return null;
+  const adj = [A, -(b * i - c * h), b * f - c * e, B, a * i - c * g, -(a * f - c * d), C, -(a * h - b * g), a * e - b * d];
+  return adj.map((v) => v / det);
 }
 
 export function fromAffine(a: Affine): Projective {
@@ -343,11 +366,16 @@ export class Frame {
     return base ? this.values.base(id, p) : this.values.value(id, p);
   }
 
-  /** 親 `parent` の子 (マスクを除く) を、描く順 (z_index, 作った順) に並べる。 */
+  /** 親 `parent` の描く子 (マスクと参照を除く) を、描く順 (z_index, 作った順) に並べる。 */
   children(canvasId: number, parent: number | null): GeoObject[] {
+    return this.childrenAll(canvasId, parent).filter((o) => !o.reference);
+  }
+
+  /** 親 `parent` の子 (マスクを除く。参照も含む) を、描く順に並べる。 */
+  childrenAll(canvasId: number, parent: number | null): GeoObject[] {
     const out: GeoObject[] = [];
     for (const o of this.objects.values()) {
-      if (o.canvasId === canvasId && o.parentId === parent && o.kind !== "mask") out.push(o);
+      if (o.canvasId === canvasId && o.parentId === parent && !isMaskKind(o.kind)) out.push(o);
     }
     return out.sort((a, b) => a.zIndex - b.zIndex || a.order - b.order);
   }
@@ -384,6 +412,9 @@ export class Frame {
     if (o.kind === "group" && !o.sized) return null;
     // 文字の箱は整形した大きさ (w / h は使わない)。
     if (o.kind === "text") return o.natural === null ? null : [o.natural.w, o.natural.h];
+    // 図形の箱は std が決めた外接矩形 (線とぼかしは外へはみ出す)。物体を元にしたマスクは自分では置かれない。
+    if (o.kind === "figure") return o.figure === null ? null : figureSize(o.figure, this.unit, [pb.w, pb.h]);
+    if (o.kind === "nodemask") return null;
     return [Math.max(w, 0), Math.max(h, 0)];
   }
 
@@ -455,7 +486,7 @@ export class Frame {
    * `settled` は、親の箱が確かなもの (Auto の箱なら canvas の単位の子が全部決まった) か。
    */
   collectResolutions(canvasId: number, parent: number | null, pb: BoxPx, settled: boolean, out: Array<[number, number, number]>): void {
-    const list = this.children(canvasId, parent);
+    const list = this.childrenAll(canvasId, parent);
     if (parent !== null) {
       const m = this.object(parent).mask;
       if (m !== null && this.objects.has(m)) list.push(this.object(m));

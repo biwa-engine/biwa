@@ -4,7 +4,7 @@
 //   1. そのまま。
 //   2. グレースケール: 赤は暗い灰色、青はほぼ黒 (sRGB の値に CSS と同じ行列)。白い帯は白のまま。
 //   3. 効果を外した: 1 と同じ (大きさも位置も)。
-//   4. ピクセルの式: 絵が左へ 10% ずれ、右端の 10% は透明。
+//   4. ピクセルの式: 絵が左へ 10% ずれ、右端の 10% は透明 (ずれは式の変数 dx の初期値 10)。
 //   5. ぼかし: 縁と赤・青の境がぼける。ぼけは箱の外へも広がる。
 //   6. モザイク: 4% 角のブロック (境の列だけが混ざった色)。
 //   7. ワイプのマスク (進み具合 0.5・ぼかし 0.2): 左側が見え、中ほどから右へ消えていく。
@@ -21,7 +21,16 @@
 //  18. 文字列を「書き換えた」に変える (ぼかしと回転はそのまま)。
 //  19. 動画 (グレースケール): 流す前は 1 枚目 (ウユニ塩湖の全景)。
 //  20. 動画を 2 秒の位置から流して 1 秒後 (3 秒の位置。少し寄った絵)。止めずに次へ進むと消える。
-//  21. パーティクル: marker の粒が上から降り、生まれてから回り続ける (反時計回り)。
+//  21. パーティクル: marker の粒が上から降り、生まれてから回り続ける (反時計回り。落ちる距離は式の変数 fall の初期値 90)。
+//      粒の元は描かない marker (参照)。
+//  22. 図形: 左上に黄の円 (黒い線)、その右に線だけの角丸の矩形、右上に水色の輪 (扇形を 270 度、内側をくり抜き)、
+//      左下に赤い星 (evenodd で中が抜ける)、中央下に丸い端の緑の折れ線、右下にしずく (3 次ベジェ) と半円 (円弧) のパス。
+//  23. 図形のふちのぼかしと色: ぼけた白い円が、0.6 秒で赤へ変わる。
+//  24. 物体を元にしたマスク (alpha): marker が「MASK」の文字の形にだけ見える (文字は描かない参照)。
+//  25. 色キー: 白い面が、marker の赤い所 (左半分) の形にだけ見える。
+//  26. 色キーの反転: 白い面が、marker の赤以外の所 (右半分と上の白い帯) にだけ見える。marker の外 (透明) も見える。
+//  27. 雪: ぼけた白い円の粒が降る (大きさとぼかしは粒ごと。色は水色を掛ける)。
+//  28. 描かないグループを粒の元に: 赤と青の小さな四角の組が粒になって降る。
 //
 // ネイティブ: `biwa build --platform web` してから `biwa-runtime --wasm dist/web/game.wasm --assets assets`
 // (`biwa dev` でもよい)。Web: `biwa dev --platform web`。
@@ -52,10 +61,25 @@ import std::game::canvas::Cx::cx;
 import std::game::canvas::Cy::cy;
 import std::game::canvas::Cw::cw;
 import std::game::canvas::Ch::ch;
-import std::game::canvas::Theta::theta;
+import std::game::canvas::Angle::angle;
 import std::game::canvas::ZIndex::z_index;
-import std::game::canvas::Effect;
-import std::game::canvas::Mask;
+import std::game::canvas::ColorFilter;
+import std::game::canvas::Blur;
+import std::game::canvas::Mosaic;
+import std::game::canvas::PixelShader;
+import std::game::canvas::RevealMask;
+import std::game::canvas::Figure;
+import std::game::canvas::FigureStyle;
+import std::game::canvas::FigurePath;
+import std::game::canvas::CanvasPoint;
+import std::game::canvas::FillRule;
+import std::game::canvas::LineCap;
+import std::game::canvas::LineJoin;
+import std::game::canvas::ArcSize;
+import std::game::canvas::ArcDirection;
+import std::game::canvas::MaskValue;
+import std::game::canvas::ColorKey;
+import std::game::animation::ParticleColor;
 import std::game::canvas::Blend;
 import std::game::canvas::Perspective;
 import std::game::canvas::CanvasTextStyle;
@@ -69,6 +93,7 @@ import std::game::canvas::Shatter;
 import std::game::canvas::ShardPattern;
 import std::game::canvas::ParticleEmitter;
 import std::game::animation::MeshExpr;
+import std::game::animation::EffectVar;
 import std::game::animation::PixelExpr;
 import std::game::animation::PixelVec2;
 import std::game::animation::PixelColor;
@@ -106,77 +131,127 @@ fn start_game(window: WindowHandle, save: Option[SaveData]) {
 }
 
 scene opening(g: CheckGame) -> CheckGame {{
-    #let panel = g.canvas().show(Image::new("panel.png"), z_index(0), cx(0.0), cy(0.0), CanvasSize::exact(cw(100.0), ch(100.0)), Alpha::opaque())
-    #let marker = g.canvas().show(Image::new("marker.png"), z_index(1), cx(0.0), cy(10.0), CanvasSize::width(cw(40.0)), Alpha::opaque())
+    #let panel = g.canvas().image(Image::new("panel.png"), z_index(0), cx(0.0), cy(0.0), CanvasSize::exact(cw(100.0), ch(100.0)), Alpha::opaque())
+    #let marker = g.canvas().image(Image::new("marker.png"), z_index(1), cx(0.0), cy(10.0), CanvasSize::width(cw(40.0)), Alpha::opaque())
     そのまま。 >>
-    #let gray = marker.add_effect(Effect::Grayscale(1.0))
+    #let gray = marker.add_effect(ColorFilter::grayscale(1.0))
     グレースケール。 >>
     #gray.remove()
     外した (元どおり)。 >>
-    #let shift = marker.add_effect(Effect::Shader(PixelColor::sample(PixelVec2::new(PixelExpr::u().add(PixelExpr::num(10.0)), PixelExpr::v()))))
+    #let dx = EffectVar::new("dx", 10.0)
+    #let shift = marker.add_effect(PixelShader::new(PixelColor::sample(PixelVec2::new(PixelExpr::u().add(PixelExpr::var(dx)), PixelExpr::v()))))
     ピクセル: 左へ 10% ずれる。 >>
     #shift.remove()
-    #let blur = marker.add_effect(Effect::Blur(cw(1.0), ch(1.0)))
+    #let blur = marker.add_effect(Blur::new(cw(1.0), ch(1.0)))
     ぼかし。 >>
     #blur.remove()
-    #let mosaic = marker.add_effect(Effect::Mosaic(cw(4.0), ch(4.0)))
+    #let mosaic = marker.add_effect(Mosaic::new(cw(4.0), ch(4.0)))
     モザイク。 >>
     #mosaic.remove()
-    #let wipe = marker.mask_fill(Mask::wipe(0.2)).set_progress(0.5)
+    #let wipe = marker.mask_fill(RevealMask::wipe(0.2)).set_progress(0.5)
     ワイプのマスク (左半分が見える)。 >>
     #wipe.delete(ms(0))
     #marker.set_blend(Blend::Difference)
     差の合成。 >>
     #marker.set_blend(Blend::Normal)
     #let wave = MeshExpr::num(10.0).mul(MeshExpr::sin(MeshExpr::u().div(MeshExpr::num(8.0))))
-    #let mesh = marker.add_effect(Effect::Mesh(MeshWarp::new(MeshVec2::new(MeshExpr::u(), MeshExpr::v().add(wave))).margin(cw(5.0), ch(10.0))))
+    #let mesh = marker.add_effect(MeshWarp::new(MeshVec2::new(MeshExpr::u(), MeshExpr::v().add(wave))).margin(cw(5.0), ch(10.0)))
     メッシュ: 縦に波打つ。 >>
     #mesh.remove()
     #let away = ShardVec2::new(ShardExpr::center_x(), ShardExpr::center_y()).scale(ShardExpr::num(0.4))
     #let shards = Shatter::new(ShardPattern::Grid(3, 3)).offset(away).angle(ShardExpr::index().mul(ShardExpr::num(10.0))).alpha(ShardExpr::num(0.8))
-    #let glass = marker.add_effect(Effect::Shatter(shards.margin(cw(10.0), ch(10.0))))
+    #let glass = marker.add_effect(shards.margin(cw(10.0), ch(10.0)))
     破片: 3x3 が外へ離れる。 >>
     #glass.remove()
-    #marker.set_psi(theta(40.0))
+    #marker.set_psi(angle(40.0))
     縦の軸で 40 度 (psi)。 >>
-    #marker.set_psi(theta(0.0))
-    #marker.set_phi(theta(40.0))
+    #marker.set_psi(angle(0.0))
+    #marker.set_phi(angle(40.0))
     横の軸で 40 度 (phi)。 >>
-    #marker.set_phi(theta(0.0))
-    #marker.set_shear(theta(20.0), theta(0.0))
+    #marker.set_phi(angle(0.0))
+    #marker.set_shear(angle(20.0), angle(0.0))
     横のせん断 20 度。 >>
-    #marker.set_shear(theta(0.0), theta(0.0))
+    #marker.set_shear(angle(0.0), angle(0.0))
     #let card = g.canvas().group(z_index(3), cx(0.0), cy(-25.0))
-    #card.show(Image::new("marker.png"), z_index(0), cx(0.0), cy(0.0), CanvasSize::width(cw(30.0)), Alpha::opaque())
-    #card.add_effect(Effect::Grayscale(1.0))
-    #card.set_phi(theta(45.0))
+    #card.image(Image::new("marker.png"), z_index(0), cx(0.0), cy(0.0), CanvasSize::width(cw(30.0)), Alpha::opaque())
+    #card.add_effect(ColorFilter::grayscale(1.0))
+    #card.set_phi(angle(45.0))
     効果つきのグループを横の軸で 45 度。 >>
     #card.delete(ms(0))
     #let flat = g.canvas().group(z_index(3), cx(0.0), cy(-25.0)).set_perspective(Perspective::Flat)
-    #let inner = flat.show(Image::new("marker.png"), z_index(0), cx(0.0), cy(0.0), CanvasSize::width(cw(30.0)), Alpha::opaque())
-    #inner.set_psi(theta(60.0))
+    #let inner = flat.image(Image::new("marker.png"), z_index(0), cx(0.0), cy(0.0), CanvasSize::width(cw(30.0)), Alpha::opaque())
+    #inner.set_psi(angle(60.0))
     平らなグループの中で縦の軸で 60 度。 >>
     #flat.delete(ms(0))
     #let style = CanvasTextStyle::new(ch(8.0)).weight(TextWeight::bold()).align(TextAlign::Center).max_width(cw(40.0))
     #let label = g.canvas().text("文字の物体 Text\n二行目", z_index(4), cx(0.0), cy(-18.0), style)
     文字 (中央揃え・2 行)。 >>
-    #label.add_effect(Effect::Blur(cw(0.3), ch(0.3)))
-    #label.set_psi(theta(40.0))
+    #label.add_effect(Blur::new(cw(0.3), ch(0.3)))
+    #label.set_psi(angle(40.0))
     文字にぼかしを掛け、縦の軸で 40 度。 >>
     #label.set_text("書き換えた")
     文字列を書き換えた。 >>
     #label.delete(ms(0))
     #let movie = g.canvas().video(Video::silent("movies/uyuni-av1.webm"), z_index(4), cx(0.0), cy(-20.0), CanvasSize::width(cw(40.0)))
-    #movie.add_effect(Effect::Grayscale(1.0))
+    #movie.add_effect(ColorFilter::grayscale(1.0))
     動画 (まだ流さない。1 枚目)。 >>
     #movie.play_free(VideoPlayback::new(SoundRepetition::Count(1), ms(2000)))
     #g.pause_story_for(ms(1000))
     動画を 2 秒の位置から流し、1 秒後。 >>
     #movie.delete(ms(0))
     #let px = ParticleExpr::rand(1.0, 3.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(90.0))
-    #let py = ParticleExpr::num(45.0).sub(ParticleExpr::life().mul(ParticleExpr::num(90.0)))
+    #let fall = EffectVar::new("fall", 90.0)
+    #let py = ParticleExpr::num(45.0).sub(ParticleExpr::life().mul(ParticleExpr::var(fall)))
     #let emitter = ParticleEmitter::new(ms(50), ms(3000)).height(ch(4.0)).position(ParticleVec2::new(px, py)).angle(ParticleExpr::age().div(ParticleExpr::num(10.0)))
-    #let p = g.canvas().particles(Image::new("marker.png"), z_index(2), cx(0.0), cy(0.0), emitter)
+    #let grain = g.canvas().image_reference(Image::new("marker.png"), z_index(0), cx(0.0), cy(0.0), CanvasSize::width(cw(4.0)), Alpha::opaque())
+    #let p = g.canvas().particles(grain, z_index(2), cx(0.0), cy(0.0), emitter)
     パーティクル。 >>
+    #p.delete(ms(0))
+    #marker.delete(ms(0))
+    #let sun = g.canvas().figure(Figure::circle(cx(-35.0), cy(25.0), ch(10.0)), z_index(3), FigureStyle::fill(Color::yellow()).with_stroke(ch(1.0), Color::black()), Alpha::opaque())
+    #let frame = g.canvas().figure(Figure::rect(cx(-5.0), cy(25.0), cw(25.0), ch(20.0)), z_index(3), FigureStyle::stroke(ch(1.2), Color::white()).corner_radius(ch(4.0)), Alpha::opaque())
+    #let ring = g.canvas().figure(Figure::sector(cx(30.0), cy(25.0), ch(12.0), ch(6.0), angle(90.0), angle(270.0)), z_index(3), FigureStyle::fill(Color::aqua()), Alpha::opaque())
+    #let star = g.canvas().figure(Figure::polygon(CanvasPoint::new(cx(-35.0), cy(-5.0)), CanvasPoint::new(cx(-29.0), cy(-25.0)), CanvasPoint::new(cx(-44.0), cy(-12.0)), CanvasPoint::new(cx(-26.0), cy(-12.0)), CanvasPoint::new(cx(-41.0), cy(-25.0))), z_index(3), FigureStyle::fill(Color::red()).fill_rule(FillRule::EvenOdd), Alpha::opaque())
+    #let line = g.canvas().figure(Figure::polyline(CanvasPoint::new(cx(-15.0), cy(-20.0)), CanvasPoint::new(cx(-8.0), cy(-8.0)), CanvasPoint::new(cx(0.0), cy(-20.0)), CanvasPoint::new(cx(8.0), cy(-8.0))), z_index(3), FigureStyle::stroke(ch(2.0), Color::lime()).cap(LineCap::Round).join(LineJoin::Round), Alpha::opaque())
+    #let drop = FigurePath::start(CanvasPoint::new(cx(25.0), cy(-2.0))).cubic_to(CanvasPoint::new(cx(33.0), cy(-12.0)), CanvasPoint::new(cx(31.0), cy(-24.0)), CanvasPoint::new(cx(25.0), cy(-24.0))).cubic_to(CanvasPoint::new(cx(19.0), cy(-24.0)), CanvasPoint::new(cx(17.0), cy(-12.0)), CanvasPoint::new(cx(25.0), cy(-2.0))).close().move_to(CanvasPoint::new(cx(36.0), cy(-14.0))).arc_to(CanvasPoint::new(cx(46.0), cy(-14.0)), cw(5.0), cw(5.0), ArcSize::Small, ArcDirection::Clockwise).close()
+    #let shapes = g.canvas().figure(Figure::path(drop), z_index(3), FigureStyle::fill(Color::purple()), Alpha::opaque())
+    図形 (円・角丸の線・輪・星・折れ線・パス)。 >>
+    #sun.delete(ms(0))
+    #frame.delete(ms(0))
+    #ring.delete(ms(0))
+    #star.delete(ms(0))
+    #line.delete(ms(0))
+    #shapes.delete(ms(0))
+    #let glow = g.canvas().figure(Figure::circle(cx(0.0), cy(10.0), ch(15.0)), z_index(3), FigureStyle::fill(Color::white()).softness(ch(2.0)), Alpha::opaque())
+    #glow.fill_color_to(Color::red(), ms(600))
+    #g.pause_story_until_presentations_end()
+    ぼけた円が赤へ変わった。 >>
+    #glow.delete(ms(0))
+    #let shown = g.canvas().image(Image::new("marker.png"), z_index(1), cx(0.0), cy(10.0), CanvasSize::width(cw(40.0)), Alpha::opaque())
+    #let word = g.canvas().text_reference("MASK", z_index(0), cx(0.0), cy(10.0), CanvasTextStyle::new(ch(20.0)).weight(TextWeight::bold()))
+    #shown.mask_by(word, MaskValue::alpha())
+    文字の形のマスク。 >>
+    #shown.delete(ms(0))
+    #word.delete(ms(0))
+    #let key = g.canvas().image_reference(Image::new("marker.png"), z_index(0), cx(0.0), cy(10.0), CanvasSize::width(cw(40.0)), Alpha::opaque())
+    #let sheet = g.canvas().figure(Figure::rect(cx(0.0), cy(10.0), cw(60.0), ch(50.0)), z_index(1), FigureStyle::fill(Color::white()), Alpha::opaque())
+    #sheet.mask_by(key, MaskValue::color_key(ColorKey::new(Color::red()).color_range(0.2)))
+    色キー (赤の所)。 >>
+    #sheet.mask_by(key, MaskValue::color_key(ColorKey::new(Color::red()).color_range(0.2)).inverted())
+    色キーの反転 (赤以外の所)。 >>
+    #sheet.delete(ms(0))
+    #key.delete(ms(0))
+    #let flake = g.canvas().figure_reference(Figure::circle(cx(0.0), cy(0.0), ch(1.0)), z_index(0), FigureStyle::fill(Color::white()), Alpha::opaque())
+    #let fx = ParticleExpr::rand(1.0, 5.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(100.0))
+    #let fy = ParticleExpr::num(50.0).sub(ParticleExpr::life().mul(ParticleExpr::num(100.0)))
+    #let blue = ParticleColor::new(ParticleExpr::num(0.6), ParticleExpr::num(0.9), ParticleExpr::num(1.0), ParticleExpr::num(1.0))
+    #let snow = g.canvas().particles(flake, z_index(2), cx(0.0), cy(0.0), ParticleEmitter::new(ms(40), ms(3000)).height(ch(3.0)).position(ParticleVec2::new(fx, fy)).scale(ParticleExpr::rand(2.0, 5.0).add(ParticleExpr::num(0.5))).softness(ParticleExpr::rand(3.0, 5.0).mul(ParticleExpr::num(0.8))).tint(blue))
+    雪。 >>
+    #snow.delete(ms(0))
+    #let pair = g.canvas().group_reference(z_index(0), cx(0.0), cy(0.0))
+    #pair.figure(Figure::rect(cx(-1.5), cy(0.0), ch(2.5), ch(2.5)), z_index(0), FigureStyle::fill(Color::red()), Alpha::opaque())
+    #pair.figure(Figure::rect(cx(1.5), cy(0.0), ch(2.5), ch(2.5)), z_index(0), FigureStyle::fill(Color::blue()), Alpha::opaque())
+    #let pairs = g.canvas().particles(pair, z_index(2), cx(0.0), cy(0.0), ParticleEmitter::new(ms(80), ms(3000)).height(ch(3.0)).position(ParticleVec2::new(fx, fy)))
+    描かないグループを粒の元に。 >>
     #endscene g
 }}

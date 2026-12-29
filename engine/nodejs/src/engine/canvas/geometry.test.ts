@@ -35,6 +35,8 @@ function world(inits: Init[], values: Record<number, number[]>): Frame {
       hasImage: false,
       resolved: false,
       mask: null,
+      reference: false,
+      figure: null,
       ...init,
     });
   }

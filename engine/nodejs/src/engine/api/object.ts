@@ -3,7 +3,7 @@ import { markSyncStarted } from "./event";
 import { fastForward, isSkipping } from "./skip";
 
 /**
- * canvas の syscall の実装 (ABI 17)。
+ * canvas の syscall の実装 (ABI 18)。
  *
  * `vm/wasm/host.ts` がこれを呼ぶ。オブジェクトの id・式の番号・アニメーションのハンドルは Worker が採番して渡す
  * (メインスレッドと往復せずに戻り値を返すため。`contract.ts` の `alloc`)。
@@ -34,26 +34,91 @@ export function createObject(
   theta: number,
   units: number,
   fit: number,
+  reference: number,
 ): void {
   engine().objects.createImage(id, canvasId, parent, path, zIndex, [x, y, w, h, alpha, theta], units, fit);
+  engine().objects.setReference(id, reference !== 0);
 }
 
-/** 単色の面を置く。`rgb` は 0xRRGGBB。 */
-export function createColor(
+/**
+ * 図形を置く (ABI 18)。`x` / `y` は図形の位置 (箱の中心)、`halfW` / `halfH` は箱の半分の幅・高さで、単位は `sizeUnits`
+ * (ビット 0〜1 が幅・2〜3 が高さ。0 cw・1 ch・2 gw・3 gh)。`primitive` は 0 パス・1 楕円。
+ */
+export function createFigure(
   id: number,
   canvasId: number,
   parent: number,
   zIndex: number,
   x: number,
   y: number,
-  w: number,
-  h: number,
-  alpha: number,
-  theta: number,
-  rgb: number,
   units: number,
+  halfW: number,
+  halfH: number,
+  sizeUnits: number,
+  primitive: number,
+  reference: number,
 ): void {
-  engine().objects.createColor(id, canvasId, parent, zIndex, [x, y, w, h, alpha, theta], rgb, units);
+  const o = engine().objects;
+  o.createFigure(
+    id,
+    canvasId,
+    parent,
+    zIndex,
+    x,
+    y,
+    units,
+    [
+      { value: halfW, unit: (sizeUnits & 3) as 0 | 1 | 2 | 3 },
+      { value: halfH, unit: ((sizeUnits >> 2) & 3) as 0 | 1 | 2 | 3 },
+    ],
+    primitive === 1,
+  );
+  o.setReference(id, reference !== 0);
+}
+
+/** 図形のパスに命令を足す。`op`: 0 移動・1 直線・2 2 次・3 3 次・4 円弧・5 閉じる。`units` は値ごとの長さの単位と円弧の向き。 */
+export function figurePath(id: number, op: number, a: number, b: number, c: number, d: number, e: number, f: number, units: number): void {
+  engine().objects.addFigurePath(id, op, [a, b, c, d, e, f], units);
+}
+
+/** 図形の書式。`fill`: 0 塗らない・1 nonzero・2 evenodd。`strokeUnit` が負なら線を引かない。 */
+export function figureStyle(
+  id: number,
+  fill: number,
+  strokeWidth: number,
+  strokeUnit: number,
+  cap: number,
+  join: number,
+  miterLimit: number,
+  corner: number,
+  cornerUnit: number,
+  softness: number,
+  softnessUnit: number,
+): void {
+  engine().objects.setFigureStyle(id, fill, strokeWidth, strokeUnit, cap, join, miterLimit, [corner, cornerUnit], [softness, softnessUnit]);
+}
+
+/** 物体 `object` に、物体 `source` を元にしたマスクを付ける (ABI 18)。`mode`: 0 alpha・1 luminance・2 色キー。 */
+export function createNodeMask(
+  id: number,
+  object: number,
+  source: number,
+  mode: number,
+  invert: number,
+  keyRgb: number,
+  keyA: number,
+  colorRange: number,
+  alphaRange: number,
+  colorSoftness: number,
+  alphaSoftness: number,
+): void {
+  const color = [((keyRgb >> 16) & 255) / 255, ((keyRgb >> 8) & 255) / 255, (keyRgb & 255) / 255, clamp01(keyA / 255)];
+  const ranges = [colorRange, alphaRange, colorSoftness, alphaSoftness].map((v) => Math.max(v, 0));
+  engine().objects.createNodeMask(id, object, source, mode, invert, { color, ranges });
+}
+
+function clamp01(v: number): number {
+  return Math.min(Math.max(v, 0), 1);
 }
 
 /** グループ (オブジェクトの入れ物) を置く。`w` / `h` が負なら箱は子から決まる。 */
@@ -69,8 +134,10 @@ export function createGroup(
   alpha: number,
   theta: number,
   units: number,
+  reference: number,
 ): void {
   engine().objects.createGroup(id, canvasId, parent, zIndex, [x, y, w, h, alpha, theta], units);
+  engine().objects.setReference(id, reference !== 0);
 }
 
 /** 物体 `object` のマスクを置く。`path` が空なら画像なし (ワイプ)。`kind` は 0 alpha・1 luminance・2 rule・3 wipe。 */
@@ -149,12 +216,15 @@ export function addShatterPoint(effect: number, polygon: number, x: number, y: n
   engine().objects.addShatterPoint(effect, polygon, x, y);
 }
 
-/** パーティクルの発生源を置く。`expr` は粒の位置・拡大率・回転・不透明度 (根が 5 つにまとめる命令)。`emitFor` が負ならずっと生む。 */
+/**
+ * パーティクルの発生源を置く。粒は物体 `source` の姿 (ABI 18)。`expr` は粒の位置・拡大率・回転・不透明度・色に掛けるもの・
+ * ぼかし (根が 10 にまとめる命令)。`emitFor` が負ならずっと生む。
+ */
 export function createParticles(
   id: number,
   canvasId: number,
   parent: number,
-  path: string,
+  source: number,
   zIndex: number,
   x: number,
   y: number,
@@ -165,7 +235,7 @@ export function createParticles(
   emitFor: number,
   height: number,
 ): void {
-  engine().objects.createParticles(id, canvasId, parent, path, zIndex, x, y, units, expr, [interval, lifetime, emitFor], height);
+  engine().objects.createParticles(id, canvasId, parent, source, zIndex, x, y, units, expr, [interval, lifetime, emitFor], height);
 }
 
 /**
@@ -187,8 +257,10 @@ export function createText(
   font: string,
   maxWidth: number,
   align: number,
+  reference: number,
 ): void {
   engine().objects.createText(id, canvasId, parent, text, zIndex, x, y, units, { size, weight, rgb, font, maxWidth, align });
+  engine().objects.setReference(id, reference !== 0);
 }
 
 /** 動画を置く (まだ流れない)。音は std が同じファイルを `video` バスの音として鳴らす。 */
@@ -205,8 +277,10 @@ export function createVideo(
   alpha: number,
   units: number,
   fit: number,
+  reference: number,
 ): void {
   engine().objects.createVideo(id, canvasId, parent, path, zIndex, [x, y, w, h, alpha, 0], units, fit);
+  engine().objects.setReference(id, reference !== 0);
 }
 
 /** 動画の開始を積む (次の発火で始まる)。`offset` [ms] から `repeat` 回 (0 ならずっと)。 */

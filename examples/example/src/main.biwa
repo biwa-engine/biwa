@@ -61,19 +61,28 @@ import std::game::save::SaveData;
 import std::game::save::CheckpointRecord;
 import std::game::canvas::CanvasSize;
 import std::game::canvas::CanvasTransition;
-import std::game::canvas::Effect;
+import std::game::canvas::ColorFilter;
+import std::game::canvas::ColorFilterParam;
+import std::game::canvas::Blur;
+import std::game::canvas::BlurParam;
+import std::game::canvas::PixelShader;
 import std::game::canvas::MeshWarp;
 import std::game::canvas::Shatter;
 import std::game::canvas::ShardPattern;
 import std::game::canvas::ParticleEmitter;
+import std::game::canvas::Figure;
+import std::game::canvas::FigureStyle;
+import std::game::canvas::MaskValue;
+import std::game::canvas::CanvasPoint;
+import std::game::canvas::FillRule;
+import std::game::animation::ParticleColor;
 import std::game::canvas::EffectAnimation;
-import std::game::canvas::EffectParam;
-import std::game::canvas::Mask;
+import std::game::canvas::RevealMask;
 import std::game::canvas::CanvasOverflow;
 import std::game::canvas::WipeDirection;
 import std::game::canvas::CanvasAnimation;
 import std::game::canvas::CanvasParam;
-import std::game::canvas::Theta::theta;
+import std::game::canvas::Angle::angle;
 import std::game::canvas::CanvasTextStyle;
 import std::game::font::TextWeight;
 import std::game::canvas::Video;
@@ -82,6 +91,7 @@ import std::game::canvas::Composite;
 import std::game::canvas::Lasting;
 import std::game::canvas::Blend;
 import std::game::animation::Expr;
+import std::game::animation::EffectVar;
 import std::game::animation::PixelExpr;
 import std::game::animation::PixelVec2;
 import std::game::animation::MeshExpr;
@@ -169,7 +179,8 @@ fn with_button_states(b: Box) -> Box {
         style(UiStyle::new().scale(0.96), UiState::Active).
         style(UiStyle::new().border_color(Color::new(0xff, 0xd2, 0x50, 0xff)).border_width(vh(0.4)), UiState::Focus).
         // 乗ったときは速く、離れたときはゆっくり変わる。
-        transition(UiTransition::new(UiEasing::EaseOut, ms(250)).all()).
+        // ふつうの状態へは背景と不透明度を補間する (不透明度は scene から `message_area().set_opacity(..)` で変える)。
+        transition(UiTransition::new(UiEasing::EaseOut, ms(250)).background_color().opacity()).
         transition(UiTransition::new(UiEasing::EaseOut, ms(100)).all(), UiState::Hover)
 }
 
@@ -866,8 +877,17 @@ fn main() {
         padding_bottom(vh(1.0)).
         padding_left(vw(2.5)).
         padding_right(vw(2.5)).
-        // corner_radius(vh(1.0)).
+        // 枠は Box と同じ property で飾れる。角丸と細い枠線を付け、ポインタを乗せると少し濃くする。
+        corner_radius(vh(1.0)).
+        border_width(vh(0.2)).
+        border_color(Color::new(255, 255, 255, 64)).
         background_color(Color::new(0, 0, 0, 191)).
+        style(UiStyle::new().background_color(Color::new(0, 0, 0, 220)), UiState::Hover).
+        transition(UiTransition::new(UiEasing::EaseOut, ms(100)).all(), UiState::Hover).
+        transition(UiTransition::new(UiEasing::EaseOut, ms(250)).all()).
+        // 本文が枠より長くなったら、縦にスクロールして最新の行を見せる。
+        overflow(Overflow::Scroll).
+        scroll_anchor(ScrollAnchor::End).
         // 本文はゲームに同梱したフォント (Kiwi Maru) で出す。無い字は既定のゴシック体に落ちる。
         text_font(Font::new(FontFamily::from_file("fonts/KiwiMaru/KiwiMaru-Regular.ttf")));
     // `#select` の選択肢を出すところ (画面の中ほどに縦に並ぶ)。
@@ -945,7 +965,7 @@ fn main() {
         show();
 }
 
-scene scenario = prologue --> ending;
+scene scenario = prologue --> ending --> end_role;
 
 // シナリオ
 scene prologue(g: MyGame) -> MyGame {{
@@ -960,7 +980,7 @@ scene prologue(g: MyGame) -> MyGame {{
         biwa_normal)
     // 背景描画
     // 今はstdの低レベルAPIを直で叩いているがいずれ抽象化される予定
-    #let bg = g.canvas().show(
+    #let bg = g.canvas().image(
         Image::new("images/background/background-countryside.jpg"),
         z_index(0),
         cx(0.0),
@@ -1060,28 +1080,42 @@ scene prologue(g: MyGame) -> MyGame {{
 }}
 
 scene explain_details(g: MyGame) -> MyGame {{
-    // canvas のグループ・軸・式のアニメーション・単色の面・合成方法を見せる。
+    // canvas のグループ・軸・式のアニメーション・図形・マスク・合成方法を見せる。
     // 背景と立ち絵を 1 つのグループ (world) に入れる。グループを揺らせば画面全体が揺れる。
     #let world = g.canvas().group(z_index(0), cx(0.0), cy(0.0))
-    #world.show(
+    #world.image(
         Image::new("images/background/background-countryside.jpg"),
         z_index(0), cx(0.0), cy(0.0), CanvasSize::height(ch(100.0)), Alpha::opaque())
-    // 立ち絵は足元 (下端の中央) を軸にし、その点を画面の下端に置く。
-    #let pic = world.show(
-        Image::new("images/character/biwa/josei_20_a.png"),
-        z_index(1), cx(0.0), cy(-50.0), CanvasSize::height(ch(85.0)), Alpha::opaque()).
+    // 立ち絵を 1 つのグループ (chara) に入れる。グループの位置が足元 (Auto のグループの軸は位置そのもの)。
+    // 動き (呼吸・移動) はグループに付ける。
+    #let biwa_image = Image::new("images/character/biwa/josei_20_a.png")
+    #let chara = world.group(z_index(2), cx(0.0), cy(-50.0))
+    // 影絵の型: 同じ画像を描かない物体 (参照) として、立ち絵から x・y の正の向き (右上) へずらして置く。
+    // chara の中にあるので、呼吸や移動も一緒に受ける。
+    #let shadow_shape = chara.image_reference(biwa_image, z_index(0), cx(1.5), cy(1.5), CanvasSize::height(ch(85.0)), Alpha::opaque()).
         set_anchor(ox(0.0), oy(-50.0))
+    // 立ち絵は足元 (下端の中央) を軸にし、その点をグループの位置に置く。
+    #chara.image(biwa_image, z_index(1), cx(0.0), cy(0.0), CanvasSize::height(ch(85.0)), Alpha::opaque()).
+        set_anchor(ox(0.0), oy(-50.0))
+    // 影絵: 画面いっぱいの黒い矩形を、型の不透明度で切り抜く (`mask_by`)。マスクは型が画面に描かれる位置に追従する。
+    #let shadow = world.figure(Figure::rect(cx(0.0), cy(0.0), cw(100.0), ch(100.0)), z_index(1), FigureStyle::fill(Color::black()), Alpha::transparent())
+    #shadow.mask_by(shadow_shape, MaskValue::alpha())
     // 呼吸: 縦と横の拡大率に 1 + 0.005 sin(2π t / 4000) を掛け続ける (足元が軸なので足は浮かない)。
     #let breathing = Expr::num(1.0).add(Expr::num(0.005).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(4000.0)))))
-    #let breath = pic.animate_free_with(
+    #let breath = chara.animate_free_with(
         CanvasAnimation::new(CanvasParam::ScaleY, Composite::Multiply, breathing, Lasting::Forever),
         CanvasAnimation::new(CanvasParam::ScaleX, Composite::Multiply, breathing, Lasting::Forever))
     詳しい説明の scene へ溶けるように移りました (`transition_canvas`)。
     立ち絵はずっと息をしています (縦と横の拡大率に掛ける式のアニメーション)。 >>
 
-    // 呼吸 (Multiply) は残したまま、位置 (Replace) だけを動かす。
-    #pic.and().x_easeout_and(cx(22.0)).animate_for(ms(1200))
-    呼吸を続けたまま、右へ動きます。 >>
+    // 影絵を半透明で現す。
+    #shadow.alpha_then().linear_then(Alpha::alpha(150), ms(500)).animate()
+    立ち絵の影絵を、右上へ少しずらして後ろに重ねました (黒い矩形を、描かない立ち絵の形で切り抜くマスク)。 >>
+
+    // 呼吸 (Multiply) は残したまま、位置 (Replace) だけを動かす。影絵の型も同じグループなので、影絵も一緒に動く。
+    #chara.and().x_easeout_and(cx(22.0)).animate_for(ms(1200))
+    呼吸を続けたまま、影絵と一緒に右へ動きます。 >>
+    #shadow.alpha_then().linear_then(Alpha::transparent(), ms(500)).animate()
 
     // 画面全体の揺れ: グループの x に、減衰する揺れを足す (Add)。
     #world.animate_with(CanvasAnimation::new(
@@ -1092,13 +1126,13 @@ scene explain_details(g: MyGame) -> MyGame {{
             mul(Expr::num(1.0).sub(Expr::progress())),
         Lasting::For(ms(700))))
     // 白い面で一瞬光る。
-    #let flash = g.canvas().fill(Color::white(), z_index(5), cx(0.0), cy(0.0), cw(100.0), ch(100.0), Alpha::transparent())
+    #let flash = g.canvas().figure(Figure::rect(cx(0.0), cy(0.0), cw(100.0), ch(100.0)), z_index(5), FigureStyle::fill(Color::white()), Alpha::transparent())
     #flash.alpha_then().linear_then(Alpha::alpha(220), ms(80)).linear_then(Alpha::transparent(), ms(500)).animate()
     #g.pause_story_until_presentations_end()
     揺れと光は、終わってから本文が出ます (`pause_story_until_presentations_end`)。 >>
 
     // 夕方の色: 橙の面を乗算 (multiply) で重ねる。
-    #let tint = g.canvas().fill(Color::orange(), z_index(4), cx(0.0), cy(0.0), cw(100.0), ch(100.0), Alpha::transparent()).
+    #let tint = g.canvas().figure(Figure::rect(cx(0.0), cy(0.0), cw(100.0), ch(100.0)), z_index(4), FigureStyle::fill(Color::orange()), Alpha::transparent()).
         set_blend(Blend::Multiply)
     #tint.alpha_then().linear_then(Alpha::alpha(150), ms(1500)).animate()
     #g.pause_story_for(ms(600))
@@ -1106,26 +1140,26 @@ scene explain_details(g: MyGame) -> MyGame {{
 
     // 回想: 画面全体 (world) にセピアの効果を足し、強さを 0 から 1 へ動かす。
     #tint.alpha_then().linear_then(Alpha::transparent(), ms(600)).animate()
-    #let sepia = world.add_effect(Effect::Sepia(0.0))
-    #sepia.animate_with(EffectAnimation::new(EffectParam::Amount, Composite::Replace,
+    #let sepia = world.add_effect(ColorFilter::sepia(0.0))
+    #sepia.animate_with(EffectAnimation::new(ColorFilterParam::Amount, Composite::Replace,
         Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::ease_out(Expr::progress())), Lasting::For(ms(1200))))
     画面全体がセピアになりました (グループに掛けた効果)。 >>
     // 背景だけをぼかす。ぼけた分は外へ広がる。
-    #let blur = world.add_effect(Effect::Blur(cw(0.0), ch(0.0)))
+    #let blur = world.add_effect(Blur::new(cw(0.0), ch(0.0)))
     #blur.animate_with(
-        EffectAnimation::new(EffectParam::X, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(0.4), Expr::progress()), Lasting::For(ms(800))),
-        EffectAnimation::new(EffectParam::Y, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(0.6), Expr::progress()), Lasting::For(ms(800))))
+        EffectAnimation::new(BlurParam::Width, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(0.4), Expr::progress()), Lasting::For(ms(800))),
+        EffectAnimation::new(BlurParam::Height, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(0.6), Expr::progress()), Lasting::For(ms(800))))
     効果は足した順に掛かります (セピアの後にぼかし)。 >>
     #sepia.remove()
     #blur.remove()
 
     // 大きさを決めたグループ (カード)。中身はグループの単位 (gx / gw) で、カードの箱に合わせて並ぶ。
     #let card = g.canvas().sized_group(z_index(6), cx(0.0), cy(25.0), cw(70.0), ch(24.0)).set_overflow(CanvasOverflow::Clip)
-    #card.fill(Color::black(), z_index(0), gx(0.0), gy(0.0), gw(100.0), gh(100.0), Alpha::alpha(170))
-    #card.fill(Color::orange(), z_index(1), gx(-35.0), gy(0.0), gw(20.0), gh(70.0), Alpha::opaque())
-    #card.fill(Color::white(), z_index(1), gx(15.0), gy(0.0), gw(55.0), gh(12.0), Alpha::opaque())
+    #card.figure(Figure::rect(gx(0.0), gy(0.0), gw(100.0), gh(100.0)), z_index(0), FigureStyle::fill(Color::black()), Alpha::alpha(170))
+    #card.figure(Figure::rect(gx(-35.0), gy(0.0), gw(20.0), gh(70.0)), z_index(1), FigureStyle::fill(Color::orange()), Alpha::opaque())
+    #card.figure(Figure::rect(gx(15.0), gy(0.0), gw(55.0), gh(12.0)), z_index(1), FigureStyle::fill(Color::white()), Alpha::opaque())
     // ワイプのマスクで左から現す。
-    #let reveal = card.mask_fill(Mask::wipe(0.3))
+    #let reveal = card.mask_fill(RevealMask::wipe(0.3))
     #reveal.reveal(ms(900))
     #g.pause_story_until_presentations_end()
     カードがワイプのマスクで左から現れました (`sized_group` と `mask_fill`)。 >>
@@ -1134,11 +1168,23 @@ scene explain_details(g: MyGame) -> MyGame {{
     箱を縮めると中身も合わせて並び直します。 >>
     #card.delete(ms(0))
 
-    // ピクセルの式: 画面全体を陽炎のように揺らす。強さは効果のパラメータ 0 で、0 から 1 へ動かす。
-    #let amp = PixelExpr::param(0).mul(PixelExpr::num(1.2))
+    // メッセージ欄を scene の中で変える (`message_area()`)。変えた見た目は scene の出力で、scene が終わると宣言した見た目に戻る。
+    #g.message_area().set_opacity(0.0)
+    #g.pause_story_for(ms(1200))
+    #g.message_area().set_opacity(1.0)
+    メッセージ欄を一度消して、また出しました (`message_area().set_opacity(..)`。宣言した遷移で補間されます)。 >>
+    #g.message_area().set_background_color(Color::new(60, 30, 0, 200))
+    #g.message_area().set_text_align(TextAlign::Center)
+    #g.message_area().set_justify(Justify::Center)
+    メッセージ欄の色と本文の置き方を変えました。
+    この scene が終わると、宣言した見た目に戻ります。 >>
+
+    // ピクセルの式: 画面全体を陽炎のように揺らす。強さは式の変数 strength で、0 から 1 へ動かす。
+    #let strength = EffectVar::new("strength", 0.0)
+    #let amp = PixelExpr::var(strength).mul(PixelExpr::num(1.2))
     #let shimmer = amp.mul(PixelExpr::sin(PixelExpr::v().div(PixelExpr::num(3.0)).add(PixelExpr::time().div(PixelExpr::num(180.0)))))
-    #let haze = world.add_effect(Effect::Shader(PixelColor::sample(PixelVec2::new(PixelExpr::u().add(shimmer), PixelExpr::v()))))
-    #haze.animate_with(EffectAnimation::new(EffectParam::Entry(0), Composite::Replace,
+    #let haze = world.add_effect(PixelShader::new(PixelColor::sample(PixelVec2::new(PixelExpr::u().add(shimmer), PixelExpr::v()))))
+    #haze.animate_with(EffectAnimation::new(strength, Composite::Replace,
         Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::progress()), Lasting::For(ms(800))))
     陽炎のように揺れます (ピクセルの式から runtime が作った shader)。 >>
     #haze.remove()
@@ -1147,20 +1193,22 @@ scene explain_details(g: MyGame) -> MyGame {{
     サイコロを振りました: $(roll) (`g.random()`。ロードしても同じ目になります)。 >>
 
     // メッシュ: 画面全体を旗のようになびかせる。頂点の位置を式で動かす (格子の細かさは自動)。
-    #let wave = MeshExpr::param(0).mul(MeshExpr::sin(MeshExpr::u().div(MeshExpr::num(8.0)).add(MeshExpr::time().div(MeshExpr::num(250.0)))))
-    #let flag = world.add_effect(Effect::Mesh(MeshWarp::new(MeshVec2::new(MeshExpr::u(), MeshExpr::v().add(wave.mul(MeshExpr::num(3.0)))))))
-    #flag.animate_with(EffectAnimation::new(EffectParam::Entry(0), Composite::Replace,
+    #let swing = EffectVar::new("swing", 0.0)
+    #let wave = MeshExpr::var(swing).mul(MeshExpr::sin(MeshExpr::u().div(MeshExpr::num(8.0)).add(MeshExpr::time().div(MeshExpr::num(250.0)))))
+    #let flag = world.add_effect(MeshWarp::new(MeshVec2::new(MeshExpr::u(), MeshExpr::v().add(wave.mul(MeshExpr::num(3.0))))))
+    #flag.animate_with(EffectAnimation::new(swing, Composite::Replace,
         Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::progress()), Lasting::For(ms(800))))
     旗のようになびきます (メッシュの効果。頂点の式から runtime が作った shader)。 >>
     #flag.remove()
 
-    // 破片: 画面がガラスのように割れて散る (param 0 を 0 から 1 へ)。
-    #let t = ShardExpr::param(0)
+    // 破片: 画面がガラスのように割れて散る (式の変数 broken を 0 から 1 へ)。
+    #let broken = EffectVar::new("broken", 0.0)
+    #let t = ShardExpr::var(broken)
     #let away = ShardVec2::new(ShardExpr::center_x(), ShardExpr::center_y()).scale(t.mul(ShardExpr::num(1.5)))
     #let turn = t.mul(ShardExpr::rand(1.0, 7.0).sub(ShardExpr::num(0.5))).mul(ShardExpr::num(360.0))
     #let shards = Shatter::new(ShardPattern::Voronoi(40, 7.0)).offset(away).angle(turn).alpha(ShardExpr::num(1.0).sub(t))
-    #let glass = world.add_effect(Effect::Shatter(shards.margin(cw(30.0), ch(30.0))))
-    #glass.animate_with(EffectAnimation::new(EffectParam::Entry(0), Composite::Replace,
+    #let glass = world.add_effect(shards.margin(cw(30.0), ch(30.0)))
+    #glass.animate_with(EffectAnimation::new(broken, Composite::Replace,
         Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::ease_in(Expr::progress())), Lasting::For(ms(1500))))
     #g.pause_story_until_presentations_end()
     画面が割れて散りました (破片の効果。ボロノイ分割の 40 枚)。 >>
@@ -1172,28 +1220,56 @@ scene explain_details(g: MyGame) -> MyGame {{
     #let py = ParticleExpr::num(55.0).sub(ParticleExpr::life().mul(ParticleExpr::num(110.0)))
     #let spin = ParticleExpr::age().div(ParticleExpr::num(5.0)).mul(ParticleExpr::rand(2.0, 3.0).add(ParticleExpr::num(0.5)))
     #let fade = ParticleExpr::num(1.0).sub(ParticleExpr::life().mul(ParticleExpr::life()))
-    #let emitter = ParticleEmitter::new(ms(60), ms(4000)).height(ch(2.5)).position(ParticleVec2::new(px.add(sway), py)).angle(spin).alpha(fade)
-    #let confetti = g.canvas().particles(Image::new("sample.png"), z_index(8), cx(0.0), cy(0.0), emitter)
-    紙吹雪が降ります (パーティクル)。 >>
+    // 粒の元は描かない白い長方形 (参照の図形)。色は粒ごとの乱数で付ける (tint)。
+    #let paper = g.canvas().figure_reference(Figure::rect(cx(0.0), cy(0.0), ch(1.2), ch(2.0)), z_index(0), FigureStyle::fill(Color::white()), Alpha::opaque())
+    #let hue = ParticleColor::new(ParticleExpr::rand(4.0, 3.0), ParticleExpr::rand(5.0, 3.0), ParticleExpr::rand(6.0, 3.0), ParticleExpr::num(1.0))
+    #let emitter = ParticleEmitter::new(ms(60), ms(4000)).height(ch(2.5)).position(ParticleVec2::new(px.add(sway), py)).angle(spin).alpha(fade).tint(hue)
+    #let confetti = g.canvas().particles(paper, z_index(8), cx(0.0), cy(0.0), emitter)
+    紙吹雪が降ります (パーティクル。粒の元は描かない白い長方形で、色は粒ごとの乱数)。 >>
     #confetti.delete(ms(0))
+    #paper.delete(ms(0))
+
+    // 雪: 白い円を粒にし、大きさとふちのぼかしを粒ごとの乱数で変える (円の図形なら粒ごとにぼかせる)。
+    #let flake = g.canvas().figure_reference(Figure::circle(cx(0.0), cy(0.0), ch(1.0)), z_index(0), FigureStyle::fill(Color::white()), Alpha::opaque())
+    #let sx = ParticleExpr::rand(1.0, 9.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(110.0)).add(ParticleExpr::num(3.0).mul(ParticleExpr::sin(ParticleExpr::age().div(ParticleExpr::num(700.0)))))
+    #let sy = ParticleExpr::num(55.0).sub(ParticleExpr::life().mul(ParticleExpr::num(110.0)))
+    #let size = ParticleExpr::rand(2.0, 9.0).mul(ParticleExpr::num(1.2)).add(ParticleExpr::num(0.3))
+    #let soft = ParticleExpr::rand(3.0, 9.0).mul(ParticleExpr::num(0.5))
+    #let snow = g.canvas().particles(flake, z_index(8), cx(0.0), cy(0.0),
+        ParticleEmitter::new(ms(30), ms(7000)).height(ch(1.5)).position(ParticleVec2::new(sx, sy)).scale(size).softness(soft).alpha(ParticleExpr::num(0.9)))
+    雪が降ります (白い円の粒。大きさとぼかしは粒ごとの乱数)。 >>
+    #snow.delete(ms(0))
+    #flake.delete(ms(0))
+
+    // 図形: 円・角丸の矩形・扇形 (ドーナツ状)・多角形。塗りと線の色は動かせる。
+    #let sun = g.canvas().figure(Figure::circle(cx(-30.0), cy(20.0), ch(10.0)), z_index(7), FigureStyle::fill(Color::yellow()).with_stroke(ch(0.8), Color::orange()), Alpha::opaque())
+    #let panel = g.canvas().figure(Figure::rect(cx(10.0), cy(20.0), cw(30.0), ch(20.0)), z_index(7), FigureStyle::fill(Color::white()).with_stroke(ch(0.6), Color::black()).corner_radius(ch(3.0)), Alpha::alpha(220))
+    #let ring = g.canvas().figure(Figure::sector(cx(35.0), cy(20.0), ch(10.0), ch(5.0), angle(90.0), angle(-270.0)), z_index(7), FigureStyle::fill(Color::aqua()), Alpha::opaque())
+    #let star = g.canvas().figure(Figure::polygon(CanvasPoint::new(cx(-12.0), cy(10.0)), CanvasPoint::new(cx(-8.0), cy(-8.0)), CanvasPoint::new(cx(-21.0), cy(3.0)), CanvasPoint::new(cx(-3.0), cy(3.0)), CanvasPoint::new(cx(-16.0), cy(-8.0))), z_index(7), FigureStyle::fill(Color::red()).fill_rule(FillRule::EvenOdd), Alpha::opaque())
+    #sun.fill_color_to(Color::orange(), ms(1000))
+    図形を置きました (円・角丸の矩形・扇形・星形の多角形)。円の色が変わります。 >>
+    #sun.delete(ms(0))
+    #panel.delete(ms(0))
+    #ring.delete(ms(0))
+    #star.delete(ms(0))
 
     // 回転の残り 2 軸: カードを縦の軸のまわりに 1 回転させる (奥行きは canvas の perspective)。
     #let card3d = g.canvas().sized_group(z_index(6), cx(0.0), cy(20.0), cw(40.0), ch(30.0))
-    #card3d.fill(Color::orange(), z_index(0), gx(0.0), gy(0.0), gw(100.0), gh(100.0), Alpha::opaque())
-    #card3d.fill(Color::white(), z_index(1), gx(0.0), gy(30.0), gw(80.0), gh(12.0), Alpha::opaque())
+    #card3d.figure(Figure::rect(gx(0.0), gy(0.0), gw(100.0), gh(100.0)), z_index(0), FigureStyle::fill(Color::orange()), Alpha::opaque())
+    #card3d.figure(Figure::rect(gx(0.0), gy(30.0), gw(80.0), gh(12.0)), z_index(1), FigureStyle::fill(Color::white()), Alpha::opaque())
     #card3d.animate_with(CanvasAnimation::new(CanvasParam::Psi, Composite::Replace,
         Expr::mix(Expr::start_value(), Expr::num(360.0), Expr::ease_in_out(Expr::progress())), Lasting::For(ms(1600))))
     #g.pause_story_until_presentations_end()
     カードが縦の軸のまわりに 1 回転しました (`CanvasParam::Psi`。奥行きは perspective)。 >>
     // 横の軸で傾け、せん断も掛ける。
-    #card3d.set_phi(theta(35.0)).set_shear(theta(15.0), theta(0.0))
+    #card3d.set_phi(angle(35.0)).set_shear(angle(15.0), angle(0.0))
     横の軸で手前へ倒し、せん断で傾けました (`set_phi` / `set_shear`)。 >>
     #card3d.delete(ms(0))
 
     // canvas の文字: 画像と同じく効果やアニメーションを掛けられる。
-    #let caption = g.canvas().text("第二章　塩の湖", z_index(7), cx(0.0), cy(25.0), CanvasTextStyle::new(ch(8.0)).weight(TextWeight::bold()).align(TextAlign::Center))
-    #caption.add_effect(Effect::Blur(cw(0.4), ch(0.4)))
-    #caption.set_psi(theta(30.0))
+    #let caption = g.canvas().text("第二章\nBiwa Engine の使い方", z_index(7), cx(0.0), cy(25.0), CanvasTextStyle::new(ch(8.0)).weight(TextWeight::bold()).align(TextAlign::Center))
+    #caption.add_effect(Blur::new(cw(0.1), ch(0.1)))
+    #caption.set_psi(angle(30.0))
     canvas に文字を置き、ぼかして縦の軸で傾けました (`CanvasHandle::text`)。 >>
     #caption.delete(ms(0))
     // 動画: 絵は canvas に、音は同じファイルを video バスで鳴らす。1 回流して終わりまで待つ (クリックで飛ばせる)。
@@ -1223,7 +1299,7 @@ scene ending(g: MyGame) -> MyGame {{
     #biwa.appear(z_index(1), cx(-20.0), cy(0.0), CanvasSize::height(ch(80.0)), Alpha::opaque())
     // 背景描画
     // 今はstdの低レベルAPIを直で叩いているがいずれ抽象化される予定
-    #let bg = g.canvas().show(
+    #let bg = g.canvas().image(
         Image::new("images/background/background-countryside.jpg"),
         z_index(0),
         cx(0.0),
@@ -1255,14 +1331,44 @@ scene ending(g: MyGame) -> MyGame {{
     #g.sound().buses().ambient().stop_all(ms(1500))
     おしまい。 >>
 
-    Credit:
-    - キャラクターイラスト: 立ち絵素材　女性20（パーカーワンピ） / わたおきば($aqua("https://wataokiba.net/"))
-    - 背景イラスト: 田舎道２（日中） / みんちりえ（ $aqua("https://min-chi.material.jp/") ）
-    - 背景画像: 夕焼けが鏡面に反射するウユニ塩湖 / ぱくたそ ( $aqua("https://www.pakutaso.com") ) Photo by © 宮崎大輔
-    - BGM: フリーＢＧＭ 「新たな一日」,「夕焼けが染まる頃」,「夕日の向こうに」 / d-elf.com
-    - キャラクターボイス: VOICEVOX:四国めたん
-    - フォント: HackGen35(白源/HackGen) / Yuko OTAWARA, KiwiMaru / The Kiwi Maru Project
+    #endscene g
+}}
+
+scene end_role(g: MyGame) -> MyGame {{
+    #g.message_area().set_visible(FALSE)
+    #let telop = g.canvas().
+        text("Credit\n\n\nキャラクターイラスト\n\n立ち絵素材　女性20（パーカーワンピ）\n わたおきば(https://wataokiba.net/)\n\n\n背景イラスト\n\n田舎道２（日中）\nみんちりえ（ https://min-chi.material.jp/ ）\n\n\n背景画像\n\n夕焼けが鏡面に反射するウユニ塩湖\nぱくたそ ( https://www.pakutaso.com ) Photo by © 宮崎大輔 ", z_index(7), cx(0.0), cy(-120.0), CanvasTextStyle::new(ch(4.0)).
+        font(Font::new(FontFamily::from_file("fonts/KiwiMaru/KiwiMaru-Regular.ttf"))). // 本文と揃える
+        weight(TextWeight::bold()).align(TextAlign::Center))
+    #telop.
+        y_then().
+        linear_then(cy(180.0), ms(15000)).
+        animate()
+    #let telop2 = g.canvas().
+        text("Biwa Engine Project", z_index(7), cx(0.0), cy(-60.0), CanvasTextStyle::new(ch(10.0)).
+        font(Font::new(FontFamily::from_file("fonts/HackGen_v2.10.0/HackGen35-Regular.ttf"))).
+        weight(TextWeight::bold()).align(TextAlign::Center))
+    #telop2.
+        y_then().
+        nothing_then(ms(15000)).
+        linear_then(cy(0.0), ms(3000)).
+        animate()
+
+    // 雪: 白い円を粒にし、大きさとふちのぼかしを粒ごとの乱数で変える (円の図形なら粒ごとにぼかせる)。
+    #let flake = g.canvas().figure_reference(Figure::circle(cx(0.0), cy(0.0), ch(1.0)), z_index(0), FigureStyle::fill(Color::white()), Alpha::opaque())
+    #let sx = ParticleExpr::rand(1.0, 9.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(110.0)).add(ParticleExpr::num(3.0).mul(ParticleExpr::sin(ParticleExpr::age().div(ParticleExpr::num(700.0)))))
+    #let sy = ParticleExpr::num(55.0).sub(ParticleExpr::life().mul(ParticleExpr::num(110.0)))
+    #let size = ParticleExpr::rand(2.0, 9.0).mul(ParticleExpr::num(1.2)).add(ParticleExpr::num(0.3))
+    #let soft = ParticleExpr::rand(3.0, 9.0).mul(ParticleExpr::num(0.5))
+    #let snow = g.canvas().particles(flake, z_index(8), cx(0.0), cy(0.0),
+        ParticleEmitter::new(ms(30), ms(7000)).height(ch(1.5)).position(ParticleVec2::new(sx, sy)).scale(size).softness(soft).alpha(ParticleExpr::num(0.9)))
+    
     >>
+    
+    #telop.delete(ms(0))
+    #telop2.delete(ms(0))
+    #snow.delete(ms(0))
+    #flake.delete(ms(0))
 
     #endscene g
 }}
