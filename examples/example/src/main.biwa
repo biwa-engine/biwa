@@ -1053,25 +1053,26 @@ scene prologue(g: MyGame) -> MyGame {{
     $white("揺れながら左へ歩いていきます。") $red(">>")
     >>
 
-    Biwa Engine についてもっと知りたくなった?
+    Biwa Engine について知りたいことはある?
     #select {
-        "はい、そうです" => {
-            「はい、そうです」を選んだね。 >>
+        "描画表現について知りたい!" => {
+            「描画表現について知りたい!」を選んだね。 >>
             いいね。じゃあ、ついて来てね。 >>
             // 画面の転換を予約する。今の画面を写し取り、次の本文の前に、それまでに置いたものへ溶けるように替わる。
             #g.transition_canvas(CanvasTransition::Crossfade(ms(800)))
-            #--> explain_details
+            #--> explain_about_canvas
         }
-        "多分そう、部分的にそう" => {
-            「多分そう、部分的にそう」を選んだね。 >>
+        "サウンド表現について知りたいかも。" => {
+            「サウンド表現について知りたいかも。」を選んだね。 >>
             そこまで言うなら仕方ないなあ。
             こっちに来てね。 >>
             #g.transition_canvas(CanvasTransition::Crossfade(ms(800)))
-            #--> explain_details
+            #--> explain_about_sound
         }
-        "いいえ、違います" => {
-            「いいえ、違います」を選んだね。 >>
-            残念、終わるね。 >>
+        "...今日は良いかな。" => {
+            「...今日は良いかな。」を選んだね。 >>
+            残念、終わるね。
+            でも、またいつでも聞きに来てね。 >>
             #g.transition_canvas(CanvasTransition::Wipe(WipeDirection::RightToLeft, ms(1000)))
         }
     }
@@ -1079,7 +1080,7 @@ scene prologue(g: MyGame) -> MyGame {{
     #endscene g
 }}
 
-scene explain_details(g: MyGame) -> MyGame {{
+scene explain_about_canvas(g: MyGame) -> MyGame {{
     // canvas のグループ・軸・式のアニメーション・図形・マスク・合成方法を見せる。
     // 背景と立ち絵を 1 つのグループ (world) に入れる。グループを揺らせば画面全体が揺れる。
     #let world = g.canvas().group(z_index(0), cx(0.0), cy(0.0))
@@ -1283,6 +1284,10 @@ scene explain_details(g: MyGame) -> MyGame {{
     #breath.stop()
     呼吸を止めました。 >>
     #g.transition_canvas(CanvasTransition::Wipe(WipeDirection::LeftToRight, ms(1000)))
+    #endscene g
+}}
+
+scene explain_about_sound(g: MyGame) -> MyGame {{
     #endscene g
 }}
 
