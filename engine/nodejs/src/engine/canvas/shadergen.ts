@@ -27,7 +27,7 @@ interface Node {
 /** 式から作る shader の種類 (ネイティブの `ProgramKind`)。出す数と、使える変数が違う。 */
 export type ProgramKind = "pixel" | "mesh" | "shard" | "particle";
 
-const OUTPUTS: Record<ProgramKind, number> = { pixel: 4, mesh: 2, shard: 5, particle: 5 };
+const OUTPUTS: Record<ProgramKind, number> = { pixel: 4, mesh: 2, shard: 5, particle: 10 };
 
 function allows(kind: ProgramKind, op: number): boolean {
   if (op === Op.Progress || op === Op.From) return false;
@@ -156,8 +156,8 @@ export class PixelProgram {
           body += `    return finish(${a[0]}, ${a[1]}, ${a[2]}, ${a[3]});\n`;
         } else {
           const outs = [...a];
-          while (outs.length < 8) outs.push("0.0");
-          body += `    return float[8](${outs.map((o) => `finite(${o})`).join(", ")});\n`;
+          while (outs.length < 16) outs.push("0.0");
+          body += `    return float[16](${outs.map((o) => `finite(${o})`).join(", ")});\n`;
         }
         continue;
       } else {
@@ -175,7 +175,7 @@ export class PixelProgram {
         : [PARTICLE_HEADER, PARTICLE_MAIN];
       glsl =
         `${header}\n${HELPERS}\nfloat finite(float x) { return (x == x) ? x : 0.0; }\n\n` +
-        `float[8] outputs(float u, float v, float index, float cx, float cy, float age, float life)\n{\n${body}}\n${main}`;
+        `float[16] outputs(float u, float v, float index, float cx, float cy, float age, float life)\n{\n${body}}\n${main}`;
     }
     return new PixelProgram(kind, glsl, slots);
   }
@@ -365,7 +365,7 @@ void main(void)
 {
     float u = -50.0 + 100.0 * aGrid.x;
     float v = 50.0 - 100.0 * aGrid.y;
-    float o[8] = outputs(u, v, 0.0, 0.0, 0.0, 0.0, 0.0);
+    float o[16] = outputs(u, v, 0.0, 0.0, 0.0, 0.0, 0.0);
     gl_Position = toClip(toPx(o[0], o[1]));
     vUV = toPx(u, v) / uDst.xy;
     vAlpha = 1.0;
@@ -379,7 +379,7 @@ in float aIndex;
 
 void main(void)
 {
-    float o[8] = outputs(aRest.x, aRest.y, aIndex, aCenter.x, aCenter.y, 0.0, 0.0);
+    float o[16] = outputs(aRest.x, aRest.y, aIndex, aCenter.x, aCenter.y, 0.0, 0.0);
     float a = radians(o[2]);
     vec2 rel = (aRest - aCenter) * o[3];
     vec2 turned = vec2(rel.x * cos(a) - rel.y * sin(a), rel.x * sin(a) + rel.y * cos(a));
@@ -414,12 +414,18 @@ uniform vec4 uM1;
 uniform vec4 uE0;
 uniform vec4 uE1;
 uniform vec4 uE2;
+uniform vec4 uE3;
 uniform vec4 uSlots[16];
 
 in vec2 aCorner;
 in float aSlot;
 out vec2 vUV;
 out float vAlpha;
+out vec4 vTint;
+// 楕円: 粒の中心からの位置 (回す前の px)・半径 px・ぼかしの幅 px。
+out vec2 vPos;
+out vec2 vRadii;
+out float vSoft;
 `;
 
 const PARTICLE_MAIN = `
@@ -439,31 +445,60 @@ void main(void)
     float birth = generation * cycle + aSlot * interval;
     bool alive = generation >= 0.0 && local < lifetime && (emitFor < 0.0 || birth <= emitFor);
     float index = aSlot + generation * count;
-    float o[8] = outputs(0.0, 0.0, index, 0.0, 0.0, local, local / max(lifetime, 1.0));
+    float o[16] = outputs(0.0, 0.0, index, 0.0, 0.0, local, local / max(lifetime, 1.0));
     float a = radians(-o[3]);
-    vec2 corner = (aCorner - vec2(0.5)) * uE1.zw * o[2];
+    // 楕円なら、ぼかしの分だけ四角形を広げる (ネイティブの shader.rs と同じ)。
+    vec2 radii = abs(uE1.zw * o[2]) * 0.5;
+    float soft = 0.0;
+    vec2 grow = vec2(0.0);
+    if (uE2.y > 0.5) {
+        soft = max(o[9], 0.0) * uM1.w;
+        grow = vec2(2.0 * soft + 1.0);
+    }
+    vec2 corner = (aCorner - vec2(0.5)) * 2.0 * (radii + grow);
     vec2 turned = vec2(corner.x * cos(a) - corner.y * sin(a), corner.x * sin(a) + corner.y * cos(a));
     vec2 px = vec2(o[0] * uM1.z, -o[1] * uM1.w) + turned;
     mat3 mvp = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
     gl_Position = alive ? vec4((mvp * vec3(px, 1.0)).xy, 0.0, 1.0) : vec4(2.0, 2.0, 0.0, 1.0);
     vUV = aCorner;
     vAlpha = clamp(o[4], 0.0, 1.0) * uE2.x;
+    vTint = clamp(vec4(o[5], o[6], o[7], o[8]), vec4(0.0), vec4(1.0)) * uE3;
+    vPos = corner;
+    vRadii = radii;
+    vSoft = soft;
 }
 `;
 
-/** パーティクルの色 (画像は乗算済みでない色。不透明度を掛けて乗算済みにする)。 */
+/**
+ * パーティクルの色。楕円 (`uE2.y` が 1) は縁までの距離をぼかしの幅でなめらかに落とし、それ以外は元の姿を描いた
+ * テクスチャ (乗算済みアルファ) を読む。どちらも `vTint` を掛ける (ネイティブの shader.rs と同じ)。
+ */
 export const PARTICLE_FRAGMENT = `#version 300 es
 precision highp float;
 in vec2 vUV;
 in float vAlpha;
+in vec4 vTint;
+in vec2 vPos;
+in vec2 vRadii;
+in float vSoft;
 out vec4 finalColor;
 uniform sampler2D uTexture;
+uniform vec4 uE2;
 
 void main()
 {
+    if (uE2.y > 0.5) {
+        vec2 r = max(vRadii, vec2(1e-3));
+        float d = length(vPos / r);
+        float edge = (d - 1.0) * min(r.x, r.y);
+        float w = max(2.0 * vSoft, 0.75);
+        float a = (1.0 - smoothstep(-w, w, edge)) * vTint.a * vAlpha;
+        finalColor = vec4(vTint.rgb * a, a);
+        return;
+    }
     vec4 c = texture(uTexture, vUV);
-    float a = c.a * vAlpha;
-    finalColor = vec4(c.rgb * a, a);
+    float k = vTint.a * vAlpha;
+    finalColor = vec4(c.rgb * vTint.rgb * k, c.a * k);
 }
 `;
 

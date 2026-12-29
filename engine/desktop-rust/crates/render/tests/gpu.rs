@@ -79,13 +79,14 @@ fn draw(renderer: &mut Renderer, canvas: &mut Canvas, now: f64) -> Vec<u8> {
     if std::env::var("GPU_DEBUG").is_ok() {
         eprintln!("{items:#?}");
     }
-    let (shaders, uniforms, geometries) = canvas.take_frame_data();
+    let data = canvas.take_frame_data();
     let list = DrawList {
         clear: Color::BLACK,
         items,
-        shaders,
-        uniforms,
-        geometries,
+        shaders: data.shaders,
+        uniforms: data.uniforms,
+        geometries: data.geometries,
+        figures: data.figures,
     };
     renderer
         .render_offscreen(&list, &mut NoGlyphs, area)
@@ -497,12 +498,12 @@ fn shards_move_one_by_one() {
 
 #[test]
 fn particles_are_born_one_by_one() {
-    use biwa_player_core::image::{DecodedImage, ImageHandle};
     use biwa_player_core::shader::{PixelProgram, ProgramKind};
     let Some(mut r) = renderer() else { return };
-    let image = ImageHandle(7);
-    r.upload_image(image, &DecodedImage { width: 2, height: 2, rgba: vec![255; 16] });
     let mut c = Canvas::default();
+    // 粒の元: 描かない白い面。
+    c.create_color(7, CANVAS, None, Color::WHITE, 0, place(0.0, 0.0, 10.0, 10.0, 255.0), 0).unwrap();
+    c.set_reference(7, true).unwrap();
     // 粒は番号 × 30 だけ右 (x = index × 30 - 30)、高さ 10。1000 ms ごとに生まれる。
     let ops = vec![
         Op::Index,
@@ -514,16 +515,22 @@ fn particles_are_born_one_by_one() {
         Op::Const(1.0),
         Op::Const(0.0),
         Op::Const(1.0),
-        Op::Pack(5),
+        // 色に掛けるもの (1, 1, 1, 1) とぼかし (0)。
+        Op::Const(1.0),
+        Op::Const(1.0),
+        Op::Const(1.0),
+        Op::Const(1.0),
+        Op::Const(0.0),
+        Op::Pack(10),
     ];
     let program = PixelProgram::build_kind(ops, ProgramKind::Particle).unwrap();
     assert!(naga::front::wgsl::parse_str(&program.wgsl).is_ok(), "{}", program.wgsl);
-    c.create_particles(20, CANVAS, None, image, Some((2, 2)), 0, 0.0, 0.0, 0, program, (1000.0, 10_000.0, -1.0), 10.0, 0.0)
+    c.create_particles(20, CANVAS, None, 7, 0, 0.0, 0.0, 0, program, (1000.0, 10_000.0, -1.0), 10.0, 0.0)
         .unwrap();
     // 500 ms: 番号 0 (x = -30) だけ。
     let frame = draw(&mut r, &mut c, 500.0);
     assert!(pixel(&frame, 20, 50)[0] > 240, "particle 0 is born");
-    assert!(pixel(&frame, 50, 50)[0] < 10, "particle 1 is not born yet");
+    assert!(pixel(&frame, 50, 50)[0] < 10, "particle 1 is not born yet (and the reference source is not drawn)");
     // 1500 ms: 番号 1 (x = 0) も。
     let frame = draw(&mut r, &mut c, 1500.0);
     assert!(pixel(&frame, 50, 50)[0] > 240, "particle 1 is born");

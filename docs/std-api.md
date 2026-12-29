@@ -43,24 +43,28 @@ canvas の中身は木で、枝がグループ (`CanvasGroup[A]`)、葉が物体
 物体だけが trait `CanvasObject` も実装する (biwa にはスーパートレイトが無いので、2 つは別々に実装してある)。
 2 つの trait は中身の見えない `CanvasNodeRef` を返すだけで、物体でもグループでもよい所 (マスクやパーティクルの元など) が受け取る。
 
-物体の型は `CanvasLeaf[K]` 1 つで、`K` は種類の印 (`ImageObject`・`FillObject`・`TextObject`・`VideoObject`・`ParticlesObject`)。
+物体の型は `CanvasLeaf[K]` 1 つで、`K` は種類の印 (`ImageObject`・`FigureObject`・`TextObject`・`VideoObject`・`ParticlesObject`)。
 ふつうは別名で使う。
 
 | 置く | 型 | 種類だけの操作 |
 | --- | --- | --- |
 | `image(Image, z, x, y, CanvasSize, Alpha)` | `CanvasImage` | |
-| `fill(Color, z, x, y, w, h, Alpha)` | `CanvasFill` | |
+| `figure(Figure, z, FigureStyle, Alpha)` | `CanvasFigure` | `set_fill_color` / `set_stroke_color` / `fill_color_to` / `stroke_color_to` / `animate_figure_with` |
 | `text(String, z, x, y, CanvasTextStyle)` | `CanvasText` | `set_text` |
 | `video(Video, z, x, y, CanvasSize)` | `CanvasVideo` | `play` / `play_free` / `stop` / `stop_after` |
-| `particles(Image, z, x, y, ParticleEmitter)` | `CanvasParticles` | `set_var` / `animate_vars_with` |
+| `particles(元: CanvasNode, z, x, y, ParticleEmitter)` | `CanvasParticles` | `set_var` / `animate_vars_with` |
+
+パーティクル以外はどれも `_reference` の付いた版 (`image_reference`・`figure_reference`・`text_reference`・`video_reference`・
+`group_reference`・`sized_group_reference`) を持つ。引数は同じで、**描かない物体** (参照) を作る。描かない物体も位置・アニメーション・
+効果・マスクをふつうに持ち、パーティクルの粒の元やマスクの元 (`mask_by`) に使う。Auto のグループの箱には入らない。
 
 持てる操作は印で分かれる (持たない操作は型で弾かれる)。
 
 | impl | 操作 |
 | --- | --- |
 | `impl[K] CanvasLeaf[K]` (どの物体も) | `set_blend`・`animate_with` / `animate_free_with`・`and`・`x_then` / `y_then` / `alpha_then` / `theta_then` |
-| `impl[K: CanvasSurfaceKind]` (画像・面・文字・動画) | `add_effect`・`mask_with` / `mask_fill`・`set_anchor`・`set_phi` / `set_psi` / `set_shear` |
-| `impl[K: CanvasSizedKind]` (画像・面・動画) | `w_then` / `h_then` |
+| `impl[K: CanvasSurfaceKind]` (画像・図形・文字・動画) | `add_effect`・`mask_with` / `mask_fill` / `mask_by`・`set_anchor`・`set_phi` / `set_psi` / `set_shear` |
+| `impl[K: CanvasSizedKind]` (画像・動画) | `w_then` / `h_then` |
 | 別名ごとの impl | 上の表の「種類だけの操作」と `delete` (動画は音も止める) |
 
 同じ名前の関連関数を別名ごとの impl に置くと曖昧になるので、作る関数は `create_image`・`create_text` のように分けてある
@@ -102,7 +106,7 @@ canvas の中身は木で、枝がグループ (`CanvasGroup[A]`)、葉が物体
 | --- | --- |
 | `CanvasHandle::group(z, x, y)` → `AutoCanvasGroup` | 箱は、canvas の単位で置いた中身の外接矩形 (アニメーションを除く)。軸はグループの位置 |
 | `CanvasHandle::sized_group(z, x, y, w, h)` → `SizedCanvasGroup` | 箱は決めた大きさの矩形。中身をグループの単位で置くと箱に合わせて並ぶ。`w_then` / `h_then` / `set_anchor` を持つ |
-| `CanvasGroup[A]::image` / `fill` / `text` / `video` / `particles` / `group` / `sized_group` | 中身を置く (グループの単位はこのグループの箱が基準) |
+| `CanvasGroup[A]::image` / `figure` / `text` / `video` / `particles` / `group` / `sized_group` (と `_reference` の版) | 中身を置く (グループの単位はこのグループの箱が基準) |
 | `CanvasGroup::set_overflow(CanvasOverflow)` | `Visible` (既定。揺れて箱から出ても見切れない) か `Clip` (箱で切る) |
 | `CanvasGroup::freeze()` / `transition(t)` / `transition_free(t)` | 中身を写し取り、置き換えた後の中身へ `CanvasTransition` で替える |
 
@@ -135,6 +139,7 @@ canvas の中身は木で、枝がグループ (`CanvasGroup[A]`)、葉が物体
 | --- | --- |
 | `CanvasEffect[P]::set(P, v)` / `animate_with(EffectAnimation[P]...)` / `remove()` | パラメータを変える・動かす・外す |
 | `mask_with(M, x, y, size)` / `mask_fill(M)` → `M::Handle` | 物体の中にマスクを置く (`M: CanvasMaskKind`)。`Mask::alpha` / `luminance` (白が見える) なら `CanvasMask`、`RevealMask::rule(画像, ぼかし)` / `wipe(ぼかし)` なら `CanvasRevealMask`。どれも `.inverted()` |
+| `mask_by(元: CanvasNode, MaskValue)` → `CanvasMask` | 別の物体 (描かない物体でもよい) を、画面に描かれている位置と姿のままマスクにする (物体にもグループにも付く)。`MaskValue::alpha()`・`luminance()`・`color_key(ColorKey)`、`.inverted()`。元を動かせばマスクも動き、元を消すとマスクが外れる。自分自身・自分を含むグループは元にできない |
 | `CanvasRevealMask::reveal(d)` / `conceal(d)` / `set_progress(p)` / `animate_reveal_with(RevealAnimation...)` | rule / wipe の進み具合を動かす (`RevealParam::Progress` / `Vague`)。`CanvasMask` は進み具合を持たない |
 | `set_blend(Blend)` | `Normal`・`Add`・`Multiply`・`Screen` と高度な合成 (`Overlay`・`SoftLight`・`HardLight`・`ColorDodge`・`ColorBurn`・`Darken`・`Lighten`・`Difference`・`Exclusion`・`Subtract`・`Hue`・`Saturation`・`Color`・`Luminosity`) |
 
@@ -158,6 +163,31 @@ canvas の中身は木で、枝がグループ (`CanvasGroup[A]`)、葉が物体
 #card.animate_with(CanvasAnimation::new(CanvasParam::Psi, Composite::Replace,
     Expr::mix(Expr::start_value(), Expr::num(360.0), Expr::ease_in_out(Expr::progress())), Lasting::For(ms(1600))))
 ```
+
+### 図形
+
+```biwa
+#let sun = g.canvas().figure(Figure::circle(cx(-30.0), cy(20.0), ch(10.0)), z_index(5), FigureStyle::fill(Color::orange()), Alpha::alpha(255))
+#sun.fill_color_to(Color::red(), ms(1200))
+#g.canvas().figure(Figure::rect(cx(0.0), cy(0.0), cw(40.0), ch(20.0)), z_index(5),
+    FigureStyle::fill(Color::white()).with_stroke(ch(0.6), Color::black()).corner_radius(ch(3.0)), Alpha::alpha(200))
+```
+
+| | |
+| --- | --- |
+| `Figure::circle(x, y, r)` / `ellipse(x, y, w, h)` / `rect(x, y, w, h)` | 中心と大きさで決める形 |
+| `Figure::sector(x, y, r, inner, start: Angle, sweep: Angle)` | 扇形 (右が 0、反時計回りが正)。`inner` が正なら内側をくり抜く (輪の一部)。箱は円全体 |
+| `Figure::polygon(点...)` / `polyline(点...)` | 閉じた多角形・開いた折れ線 (点は 2 つ以上) |
+| `Figure::path(FigurePath::start(点).line_to(..).quad_to(..).cubic_to(..).arc_to(..).close())` | 自由なパス。`arc_to(点, rx, ry, ArcSize, ArcDirection)` は SVG の `A` と同じ |
+| `FigureStyle::fill(Color)` / `stroke(太さ, Color)` / `.with_stroke(..)` | 塗り・線 (線だけでもよい)。線は輪郭の上を中心に引く |
+| `.fill_rule(FillRule::NonZero / EvenOdd)`・`.cap(LineCap::Butt / Round / Square)`・`.join(LineJoin::Miter / Round / Bevel)`・`.miter_limit(v)` | 既定は NonZero・Butt・Miter・4 |
+| `.corner_radius(r)` / `.softness(幅)` | 角の丸め (図形全体で 1 つ) とふちのぼかし |
+| `CanvasFigure::fill_color_to(Color, d)` / `stroke_color_to` / `animate_figure_with(FigureAnimation::new(FigureParam::FillRed, ..))` | 色を動かす (点は動かせない) |
+
+- 長さは `CanvasLength` (`cw`・`ch`・`gw`・`gh` のどれでもよい。円の半径は 1 つの長さなので、縦横どちらの単位でも真円になる)。
+  点は `CanvasPoint::new(cx(..), cy(..))` か `GroupPoint::new(gx(..), gy(..))` で、親の座標で書く (1 つの図形の点は同じ型)。
+- 図形の位置は外接矩形の中心で、`x_then` などで動かすと形ごと動く。箱 (軸・グループの単位の基準) は線の太さとぼかしを含まない。
+- 単色の面 (`fill` / `CanvasFill`) は ABI 18 で廃止した。`figure(Figure::rect(..), z, FigureStyle::fill(c), alpha)` で置く。
 
 ### 文字と動画
 
@@ -190,7 +220,7 @@ canvas の中身は木で、枝がグループ (`CanvasGroup[A]`)、葉が物体
 | `ShardExpr` / `ShardVec2` | 破片の式。変数 `time`・`u`・`v`・`var(v)`・`index`・`rand(k, seed)`・`center_x`・`center_y` |
 | `Shatter::new(ShardPattern)` | 破片に分けて動かす効果。`ShardPattern::Grid`・`Triangles`・`Voronoi(数, 種)`・`Custom(Vec[ShardPolygon])`、`.offset`・`.angle`・`.scale`・`.alpha`・`.margin` |
 | `ParticleExpr` / `ParticleVec2` | パーティクルの式。変数 `time`・`var(v)`・`index`・`rand(k, seed)`・`age`・`life` |
-| `canvas.particles(Image, z, x, y, ParticleEmitter)` → `CanvasParticles` | パーティクルの発生源 (グループの中にも置ける)。`ParticleEmitter::new(interval, lifetime)`・`.height`・`.emit_for`・`.position`・`.scale`・`.angle`・`.alpha`。発生源は `x_then` などで動かせ、`set_var` / `animate_vars_with` で式の変数を動かす |
+| `canvas.particles(元: CanvasNode, z, x, y, ParticleEmitter)` → `CanvasParticles` | パーティクルの発生源 (グループの中にも置ける)。粒は元の物体・グループの姿 (位置と回転は使わない。ふつうは描かない物体を元にする)。`ParticleEmitter::new(interval, lifetime)`・`.height` (粒の高さ)・`.emit_for`・`.position`・`.scale`・`.angle`・`.alpha`・`.tint(ParticleColor)` (元の色に掛ける)・`.softness(式)` (ぼかし。元が塗りだけの楕円・円の図形のときだけ効く)。発生源は `x_then` などで動かせ、`set_var` / `animate_vars_with` で式の変数を動かす |
 
 ```biwa
 #let amp = EffectVar::new("amp", 1.0)
@@ -203,7 +233,9 @@ canvas の中身は木で、枝がグループ (`CanvasGroup[A]`)、葉が物体
 #let x = ParticleExpr::rand(1.0, 3.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(100.0))
 #let y = ParticleExpr::num(55.0).sub(ParticleExpr::life().mul(ParticleExpr::num(110.0)))
 #let emitter = ParticleEmitter::new(ms(60), ms(4000)).position(ParticleVec2::new(x, y)).angle(ParticleExpr::age().div(ParticleExpr::num(5.0)))
-#g.canvas().particles(Image::new("images/confetti.png"), z_index(8), cx(0.0), cy(0.0), emitter)
+#let paper = g.canvas().figure_reference(Figure::rect(cx(0.0), cy(0.0), cw(1.0), ch(1.6)), z_index(0), FigureStyle::fill(Color::white()), Alpha::alpha(255))
+#let tint = ParticleColor::new(ParticleExpr::rand(2.0, 3.0), ParticleExpr::rand(3.0, 3.0), ParticleExpr::rand(4.0, 3.0), ParticleExpr::num(1.0))
+#g.canvas().particles(paper, z_index(8), cx(0.0), cy(0.0), emitter.tint(tint))
 ```
 
 ### 式の変数 (`EffectVar`)
@@ -610,8 +642,8 @@ let f = Flagged { on = TRUE };          // 条件式を抜ければ元どおり
     CanvasAnimation::new(CanvasParam::ScaleX, Composite::Multiply, breathing, Lasting::Forever))
 #breath.stop()   // まとめて始めたもの (縦と横) をまとめて止める
 
-// 単色の面と合成方法
-#g.canvas().fill(Color::orange(), z_index(4), cx(0.0), cy(0.0), cw(100.0), ch(100.0), Alpha::alpha(150)).set_blend(Blend::Multiply)
+// 画面いっぱいの矩形の図形と合成方法
+#g.canvas().figure(Figure::rect(cx(0.0), cy(0.0), cw(100.0), ch(100.0)), z_index(4), FigureStyle::fill(Color::orange()), Alpha::alpha(150)).set_blend(Blend::Multiply)
 
 // 転換: 今の画面を写し取り、次に画面を見せる点 (次の本文・#select・間と待ち) の前に、それまでに置いたものへ替わる。
 #g.transition_canvas(CanvasTransition::Crossfade(ms(800)))
@@ -624,7 +656,7 @@ let f = Flagged { on = TRUE };          // 条件式を抜ければ元どおり
 | `CanvasImage::animate_with(..)` / `animate_free_with(..)` | 一斉に始める (presentations か、物語の進行と無関係か)。始めたもの全部を指すハンドルを 1 つ返す |
 | `CanvasAnimationHandle::stop()` / `split()` / `join(other)` | 全部すぐ止める・1 つずつのハンドルに分ける・別々に始めたものを合わせる |
 | `ZIndex::z_index(n)` | 同じ親の中での前後 (CSS の z-index と同じく兄弟の間だけで比べる。負でもよい) |
-| `CanvasHandle::image` / `fill` / `group` / `sized_group`、`CanvasGroup` の同名のもの | 画像・単色の面・グループ (`AutoCanvasGroup` / `SizedCanvasGroup`)。`CanvasGroup` の版はグループの中に置く |
+| `CanvasHandle::image` / `figure` / `group` / `sized_group` (と `_reference` の版)、`CanvasGroup` の同名のもの | 画像・図形・グループ (`AutoCanvasGroup` / `SizedCanvasGroup`)。`CanvasGroup` の版はグループの中に置く |
 | `CanvasGroup::animate_with` / `set_blend` / `x_then` など | グループそのものを動かす (中身ごと)。大きさは `SizedCanvasGroup` だけが持つ |
 | `CanvasImage::set_blend(Blend)` / `set_anchor(Ox, Oy)` | 合成方法・軸 (`ox` / `oy` はオブジェクトの中の位置で、中央 0・端 ±50) |
 | `Game::transition_canvas(CanvasTransition)` | `Crossfade(d)`・`Wipe(WipeDirection, d)`・`Rule(Image, ぼかし, d)` |

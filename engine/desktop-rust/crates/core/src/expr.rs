@@ -110,7 +110,7 @@ impl Op {
             32 => Self::Hash,
             33 => Self::Noise,
             60 if (0.0..4.0).contains(&value) => Self::Sample(value as u8),
-            70 if (0.0..=8.0).contains(&value) => Self::Pack(if value == 0.0 { 4 } else { value as u8 }),
+            70 if (0.0..=16.0).contains(&value) => Self::Pack(if value == 0.0 { 4 } else { value as u8 }),
             80 => Self::Index,
             81 => Self::CenterX,
             82 => Self::CenterY,
@@ -390,6 +390,14 @@ fn saw(x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packs_up_to_sixteen_outputs() {
+        // パーティクルの式は 10 個を出す (ABI 18)。
+        assert_eq!(Op::from_raw(70, 10.0), Some(Op::Pack(10)));
+        assert_eq!(Op::from_raw(70, 17.0), None);
+    }
+
 
     fn vars(time: f64, progress: f64, from: f64) -> Vars {
         Vars::animation(time, progress, from)

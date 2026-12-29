@@ -87,9 +87,9 @@ pub enum DrawItem {
         blend: Blend,
     },
     /// パーティクル (粒 `count` 個のインスタンス)。shader は [`DrawList::shaders`] の `key`、uniform は
-    /// [`DrawList::uniforms`] の `uniforms` 番目から 84 個 (`shader.rs` の粒の `Params`。変換の平行移動は `origin_x` / `origin_y`)。
+    /// [`DrawList::uniforms`] の `uniforms` 番目から 88 個 (`shader.rs` の粒の `Params`。変換の平行移動は `origin_x` / `origin_y`)。
     Particles {
-        image: ImageHandle,
+        texture: ParticleTexture,
         key: u64,
         uniforms: u32,
         count: u32,
@@ -251,7 +251,7 @@ pub struct ShaderSource {
 }
 
 /// マスクの値の取り方 ([`DrawItem::Mask`])。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MaskMode {
     /// マスクの不透明度。
     Alpha,
@@ -259,6 +259,19 @@ pub enum MaskMode {
     Luminance,
     /// 輝度をしきい値にして、進み具合で暗い所から先に見せる (ルール画像・ワイプ)。
     Rule,
+    /// 色キー (ABI 18): マスクの色 (乗算済みアルファを外した sRGB の値) と不透明度が `color` に近いほど見える。
+    /// `ranges` は (色の距離のしきい値, 不透明度の距離のしきい値, 色のぼかしの幅, 不透明度のぼかしの幅)。
+    /// 色の距離は sRGB の値の距離を √3 で割ったもの (0〜1)。ピクセルかキーのどちらかが透明なら色の距離は見ない。
+    ColorKey { color: [f32; 4], ranges: [f32; 4] },
+}
+
+/// パーティクルの粒の絵。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ParticleTexture {
+    /// 絵を読まない (粒の形は shader が決める。図形の楕円)。
+    None,
+    /// 同じフレームの前に描いたテクスチャ (元の物体の姿)。
+    Layer(u32),
 }
 
 /// 転換のかかり方 (`sys_canvas_transition_add`)。
@@ -312,4 +325,6 @@ pub struct DrawList {
     pub uniforms: Vec<f32>,
     /// このフレームで使う破片の頂点の列。
     pub geometries: Vec<GeometrySource>,
+    /// このフレームで描く図形のテクスチャ (描画がラスタライズしてから、`items` の `Image` が使う。ABI 18)。
+    pub figures: Vec<crate::figure::FigureRaster>,
 }

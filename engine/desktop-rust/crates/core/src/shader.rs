@@ -37,7 +37,7 @@ pub struct PixelProgram {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Node {
     op: Op,
-    args: [usize; 8],
+    args: [usize; 16],
     argc: usize,
 }
 
@@ -68,7 +68,7 @@ pub enum ProgramKind {
     Mesh,
     /// 破片のずれ (x, y)・回転・拡大率・不透明度。変数は u・v・index・center・param・time。
     Shard,
-    /// 粒の位置 (x, y)・拡大率・回転・不透明度。変数は index・age・life・param・time。
+    /// 粒の位置 (x, y)・拡大率・回転・不透明度・色に掛ける (r, g, b, a)・ぼかし。変数は index・age・life・param・time。
     Particle,
 }
 
@@ -78,7 +78,8 @@ impl ProgramKind {
         match self {
             Self::Pixel => 4,
             Self::Mesh => 2,
-            Self::Shard | Self::Particle => 5,
+            Self::Shard => 5,
+            Self::Particle => 10,
         }
     }
 
@@ -132,7 +133,7 @@ impl PixelProgram {
                 return Err(format!("expression op #{i} ({op:?}) needs {n} values but the stack has {}", stack.len()));
             }
             let args_vec = stack.split_off(stack.len() - n);
-            let mut args = [0usize; 8];
+            let mut args = [0usize; 16];
             args[..n].copy_from_slice(&args_vec);
             let key = key_of(*op, &args_vec);
             let id = *index.entry(key).or_insert_with(|| {
@@ -214,9 +215,9 @@ impl PixelProgram {
                         let _ = writeln!(body, "    return finish({}, {}, {}, {});", a[0], a[1], a[2], a[3]);
                     } else {
                         let mut outs = a.clone();
-                        outs.resize(8, "0.0".into());
+                        outs.resize(16, "0.0".into());
                         let outs: Vec<String> = outs.into_iter().map(|o| format!("finite({o})")).collect();
-                        let _ = writeln!(body, "    return array<f32, 8>({});", outs.join(", "));
+                        let _ = writeln!(body, "    return array<f32, 16>({});", outs.join(", "));
                     }
                     continue;
                 }
@@ -236,7 +237,7 @@ impl PixelProgram {
                 };
                 format!(
                     "{header}\n{HELPERS}\nfn finite(x: f32) -> f32 {{\n    return select(0.0, x, x == x);\n}}\n\n\
-                     fn outputs(u: f32, v: f32, index: f32, cx: f32, cy: f32, age: f32, life: f32) -> array<f32, 8> {{\n{body}}}\n{tail}"
+                     fn outputs(u: f32, v: f32, index: f32, cx: f32, cy: f32, age: f32, life: f32) -> array<f32, 16> {{\n{body}}}\n{tail}"
                 )
             }
         }
@@ -563,7 +564,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
 /// パーティクルの shader。粒 1 つが 1 つのインスタンス (四角形)。
 /// `m0` は物体の変換の 2x2、`m1` は (tx, ty, canvas の単位の横 px, 縦 px)、`e0` は (間隔, 寿命, 粒の数, 生む時間 (負ならずっと))、
-/// `e1` は (周期の中の時刻, 周期の番号, 粒の幅 px, 高さ px)、`e2` は (不透明度, -, -, -)。
+/// `e1` は (周期の中の時刻, 周期の番号, 粒の幅 px, 高さ px)、`e2` は (不透明度, 描き方 (0 テクスチャ・1 楕円), -, -)、
+/// `e3` は色に掛けるもの (楕円なら塗りの色。乗算済みでない 0〜1)。
+/// 式の出すもの: 0〜1 位置・2 拡大率・3 回転・4 不透明度・5〜8 色に掛ける (r, g, b, a)・9 ぼかし (canvas の高さの単位。楕円だけ)。
 const PARTICLE_HEADER: &str = r#"// パーティクルの式から作った shader (biwa-player-core の shader.rs が生成する)。
 struct Globals {
     size: vec2<f32>,
@@ -576,6 +579,7 @@ struct Params {
     e0: vec4<f32>,
     e1: vec4<f32>,
     e2: vec4<f32>,
+    e3: vec4<f32>,
     slots: array<vec4<f32>, 16>,
 };
 
@@ -588,6 +592,11 @@ struct VertexOut {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) alpha: f32,
+    @location(2) tint: vec4<f32>,
+    // 楕円: 粒の中心からの位置 (回す前の px)・半径 px・ぼかしの幅 px。
+    @location(3) pos: vec2<f32>,
+    @location(4) radii: vec2<f32>,
+    @location(5) soft: f32,
 };
 "#;
 
@@ -615,9 +624,16 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let alive = generation >= 0.0 && local < lifetime && (emit_for < 0.0 || birth <= emit_for);
     let index = j + generation * count;
     let o = outputs(0.0, 0.0, index, 0.0, 0.0, local, local / max(lifetime, 1.0));
-    // 粒の中心 (発生源の中の px。y は下向き) と、回した四角形の角。
+    // 粒の中心 (発生源の中の px。y は下向き) と、回した四角形の角。楕円なら、ぼかしの分だけ四角形を広げる。
     let a = radians(-o[3]);
-    let half = (corner - vec2(0.5, 0.5)) * params.e1.zw * o[2];
+    let radii = abs(params.e1.zw * o[2]) * 0.5;
+    var soft = 0.0;
+    var grow = vec2(0.0, 0.0);
+    if params.e2.y > 0.5 {
+        soft = max(o[9], 0.0) * params.m1.w;
+        grow = vec2(2.0 * soft + 1.0, 2.0 * soft + 1.0);
+    }
+    let half = (corner - vec2(0.5, 0.5)) * 2.0 * (radii + grow);
     let turned = vec2(half.x * cos(a) - half.y * sin(a), half.x * sin(a) + half.y * cos(a));
     let local_px = vec2(o[0] * params.m1.z, -o[1] * params.m1.w) + turned;
     let m = params.m0;
@@ -631,14 +647,29 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     );
     out.uv = corner;
     out.alpha = clamp(o[4], 0.0, 1.0) * params.e2.x;
+    out.tint = clamp(vec4(o[5], o[6], o[7], o[8]), vec4(0.0), vec4(1.0)) * params.e3;
+    out.pos = half;
+    out.radii = radii;
+    out.soft = soft;
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    if params.e2.y > 0.5 {
+        // 楕円: 中心からの正規化した距離から、縁までのおおよその距離 [px] を求め、ぼかしの幅でなめらかに落とす。
+        let r = max(in.radii, vec2(1e-3, 1e-3));
+        let d = length(in.pos / r);
+        let edge = (d - 1.0) * min(r.x, r.y);
+        let w = max(2.0 * in.soft, 0.75);
+        let coverage = 1.0 - smoothstep(-w, w, edge);
+        let a = coverage * in.tint.a * in.alpha;
+        return vec4(in.tint.rgb * a, a);
+    }
+    // テクスチャ (元の姿。乗算済みアルファ)。
     let c = textureSample(image, tex_sampler, in.uv);
-    let a = c.a * in.alpha;
-    return vec4(c.rgb * a, a);
+    let k = in.tint.a * in.alpha;
+    return vec4(c.rgb * in.tint.rgb * k, c.a * k);
 }
 "#;
 

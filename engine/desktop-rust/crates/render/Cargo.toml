@@ -9,6 +9,7 @@ publish.workspace = true
 # 描くもの (core::draw) と、描く先のウィンドウ (raw-window-handle のトレイト) だけを受け取る。
 [dependencies]
 biwa-player-core.workspace = true
+biwa-player-figure.workspace = true
 wgpu.workspace = true
 etagere.workspace = true
 bytemuck.workspace = true

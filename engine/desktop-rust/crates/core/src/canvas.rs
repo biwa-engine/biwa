@@ -20,9 +20,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::animation::{Animations, Composite, Handle};
-use crate::draw::{Blend, DrawItem, FilterOp, GeometrySource, MaskMode, ShaderSource, TransitionKind};
+use crate::draw::{Blend, DrawItem, FilterOp, GeometrySource, MaskMode, ParticleTexture, ShaderSource, TransitionKind};
 use crate::effect::{self, ColorMatrix, EffectKind};
 use crate::expr::Expr;
+use crate::figure::{self, FigureRaster, FigureSpec, PathCmd, Primitive, RasterStroke};
 use crate::geometry::{Color, Rect};
 use crate::image::ImageHandle;
 use crate::shader::{self, PixelProgram};
@@ -196,6 +197,35 @@ enum Kind {
     Particles(Box<ParticleSpec>),
     /// 文字。いつもテクスチャに描くので、画像と同じ効果・マスク・合成を掛けられる (文字の外は透明)。
     Text(Box<TextSpec>),
+    /// 図形 (ABI 18)。パスを描く先の倍率でテクスチャに描き ([`FigureRaster`])、画像と同じに描く。
+    Figure(Box<FigureSpec>),
+    /// 別の物体 (元) を元にした、親の物体のマスク (ABI 18)。元の描かれた位置と姿に追従する。それ自体は描かない。
+    NodeMask {
+        source: UiId,
+        mode: NodeMaskMode,
+        invert: bool,
+    },
+}
+
+/// 物体を元にしたマスクの値の取り方 (`sys_canvas_mask_node_create` の `mode`)。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NodeMaskMode {
+    Alpha,
+    Luminance,
+    /// 色キー: 色 (sRGB の値 0〜1) と不透明度の 2 軸で、キーに近いほど見える。
+    ColorKey(ColorKey),
+}
+
+/// 色キーのマスクの決め方。距離はどちらも 0〜1 (色は sRGB の値の距離を √3 で割ったもの)。
+/// 距離が `*_range` までなら一致 (1)、そこから `*_softness` の幅で 0 へ落ちる。ピクセルかキーのどちらかが透明なら
+/// 色の距離は見ず、不透明度の距離だけで決める。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorKey {
+    pub color: [f32; 4],
+    pub color_range: f32,
+    pub alpha_range: f32,
+    pub color_softness: f32,
+    pub alpha_softness: f32,
 }
 
 /// 文字の物体の中身 (`sys_canvas_text_create`)。
@@ -245,8 +275,8 @@ impl TextSpec {
 /// パーティクルの出し方 (`sys_canvas_particles_create`)。
 #[derive(Debug, Clone, PartialEq)]
 struct ParticleSpec {
-    image: ImageHandle,
-    natural: Option<(u32, u32)>,
+    /// 粒の元の物体 (ABI 18)。元の姿 (自分の位置・回転を外し、効果とマスクは込み) を粒にする。消えたら描かない。
+    source: UiId,
     program: Arc<PixelProgram>,
     /// 粒が生まれる間隔と寿命 [ms]。
     interval: f64,
@@ -285,11 +315,13 @@ struct CanvasObject {
     effects: Vec<UiId>,
     /// マスクの物体。
     mask: Option<UiId>,
+    /// 描かない物体 (マスクやパーティクルの元に使う参照。ABI 18)。中身 (グループなら子) も描かれない。
+    reference: bool,
 }
 
 impl CanvasObject {
     fn is_mask(&self) -> bool {
-        matches!(self.kind, Kind::Mask { .. })
+        matches!(self.kind, Kind::Mask { .. } | Kind::NodeMask { .. })
     }
 }
 
@@ -335,6 +367,24 @@ struct FrameState {
     uniforms: Vec<f32>,
     /// このフレームで使う破片の頂点の列。
     geometries: Vec<GeometrySource>,
+    /// このフレームで描く図形のテクスチャ。
+    figures: Vec<FigureRaster>,
+}
+
+/// 1 フレームの描画で集めた、描画の指示 (`DrawList`) に入れるもの。
+pub struct FrameData {
+    pub shaders: Vec<ShaderSource>,
+    pub uniforms: Vec<f32>,
+    pub geometries: Vec<GeometrySource>,
+    pub figures: Vec<FigureRaster>,
+}
+
+/// テクスチャに描いた物体の姿 (`Painter::render_layer`)。
+struct Rendered {
+    layer: u32,
+    /// テクスチャの範囲 (自分の中の座標 × `s`)。
+    region: Bounds,
+    s: f64,
 }
 
 impl FrameState {
@@ -428,6 +478,22 @@ impl Projective {
 
     fn scale(s: f64) -> Self {
         Self { m: [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, 1.0]] }
+    }
+
+    /// 逆の変換 (行列が特異なら `None`)。
+    fn inverse(self) -> Option<Self> {
+        let m = self.m;
+        let cof = |r0: usize, r1: usize, c0: usize, c1: usize| m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0];
+        let adj = [
+            [cof(1, 2, 1, 2), -cof(0, 2, 1, 2), cof(0, 1, 1, 2)],
+            [-cof(1, 2, 0, 2), cof(0, 2, 0, 2), -cof(0, 1, 0, 2)],
+            [cof(1, 2, 0, 1), -cof(0, 2, 0, 1), cof(0, 1, 0, 1)],
+        ];
+        let det = m[0][0] * adj[0][0] + m[0][1] * adj[1][0] + m[0][2] * adj[2][0];
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        Some(Self { m: adj.map(|row| row.map(|v| v / det)) })
     }
 
     /// `self` の後に `rhs` を掛ける前の変換 (`self · rhs`: 先に rhs、次に self)。
@@ -738,8 +804,15 @@ impl Frame<'_> {
         }
     }
 
-    /// 親 `parent` の子 (マスクを除く) を、描く順 (z_index, 作った順) に並べる。
+    /// 親 `parent` の描く子 (マスクと参照を除く) を、描く順 (z_index, 作った順) に並べる。
     fn children(&self, canvas: UiId, parent: Option<UiId>) -> Vec<UiId> {
+        let mut ids = self.children_all(canvas, parent);
+        ids.retain(|id| !self.objects[id].reference);
+        ids
+    }
+
+    /// 親 `parent` の子 (マスクを除く。参照も含む) を、描く順に並べる。
+    fn children_all(&self, canvas: UiId, parent: Option<UiId>) -> Vec<UiId> {
         let mut ids: Vec<UiId> = self
             .objects
             .iter()
@@ -808,6 +881,10 @@ impl Frame<'_> {
             Kind::Particles(_) => Some((0.0, 0.0)),
             // 文字の箱は整形した大きさ (w / h は使わない。大きさを変えるなら文字の大きさか拡大率で)。
             Kind::Text(ref spec) => spec.natural,
+            // 図形の箱は std が決めた外接矩形 (線とぼかしは外へはみ出す)。
+            Kind::Figure(ref spec) => Some(spec.size(self.unit, (pb.w, pb.h))),
+            // 物体を元にしたマスクは自分では置かれない (元の物体の置き方に従う)。
+            Kind::NodeMask { .. } => None,
         }
     }
 
@@ -946,6 +1023,11 @@ struct Painter<'a> {
     current: Option<UiId>,
     /// 文字の物体を整形する者。
     shaper: &'a mut dyn TextShaper,
+    /// canvas の箱と、canvas の中の座標から描く先 (画面) への変換 (物体の画面の上の変換を求めるのに使う)。
+    root: BoxPx,
+    origin: Projective,
+    /// 描いている途中の物体 (マスクや粒の元に自分を含むものを描いて回り続けないように)。
+    visiting: Vec<UiId>,
 }
 
 impl<'a> Painter<'a> {
@@ -982,13 +1064,15 @@ impl<'a> Painter<'a> {
         if !o.effects.is_empty() || o.mask.is_some() || o.blend.is_advanced() || matches!(o.kind, Kind::Text(_)) {
             return true;
         }
-        match o.kind {
+        match &o.kind {
             Kind::Group { .. } => {
                 o.blend != Blend::Normal
                     || o.clip
                     || self.tree.values.value(id, Param::Alpha as u8) < 255.0
                     || self.group_screen(id).is_some_and(|s| s.frozen.is_some())
             }
+            // ふちのぼかしはテクスチャに掛ける。
+            Kind::Figure(spec) => spec.style.softness.value > 0.0,
             _ => false,
         }
     }
@@ -1005,63 +1089,201 @@ impl<'a> Painter<'a> {
         alpha: f64,
         out: &mut Vec<DrawItem>,
     ) {
+        if self.visiting.contains(&id) {
+            return;
+        }
         let frame = self.frame();
         let alpha = alpha * (frame.v(id, Param::Alpha, false).clamp(0.0, 255.0) / 255.0);
         if alpha <= 0.0 {
             return;
         }
         let m = world.then(frame.local(id, pb));
+        self.visiting.push(id);
         if self.needs_layer(id) {
             self.draw_offscreen(id, pb, m, alpha, out);
-            return;
-        }
-        let object = &self.tree.objects[&id];
-        let Some(own) = frame.own_box(self.canvas, id, pb, false) else {
-            return;
-        };
-        self.current = Some(id);
-        match &object.kind {
-            Kind::Group { .. } => self.draw_children(Some(id), own, m, alpha, out),
-            Kind::Particles(spec) => {
-                let spec = spec.clone();
-                self.emit_particles(&spec, m, alpha, object.blend, out);
+        } else if let Some(own) = frame.own_box(self.canvas, id, pb, false) {
+            let object = &self.tree.objects[&id];
+            self.current = Some(id);
+            match &object.kind {
+                Kind::Group { .. } => self.draw_children(Some(id), own, m, alpha, out),
+                Kind::Particles(spec) => {
+                    let spec = spec.clone();
+                    self.emit_particles(id, &spec, m, alpha, object.blend, out);
+                }
+                Kind::Figure(spec) => {
+                    let spec = spec.clone();
+                    let blend = object.blend;
+                    let k = m.magnitude_over(own.bounds()).max(1e-6);
+                    self.emit_figure(id, &spec, pb, own, m, k, alpha, blend, out);
+                }
+                _ => emit_plain(object, own, m, alpha, object.blend, out),
             }
-            _ => emit_plain(object, own, m, alpha, object.blend, out),
         }
+        self.visiting.pop();
+    }
+
+    /// 物体 `id` の、canvas の中の座標から描く先 (画面) への変換と、親の箱 (どちらも今の値)。
+    fn placement_of(&self, id: UiId) -> (Projective, BoxPx) {
+        let frame = self.frame();
+        let mut chain = Vec::new();
+        let mut at = self.tree.objects.get(&id).and_then(|o| o.parent);
+        while let Some(p) = at {
+            chain.push(p);
+            at = self.tree.objects.get(&p).and_then(|o| o.parent);
+        }
+        let mut world = self.origin;
+        let mut pb = self.root;
+        for g in chain.into_iter().rev() {
+            world = world.then(frame.local(g, pb));
+            pb = frame.own_box(self.canvas, g, pb, false).unwrap_or(pb);
+        }
+        (world, pb)
+    }
+
+    /// 物体 `id` の自分の中の座標から描く先 (画面) への変換。
+    fn world_of(&self, id: UiId) -> Projective {
+        let (parent, pb) = self.placement_of(id);
+        parent.then(self.frame().local(id, pb))
+    }
+
+    /// 図形を描く (`DrawItem::Image`)。テクスチャは倍率 `k` (自分の中の px あたりの描く先の px) で描く指示を出す。
+    #[allow(clippy::too_many_arguments)]
+    fn emit_figure(
+        &mut self,
+        id: UiId,
+        spec: &FigureSpec,
+        pb: BoxPx,
+        own: BoxPx,
+        m: Projective,
+        k: f64,
+        alpha: f64,
+        blend: Blend,
+        out: &mut Vec<DrawItem>,
+    ) {
+        let pbs = (pb.w, pb.h);
+        let path = spec.px_path(self.unit, pbs);
+        let Some((x0, y0, x1, y1)) = path.bounds() else { return };
+        let pad = spec.stroke_pad(self.unit, pbs) + 1.0 / k;
+        let (x0, y0, x1, y1) = (x0 - pad, y0 - pad, x1 + pad, y1 + pad);
+        // テクスチャの大きさ (上限まで)。
+        let k = k.min(MAX_TEXTURE / (x1 - x0).max(y1 - y0).max(1e-6));
+        let width = ((x1 - x0) * k).ceil().max(1.0) as u32;
+        let height = ((y1 - y0) * k).ceil().max(1.0) as u32;
+        let color = |base: u8| {
+            let c = |i: u8| self.tree.values.value(id, base + i).round().clamp(0.0, 255.0) as u8;
+            Color::rgba(c(0), c(1), c(2), c(3))
+        };
+        let image = ImageHandle(figure::FIGURE_IMAGE_BASE + id);
+        let raster = FigureRaster {
+            image,
+            key: 0,
+            width,
+            height,
+            path: path.transformed((-x0, -y0), k),
+            fill: spec.style.fill.map(|rule| (color(figure::FILL_COLOR), rule)),
+            stroke: spec.style.stroke.map(|w| RasterStroke {
+                color: color(figure::STROKE_COLOR),
+                width: (w.px(self.unit, pbs) * k) as f32,
+                cap: spec.style.cap,
+                join: spec.style.join,
+                miter_limit: spec.style.miter_limit as f32,
+            }),
+        }
+        .with_key();
+        // 同じ物体を 2 度描くとき (マスクや粒の元) は、細かい方で描く。
+        match self.frame_state.figures.iter_mut().find(|r| r.image == image) {
+            Some(r) if u64::from(r.width) * u64::from(r.height) < u64::from(width) * u64::from(height) => *r = raster,
+            Some(_) => {}
+            None => self.frame_state.figures.push(raster),
+        }
+        // パスは箱の中心が原点なので、自分の中の座標では箱の中心からずらす。
+        let (cx, cy) = (own.cx + (x0 + x1) / 2.0, own.cy + (y0 + y1) / 2.0);
+        let p = m.placement(cx, cy);
+        out.push(DrawItem::Image {
+            image,
+            center_x: p.center.0,
+            center_y: p.center.1,
+            width: (x1 - x0) as f32,
+            height: (y1 - y0) as f32,
+            transform: p.transform,
+            perspective: p.perspective,
+            alpha: alpha as f32,
+            mask: None,
+            blend,
+        });
     }
 
     /// パーティクルを描く (`DrawItem::Particles`)。`m` は発生源の変換まで含めた変換。
-    fn emit_particles(&mut self, spec: &ParticleSpec, m: Projective, alpha: f64, blend: Blend, out: &mut Vec<DrawItem>) {
-        let Some(natural) = spec.natural else { return };
-        let (nw, nh) = (f64::from(natural.0), f64::from(natural.1));
-        if nw <= 0.0 || nh <= 0.0 || spec.interval <= 0.0 || spec.lifetime <= 0.0 {
+    fn emit_particles(&mut self, id: UiId, spec: &ParticleSpec, m: Projective, alpha: f64, blend: Blend, out: &mut Vec<DrawItem>) {
+        if spec.interval <= 0.0 || spec.lifetime <= 0.0 || self.visiting.contains(&spec.source) {
             return;
         }
-        let count = (spec.lifetime / spec.interval).ceil().clamp(1.0, MAX_PARTICLES);
-        let cycle = count * spec.interval;
-        let t = (self.now - spec.created).max(0.0);
-        let generation = (t / cycle).floor();
-        let phase = t - generation * cycle;
-        let h_px = spec.height * self.unit.1;
-        let w_px = h_px * nw / nh;
+        // 元を描くと `current` が変わるので、式のパラメータを先に読む。
+        let params = self.particle_params();
+        let Some(source) = self.tree.objects.get(&spec.source) else { return };
         // 粒は発生源の点での線形近似で置く (射影なら、発生源の点での微分)。発生源が見る人の後ろなら描かない。
         let p = m.placement(0.0, 0.0);
         if p.perspective[2] <= MIN_W as f32 {
             return;
         }
+        let frame = self.frame();
+        let (_, spb) = self.placement_of(spec.source);
+        let Some(sbox) = frame.own_box(self.canvas, spec.source, spb, false) else { return };
+        if sbox.w <= 0.0 || sbox.h <= 0.0 {
+            return;
+        }
+        let h_px = spec.height * self.unit.1;
+        // 元の箱の高さを粒の高さに合わせる倍率 (元の px あたりの粒の px)。
+        let k = h_px / sbox.h;
+        // 楕円の図形 (塗りだけ・効果とマスクなし) なら、粒ごとのぼかしを shader で計算する。それ以外は元をテクスチャに描く。
+        let analytic = match &source.kind {
+            Kind::Figure(f) => {
+                f.primitive == Primitive::Ellipse
+                    && f.style.fill.is_some()
+                    && f.style.stroke.is_none()
+                    && source.effects.is_empty()
+                    && source.mask.is_none()
+            }
+            _ => false,
+        };
+        let (texture, quad, mode, fill) = if analytic {
+            let c = |i: u8| self.tree.values.value(spec.source, figure::FILL_COLOR + i).clamp(0.0, 255.0) / 255.0;
+            let a = c(3) * frame.v(spec.source, Param::Alpha, false).clamp(0.0, 255.0) / 255.0;
+            (ParticleTexture::None, (sbox.w * k, sbox.h * k), 1.0, [c(0), c(1), c(2), a])
+        } else {
+            let scale = m.scale_at(0.0, 0.0).max(1e-6);
+            self.visiting.push(id);
+            let layer = self.render_layer(spec.source, spb, (k * scale).max(1e-3), out);
+            self.visiting.pop();
+            let Some(rendered) = layer else { return };
+            let region = rendered.region;
+            // テクスチャの範囲 (元の px × s) を粒の px にする。元の姿の不透明度もテクスチャに入れる。
+            let src_alpha = frame.v(spec.source, Param::Alpha, false).clamp(0.0, 255.0) / 255.0;
+            (
+                ParticleTexture::Layer(rendered.layer),
+                (region.width() / rendered.s * k, region.height() / rendered.s * k),
+                0.0,
+                [1.0, 1.0, 1.0, src_alpha],
+            )
+        };
+        let count = (spec.lifetime / spec.interval).ceil().clamp(1.0, MAX_PARTICLES);
+        let cycle = count * spec.interval;
+        let t = (self.now - spec.created).max(0.0);
+        let generation = (t / cycle).floor();
+        let phase = t - generation * cycle;
         let (ox, oy) = (f64::from(p.center.0), f64::from(p.center.1));
         let [g, h, _] = p.perspective.map(f64::from);
         let [a, b, c, d] = p.transform.map(f64::from);
         let (ja, jb, jc, jd) = (a - g * ox, b - h * ox, c - g * oy, d - h * oy);
         let at = self.frame_state.uniforms.len() as u32;
-        let params = self.particle_params();
         self.frame_state.uniforms.extend(
             [
                 ja, jb, jc, jd, // m0
                 0.0, 0.0, self.unit.0, self.unit.1, // m1 (平行移動は origin_x / origin_y で渡す)
                 spec.interval, spec.lifetime, count, spec.emit_for, // e0
-                phase, generation, w_px, h_px, // e1
-                alpha, 0.0, 0.0, 0.0, // e2
+                phase, generation, quad.0, quad.1, // e1
+                alpha, mode, 0.0, 0.0, // e2
+                fill[0], fill[1], fill[2], fill[3], // e3
             ]
             .map(|v| v as f32),
         );
@@ -1070,7 +1292,7 @@ impl<'a> Painter<'a> {
         self.frame_state.uniforms.extend(slots);
         self.frame_state.register_shader(&spec.program);
         out.push(DrawItem::Particles {
-            image: spec.image,
+            texture,
             key: spec.program.key,
             uniforms: at,
             count: count as u32,
@@ -1108,35 +1330,42 @@ impl<'a> Painter<'a> {
     }
 
     /// テクスチャに描いてから合成する。`m` は自分の変換まで含めた、描く先の上の変換。
-    fn draw_offscreen(
-        &mut self,
-        id: UiId,
-        pb: BoxPx,
-        m: Projective,
-        alpha: f64,
-        out: &mut Vec<DrawItem>,
-    ) {
+    fn draw_offscreen(&mut self, id: UiId, pb: BoxPx, m: Projective, alpha: f64, out: &mut Vec<DrawItem>) {
+        let Some(own) = self.frame().own_box(self.canvas, id, pb, false) else { return };
+        // 射影なら場所で拡大率が違うので、箱の角で一番大きいものに合わせる (近い側がぼけないように)。
+        let s = m.magnitude_over(own.bounds()).max(1e-6);
+        let Some(rendered) = self.render_layer(id, pb, s, out) else { return };
+        let (region, s) = (rendered.region, rendered.s);
+        let (cx, cy) = region.center();
+        let p = m.placement(cx / s, cy / s);
+        out.push(DrawItem::Layer {
+            layer: rendered.layer,
+            center_x: p.center.0,
+            center_y: p.center.1,
+            width: (region.width() / s) as f32,
+            height: (region.height() / s) as f32,
+            transform: p.transform,
+            perspective: p.perspective,
+            alpha: alpha as f32,
+            blend: self.tree.objects[&id].blend,
+        });
+    }
+
+    /// 物体 `id` の姿 (自分の中の座標。自分の位置・回転などは掛けない。効果・マスクは掛ける。不透明度は掛けない) を、
+    /// 倍率 `s` でテクスチャに描く。大きすぎれば倍率を落とす。描くものが無ければ `None`。
+    fn render_layer(&mut self, id: UiId, pb: BoxPx, s: f64, out: &mut Vec<DrawItem>) -> Option<Rendered> {
         let frame = self.frame();
         let object = self.tree.objects[&id].clone();
-        let Some(own) = frame.own_box(self.canvas, id, pb, false) else {
-            return;
-        };
+        let own = frame.own_box(self.canvas, id, pb, false)?;
         // マスクの画像が読めるまでは描かない (中身が一瞬だけ全部見えないように)。
-        let mask = object
-            .mask
-            .filter(|mid| self.tree.objects.contains_key(mid));
+        let mask = object.mask.filter(|mid| self.tree.objects.contains_key(mid));
         if let Some(mid) = mask
-            && let Kind::Mask {
-                image: Some(_),
-                natural: None,
-                ..
-            } = self.tree.objects[&mid].kind
+            && let Kind::Mask { image: Some(_), natural: None, .. } = self.tree.objects[&mid].kind
         {
-            return;
+            return None;
         }
-        let pad = self.blur_padding(&object);
-        // 射影なら場所で拡大率が違うので、箱の角で一番大きいものに合わせる (近い側がぼけないように)。
-        let mut s = m.magnitude_over(own.bounds()).max(1e-6);
+        let pad = self.blur_padding(&object, pb);
+        let mut s = s.max(1e-6);
         for _ in 0..2 {
             // 前の中身 (グループの転換の写し) と今の中身を、倍率 s の自分の中の座標で描く。
             let screen = match object.kind {
@@ -1146,51 +1375,38 @@ impl<'a> Painter<'a> {
             let mut content = Vec::new();
             let mut old = Vec::new();
             let inner = Projective::scale(s);
-            match object.kind {
-                Kind::Group { .. } => {
-                    match screen.map(|sc| (sc, sc.progress(self.now))) {
-                        Some((sc, Some(_))) => {
-                            self.draw_snapshot(
-                                sc.frozen.as_ref().expect("filtered"),
-                                id,
-                                own,
-                                inner,
-                                &mut old,
-                            );
-                            self.draw_children(Some(id), own, inner, 1.0, &mut content);
-                        }
-                        // 写し取ってまだ発火していない間は、前の中身だけを見せる。
-                        Some((sc, None)) => self.draw_snapshot(
-                            sc.frozen.as_ref().expect("filtered"),
-                            id,
-                            own,
-                            inner,
-                            &mut content,
-                        ),
-                        None => self.draw_children(Some(id), own, inner, 1.0, &mut content),
+            match &object.kind {
+                Kind::Group { .. } => match screen.map(|sc| (sc, sc.progress(self.now))) {
+                    Some((sc, Some(_))) => {
+                        self.draw_snapshot(sc.frozen.as_ref().expect("filtered"), id, own, inner, &mut old);
+                        self.draw_children(Some(id), own, inner, 1.0, &mut content);
                     }
-                }
-                Kind::Particles(ref spec) => {
+                    // 写し取ってまだ発火していない間は、前の中身だけを見せる。
+                    Some((sc, None)) => self.draw_snapshot(sc.frozen.as_ref().expect("filtered"), id, own, inner, &mut content),
+                    None => self.draw_children(Some(id), own, inner, 1.0, &mut content),
+                },
+                Kind::Particles(spec) => {
                     self.current = Some(id);
                     let spec = spec.as_ref().clone();
-                    self.emit_particles(&spec, inner, 1.0, Blend::Normal, &mut content);
+                    self.emit_particles(id, &spec, inner, 1.0, Blend::Normal, &mut content);
                 }
-                Kind::Text(ref spec) => self.emit_text(spec, own, s, &mut content),
+                Kind::Text(spec) => self.emit_text(spec, own, s, &mut content),
+                Kind::Figure(spec) => {
+                    let spec = spec.as_ref().clone();
+                    self.emit_figure(id, &spec, pb, own, inner, s, 1.0, Blend::Normal, &mut content);
+                }
                 _ => emit_plain(&object, own, inner, 1.0, Blend::Normal, &mut content),
             }
             let boxed = own.bounds().scaled(s);
             let mut region = boxed;
             if !object.clip {
-                for b in [items_bounds(&content), items_bounds(&old)]
-                    .into_iter()
-                    .flatten()
-                {
+                for b in [items_bounds(&content), items_bounds(&old)].into_iter().flatten() {
                     region = region.union(b);
                 }
             }
             let region = region.pad(pad.0 * s, pad.1 * s);
             if !(region.width() > 0.0 && region.height() > 0.0) {
-                return;
+                return None;
             }
             let longest = region.width().max(region.height());
             if longest > MAX_TEXTURE && s > 1e-6 {
@@ -1198,25 +1414,16 @@ impl<'a> Painter<'a> {
                 s *= MAX_TEXTURE / longest;
                 continue;
             }
-            let size = (
-                region.width().ceil().max(1.0),
-                region.height().ceil().max(1.0),
-            );
+            let size = (region.width().ceil().max(1.0), region.height().ceil().max(1.0));
             let shift = Projective::translate(-region.x0, -region.y0);
             let rect = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
             let mut current = self.alloc();
-            out.push(DrawItem::BeginLayer {
-                layer: current,
-                rect,
-            });
+            out.push(DrawItem::BeginLayer { layer: current, rect });
             out.extend(translate_items(content, (-region.x0, -region.y0)));
             out.push(DrawItem::EndLayer);
             if let Some((running, progress)) = screen.and_then(|sc| sc.progress(self.now)) {
                 let before = self.alloc();
-                out.push(DrawItem::BeginLayer {
-                    layer: before,
-                    rect,
-                });
+                out.push(DrawItem::BeginLayer { layer: before, rect });
                 out.extend(translate_items(old, (-region.x0, -region.y0)));
                 out.push(DrawItem::EndLayer);
                 let mixed = self.alloc();
@@ -1234,60 +1441,89 @@ impl<'a> Painter<'a> {
                 out.push(DrawItem::EndLayer);
                 current = mixed;
             }
-            let boxed_px = BoxPx {
-                cx: own.cx * s - region.x0,
-                cy: own.cy * s - region.y0,
-                w: own.w * s,
-                h: own.h * s,
-            };
+            // 図形のふちのぼかし (効果より先に掛ける)。
+            if let Kind::Figure(spec) = &object.kind {
+                let sigma = spec.style.softness.px(self.unit, (pb.w, pb.h)) * s;
+                current = self.blur(current, (sigma, sigma), out);
+            }
+            let boxed_px = BoxPx { cx: own.cx * s - region.x0, cy: own.cy * s - region.y0, w: own.w * s, h: own.h * s };
             current = self.apply_effects(&object, current, s, (-region.x0, -region.y0), boxed_px, size, out);
             if let Some(mid) = mask {
-                let target = self.alloc();
-                out.push(DrawItem::BeginLayer {
-                    layer: target,
-                    rect,
-                });
-                let mask_object = &self.tree.objects[&mid];
-                let mframe = self.frame();
-                if let Some(mb) = mframe.own_box(self.canvas, mid, own, false) {
-                    let mm = shift.then(inner).then(mframe.local(mid, own));
-                    emit_plain(mask_object, mb, mm, 1.0, Blend::Normal, out);
-                }
-                out.push(DrawItem::EndLayer);
-                let Kind::Mask { kind, invert, .. } = mask_object.kind else {
-                    unreachable!("masks are Kind::Mask")
-                };
-                let dst = self.alloc();
-                out.push(DrawItem::Mask {
-                    src: current,
-                    mask: target,
-                    dst,
-                    mode: match kind {
-                        MaskKind::Alpha => MaskMode::Alpha,
-                        MaskKind::Luminance => MaskMode::Luminance,
-                        MaskKind::Rule | MaskKind::Wipe => MaskMode::Rule,
-                    },
-                    invert,
-                    progress: mframe.v(mid, Param::MaskProgress, false) as f32,
-                    vague: mframe.v(mid, Param::MaskVague, false) as f32,
-                });
-                current = dst;
+                current = self.apply_mask(id, mid, own, shift.then(inner), rect, current, out);
             }
-            let (cx, cy) = region.center();
-            let p = m.placement(cx / s, cy / s);
-            out.push(DrawItem::Layer {
-                layer: current,
-                center_x: p.center.0,
-                center_y: p.center.1,
-                width: (region.width() / s) as f32,
-                height: (region.height() / s) as f32,
-                transform: p.transform,
-                perspective: p.perspective,
-                alpha: alpha as f32,
-                blend: object.blend,
-            });
-            return;
+            return Some(Rendered { layer: current, region, s });
         }
+        None
+    }
+
+    /// テクスチャ `src` に横・縦の標準偏差 (描く先の px) のガウスぼかしを掛け、最後のテクスチャを返す。
+    fn blur(&mut self, mut current: u32, sigma: (f64, f64), out: &mut Vec<DrawItem>) -> u32 {
+        for (i, (dx, dy)) in [(1.0, 0.0), (0.0, 1.0)].into_iter().enumerate() {
+            let sigma = if i == 0 { sigma.0 } else { sigma.1 };
+            if sigma < 0.05 {
+                continue;
+            }
+            let dst = self.alloc();
+            out.push(DrawItem::Filter { src: current, dst, op: FilterOp::Blur { dx, dy, sigma: sigma as f32 } });
+            current = dst;
+        }
+        current
+    }
+
+    /// 物体 `id` のテクスチャ `current` (範囲 `rect`) にマスク `mid` を掛け、結果のテクスチャを返す。
+    /// `to_layer` は物体の中の座標からテクスチャの px への変換。
+    #[allow(clippy::too_many_arguments)]
+    fn apply_mask(
+        &mut self,
+        id: UiId,
+        mid: UiId,
+        own: BoxPx,
+        to_layer: Projective,
+        rect: Rect,
+        current: u32,
+        out: &mut Vec<DrawItem>,
+    ) -> u32 {
+        let target = self.alloc();
+        out.push(DrawItem::BeginLayer { layer: target, rect });
+        let mask_object = self.tree.objects[&mid].clone();
+        let mframe = self.frame();
+        let mode = match mask_object.kind {
+            Kind::NodeMask { source, mode, invert } => {
+                // 元を、描かれた位置のまま、物体の中の座標へ持ってくる (物体の画面の上の変換の逆を掛ける)。
+                if self.tree.objects.contains_key(&source) && !self.visiting.contains(&source) {
+                    let (parent, spb) = self.placement_of(source);
+                    if let Some(back) = self.world_of(id).inverse() {
+                        self.draw_object(source, spb, to_layer.then(back).then(parent), 1.0, out);
+                    }
+                }
+                let mode = match mode {
+                    NodeMaskMode::Alpha => MaskMode::Alpha,
+                    NodeMaskMode::Luminance => MaskMode::Luminance,
+                    NodeMaskMode::ColorKey(key) => MaskMode::ColorKey {
+                        color: key.color,
+                        ranges: [key.color_range, key.alpha_range, key.color_softness, key.alpha_softness],
+                    },
+                };
+                (mode, invert, 0.0, 0.0)
+            }
+            Kind::Mask { kind, invert, .. } => {
+                if let Some(mb) = mframe.own_box(self.canvas, mid, own, false) {
+                    let mm = to_layer.then(mframe.local(mid, own));
+                    emit_plain(&mask_object, mb, mm, 1.0, Blend::Normal, out);
+                }
+                let mode = match kind {
+                    MaskKind::Alpha => MaskMode::Alpha,
+                    MaskKind::Luminance => MaskMode::Luminance,
+                    MaskKind::Rule | MaskKind::Wipe => MaskMode::Rule,
+                };
+                (mode, invert, mframe.v(mid, Param::MaskProgress, false) as f32, mframe.v(mid, Param::MaskVague, false) as f32)
+            }
+            _ => unreachable!("masks are Kind::Mask or Kind::NodeMask"),
+        };
+        out.push(DrawItem::EndLayer);
+        let dst = self.alloc();
+        out.push(DrawItem::Mask { src: current, mask: target, dst, mode: mode.0, invert: mode.1, progress: mode.2, vague: mode.3 });
+        dst
     }
 
     /// グループの転換の写しから、そのグループの中身を描く。
@@ -1312,13 +1548,20 @@ impl<'a> Painter<'a> {
             frame_state: &mut *self.frame_state,
             current: None,
             shaper: &mut *self.shaper,
+            root: self.root,
+            origin: self.origin,
+            visiting: self.visiting.clone(),
         };
         inner.draw_children(Some(group), own, world, 1.0, out);
     }
 
     /// ぼかしが外へ広がる幅 [物体の中の px] (横, 縦)。
-    fn blur_padding(&self, object: &CanvasObject) -> (f64, f64) {
+    fn blur_padding(&self, object: &CanvasObject, pb: BoxPx) -> (f64, f64) {
         let mut pad = (0.0, 0.0);
+        if let Kind::Figure(spec) = &object.kind {
+            let soft = spec.style.softness.px(self.unit, (pb.w, pb.h)).max(0.0) * effect::BLUR_EXTENT;
+            pad = (soft, soft);
+        }
         for e in &object.effects {
             if let Some(Effect {
                 kind: EffectKind::Blur,
@@ -1890,7 +2133,7 @@ impl Canvas {
         if self.objects.contains_key(&id) || self.effects.contains_key(&id) {
             return Err(format!("canvas object {id} already exists"));
         }
-        let is_mask = matches!(kind, Kind::Mask { .. });
+        let is_mask = matches!(kind, Kind::Mask { .. } | Kind::NodeMask { .. });
         if let Some(p) = parent {
             match self.objects.get(&p) {
                 Some(o) if o.canvas != canvas => {
@@ -1920,6 +2163,7 @@ impl Canvas {
                 clip: false,
                 effects: Vec::new(),
                 mask: None,
+                reference: false,
             },
         );
         for (param, value) in values.into_iter().enumerate() {
@@ -1980,6 +2224,11 @@ impl Canvas {
         {
             return Ok(param as u8);
         }
+        if let Kind::Figure(_) = object.kind
+            && (i32::from(figure::FILL_COLOR)..i32::from(figure::STROKE_COLOR) + 4).contains(&param)
+        {
+            return Ok(param as u8);
+        }
         let p = Param::from_raw(param).ok_or_else(|| format!("unknown canvas param: {param}"))?;
         if p == Param::Perspective && !matches!(object.kind, Kind::Group { .. }) {
             return Err(format!("canvas object {id} is not a group (param {param} belongs to groups)"));
@@ -2034,12 +2283,13 @@ impl Canvas {
     }
 
     /// このフレームの描画で集めた shader と uniform を取り出す (描画の指示に入れる)。
-    pub fn take_frame_data(&mut self) -> (Vec<ShaderSource>, Vec<f32>, Vec<GeometrySource>) {
-        (
-            std::mem::take(&mut self.frame.shaders),
-            std::mem::take(&mut self.frame.uniforms),
-            std::mem::take(&mut self.frame.geometries),
-        )
+    pub fn take_frame_data(&mut self) -> FrameData {
+        FrameData {
+            shaders: std::mem::take(&mut self.frame.shaders),
+            uniforms: std::mem::take(&mut self.frame.uniforms),
+            geometries: std::mem::take(&mut self.frame.geometries),
+            figures: std::mem::take(&mut self.frame.figures),
+        }
     }
 
     /// メッシュの効果を物体の列の末尾に足す。`cols` / `rows` が 0 なら格子は自動。
@@ -2095,15 +2345,14 @@ impl Canvas {
         Ok(())
     }
 
-    /// パーティクルの発生源を置く。画像の読み込みは呼んだ側が依頼する。
+    /// パーティクルの発生源を置く。粒は物体 `source` の姿 (同じ canvas の物体かグループ。参照でもよい)。
     #[allow(clippy::too_many_arguments)]
     pub fn create_particles(
         &mut self,
         id: UiId,
         canvas: UiId,
         parent: Option<UiId>,
-        image: ImageHandle,
-        natural: Option<(u32, u32)>,
+        source: UiId,
         z_index: i32,
         x: f64,
         y: f64,
@@ -2113,17 +2362,14 @@ impl Canvas {
         height: f64,
         now: f64,
     ) -> Result<(), String> {
+        match self.objects.get(&source) {
+            Some(o) if o.canvas != canvas => return Err(format!("canvas object {source} is not on the same Canvas")),
+            Some(o) if o.is_mask() => return Err(format!("canvas object {source} is a mask and cannot be a source")),
+            Some(_) => {}
+            None => return Err(format!("no such canvas object: {source}")),
+        }
         let (interval, lifetime, emit_for) = timing;
-        let spec = ParticleSpec {
-            image,
-            natural,
-            program: Arc::new(program),
-            interval,
-            lifetime,
-            emit_for,
-            height,
-            created: now,
-        };
+        let spec = ParticleSpec { source, program: Arc::new(program), interval, lifetime, emit_for, height, created: now };
         self.insert(
             id,
             canvas,
@@ -2136,6 +2382,93 @@ impl Canvas {
         )?;
         for i in 0..16 {
             self.params.define(id, PARTICLE_PARAMS + i, 0.0);
+        }
+        Ok(())
+    }
+
+    /// 図形を置く。パス (`add_figure_path`) と書式 (`set_figure_style`) は続けて決める。`position` は図形の位置
+    /// (箱の中心。パスの点はここからのずれ)。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_figure(
+        &mut self,
+        id: UiId,
+        canvas: UiId,
+        parent: Option<UiId>,
+        z_index: i32,
+        position: (f64, f64),
+        units: u8,
+        spec: FigureSpec,
+    ) -> Result<(), String> {
+        self.insert(
+            id,
+            canvas,
+            parent,
+            Kind::Figure(Box::new(spec)),
+            z_index,
+            [position.0, position.1, -1.0, -1.0, 255.0, 0.0],
+            units & (UNIT_X | UNIT_Y),
+            Fit::Exact,
+        )?;
+        // 色は白で始まる (std がすぐ決める)。
+        for i in 0..4 {
+            self.params.define(id, figure::FILL_COLOR + i, 255.0);
+            self.params.define(id, figure::STROKE_COLOR + i, 255.0);
+        }
+        Ok(())
+    }
+
+    fn figure_mut(&mut self, id: UiId) -> Result<&mut FigureSpec, String> {
+        match &mut self.object_mut(id)?.kind {
+            Kind::Figure(spec) => Ok(spec),
+            _ => Err(format!("canvas object {id} is not a figure")),
+        }
+    }
+
+    /// 図形のパスに命令を 1 つ足す。
+    pub fn add_figure_path(&mut self, id: UiId, cmd: PathCmd) -> Result<(), String> {
+        self.figure_mut(id)?.path.push(cmd);
+        Ok(())
+    }
+
+    /// 図形の書式を決める。
+    pub fn set_figure_style(&mut self, id: UiId, style: figure::FigureStyle) -> Result<(), String> {
+        self.figure_mut(id)?.style = style;
+        Ok(())
+    }
+
+    /// 描かない物体 (参照) にする (作った直後に呼ぶ)。
+    pub fn set_reference(&mut self, id: UiId, reference: bool) -> Result<(), String> {
+        self.object_mut(id)?.reference = reference;
+        Ok(())
+    }
+
+    /// 物体 `object` に、物体 `source` を元にしたマスクを付ける (前のマスクは消える)。元は同じ canvas の物体かグループで、
+    /// `object` 自身とその祖先 (描くと `object` を含む) は元にできない。
+    pub fn create_node_mask(&mut self, id: UiId, object: UiId, source: UiId, mode: NodeMaskMode, invert: bool) -> Result<(), String> {
+        let target = self.objects.get(&object).ok_or_else(|| format!("no such canvas object: {object}"))?;
+        let canvas = target.canvas;
+        if target.is_mask() {
+            return Err(format!("canvas object {object} is a mask and cannot have a mask"));
+        }
+        match self.objects.get(&source) {
+            Some(o) if o.canvas != canvas => return Err(format!("canvas object {source} is not on the same Canvas")),
+            Some(o) if o.is_mask() => return Err(format!("canvas object {source} is a mask and cannot be a source")),
+            Some(_) => {}
+            None => return Err(format!("no such canvas object: {source}")),
+        }
+        let mut at = Some(object);
+        while let Some(a) = at {
+            if a == source {
+                return Err(format!("canvas object {source} contains {object} and cannot be its mask"));
+            }
+            at = self.objects.get(&a).and_then(|o| o.parent);
+        }
+        if let Some(old) = self.objects[&object].mask {
+            self.remove_now(old);
+        }
+        self.insert(id, canvas, Some(object), Kind::NodeMask { source, mode, invert }, 0, [0.0, 0.0, -1.0, -1.0, 255.0, 0.0], 0, Fit::Exact)?;
+        if let Some(o) = self.objects.get_mut(&object) {
+            o.mask = Some(id);
         }
         Ok(())
     }
@@ -2164,6 +2497,16 @@ impl Canvas {
         let children: Vec<UiId> = self.objects.iter().filter(|(_, o)| o.parent == Some(id)).map(|(c, _)| *c).collect();
         for child in children {
             self.remove_now(child);
+        }
+        // この物体を元にしたマスクは外れる (物体は全部見えるようになる)。
+        let dependents: Vec<UiId> = self
+            .objects
+            .iter()
+            .filter(|(_, o)| matches!(o.kind, Kind::NodeMask { source, .. } if source == id))
+            .map(|(m, _)| *m)
+            .collect();
+        for m in dependents {
+            self.remove_now(m);
         }
         if let Some(object) = self.objects.remove(&id) {
             for e in object.effects {
@@ -2515,7 +2858,6 @@ impl Canvas {
                 } if *i == image => {
                     *natural = Some((width, height));
                 }
-                Kind::Particles(spec) if spec.image == image => spec.natural = Some((width, height)),
                 _ => {}
             }
         }
@@ -2581,6 +2923,9 @@ impl Canvas {
             frame_state: &mut self.frame,
             current: None,
             shaper,
+            root,
+            origin,
+            visiting: Vec::new(),
         };
         match screen.map(|s| (s, s.progress(now))) {
             Some((s, Some((running, progress)))) => {
@@ -2723,7 +3068,7 @@ fn collect_resolutions(
     settled: bool,
     todo: &mut Vec<(UiId, f64, f64)>,
 ) {
-    let mut ids = frame.children(canvas, parent);
+    let mut ids = frame.children_all(canvas, parent);
     // マスクも決める (親は物体)。
     if let Some(p) = parent
         && let Some(m) = frame.objects[&p].mask
@@ -2842,6 +3187,9 @@ impl<'a> Painter<'a> {
             frame_state: &mut *self.frame_state,
             current: None,
             shaper: &mut *self.shaper,
+            root: self.root,
+            origin: self.origin,
+            visiting: self.visiting.clone(),
         };
         inner.draw_children(None, root, origin, 1.0, out);
     }
@@ -3610,5 +3958,112 @@ mod tests {
         });
         assert!((w.unwrap() - 50.0).abs() < 1.0);
         assert!(c.set_text(2, "x".into()).is_err());
+    }
+
+    /// 図形: 中心 (0, 0)・半分の幅と高さが 10 (canvas の単位) の四角のパス。
+    fn square_figure(c: &mut Canvas, id: UiId) {
+        use crate::figure::{Length, LengthUnit};
+        let half = (Length::new(10.0, LengthUnit::CanvasWidth), Length::new(10.0, LengthUnit::CanvasHeight));
+        let mut spec = FigureSpec::new(Primitive::Path, half);
+        let p = |x: f64, y: f64| (Length::new(x, LengthUnit::CanvasWidth), Length::new(y, LengthUnit::CanvasHeight));
+        spec.path = vec![
+            PathCmd::Move(p(-10.0, 10.0)),
+            PathCmd::Line(p(10.0, 10.0)),
+            PathCmd::Line(p(10.0, -10.0)),
+            PathCmd::Line(p(-10.0, -10.0)),
+            PathCmd::Close,
+        ];
+        c.create_figure(id, 100, None, 0, (0.0, 0.0), 0, spec).unwrap();
+    }
+
+    #[test]
+    fn references_are_not_drawn_but_can_be_sources() {
+        let mut c = canvas_with_object();
+        c.set_reference(1, true).unwrap();
+        assert!(draw(&mut c, 0.0).is_empty());
+        // 描く面に、その参照を元にしたマスク: 参照は面のテクスチャの中にだけ描かれる。
+        c.create_color(2, 100, None, Color::WHITE, 0, [0.0, 0.0, 20.0, 20.0, 255.0, 0.0], 0).unwrap();
+        c.create_node_mask(3, 2, 1, NodeMaskMode::Alpha, false).unwrap();
+        let out = draw(&mut c, 0.0);
+        let image_inside_layer = out.iter().position(|i| matches!(i, DrawItem::Image { .. }));
+        let mask = out.iter().position(|i| matches!(i, DrawItem::Mask { mode: MaskMode::Alpha, .. }));
+        assert!(image_inside_layer.is_some() && mask.is_some(), "{out:?}");
+        assert!(image_inside_layer < mask);
+        // 元を消すとマスクも外れる。
+        c.remove(1, 0, 0.0).unwrap();
+        c.update(0.0);
+        assert!(!draw(&mut c, 0.0).iter().any(|i| matches!(i, DrawItem::Mask { .. })));
+        assert_eq!(c.objects[&2].mask, None);
+    }
+
+    #[test]
+    fn masks_cannot_come_from_an_ancestor_or_itself() {
+        let mut c = Canvas::default();
+        c.create_group(5, 100, None, 0, [0.0, 0.0, -1.0, -1.0, 255.0, 0.0], 0).unwrap();
+        c.create_color(1, 100, Some(5), Color::WHITE, 0, [0.0, 0.0, 10.0, 10.0, 255.0, 0.0], 0).unwrap();
+        assert!(c.create_node_mask(9, 1, 5, NodeMaskMode::Alpha, false).is_err());
+        assert!(c.create_node_mask(9, 1, 1, NodeMaskMode::Alpha, false).is_err());
+        assert!(c.create_node_mask(9, 5, 1, NodeMaskMode::Luminance, true).is_ok(), "a descendant is fine");
+    }
+
+    #[test]
+    fn figures_are_drawn_from_a_raster_at_the_drawn_scale() {
+        let mut c = Canvas::default();
+        square_figure(&mut c, 7);
+        c.set_param(7, figure::FILL_COLOR as i32, 200.0).unwrap();
+        let out = draw(&mut c, 0.0);
+        let [DrawItem::Image { image, width, height, .. }] = out.as_slice() else { panic!("{out:?}") };
+        assert_eq!(*image, ImageHandle(figure::FIGURE_IMAGE_BASE + 7));
+        // 20 x 20 (canvas の単位) は 200 x 100 px。ふちに 1 px の余白。
+        assert!((*width - 202.0).abs() < 1e-3 && (*height - 102.0).abs() < 1e-3, "{width} {height}");
+        let data = c.take_frame_data();
+        let [raster] = data.figures.as_slice() else { panic!() };
+        assert_eq!((raster.width, raster.height), (202, 102));
+        assert_eq!(raster.fill.map(|(c, _)| c.r), Some(200));
+        // 拡大して描けば細かく描く。
+        c.set_param(7, Param::ScaleX as i32, 2.0).unwrap();
+        c.set_param(7, Param::ScaleY as i32, 2.0).unwrap();
+        draw(&mut c, 0.0);
+        let data = c.take_frame_data();
+        assert_eq!((data.figures[0].width, data.figures[0].height), (402, 202));
+    }
+
+    #[test]
+    fn soft_figures_are_blurred_through_a_texture() {
+        let mut c = Canvas::default();
+        square_figure(&mut c, 7);
+        let style = figure::FigureStyle {
+            softness: crate::figure::Length::new(1.0, crate::figure::LengthUnit::CanvasHeight),
+            ..Default::default()
+        };
+        c.set_figure_style(7, style).unwrap();
+        let out = draw(&mut c, 0.0);
+        assert!(out.iter().any(|i| matches!(i, DrawItem::Filter { op: FilterOp::Blur { .. }, .. })), "{out:?}");
+        assert!(matches!(out.last(), Some(DrawItem::Layer { .. })));
+    }
+
+    #[test]
+    fn particles_draw_their_source_or_an_analytic_ellipse() {
+        use crate::shader::ProgramKind;
+        let mut ops: Vec<Op> = (0..10).map(|i| Op::Const(if i == 2 || (4..9).contains(&i) { 1.0 } else { 0.0 })).collect();
+        ops.push(Op::Pack(10));
+        let program = PixelProgram::build_kind(ops, ProgramKind::Particle).unwrap();
+        let mut c = canvas_with_object();
+        c.set_reference(1, true).unwrap();
+        c.create_particles(20, 100, None, 1, 0, 0.0, 0.0, 0, program.clone(), (100.0, 1000.0, -1.0), 5.0, 0.0).unwrap();
+        let out = draw(&mut c, 50.0);
+        assert!(out.iter().any(|i| matches!(i, DrawItem::Particles { texture: ParticleTexture::Layer(_), .. })), "{out:?}");
+        // 楕円の図形なら、テクスチャを使わない。
+        use crate::figure::{Length, LengthUnit};
+        let half = (Length::new(2.0, LengthUnit::CanvasHeight), Length::new(2.0, LengthUnit::CanvasHeight));
+        c.create_figure(30, 100, None, 0, (0.0, 0.0), 0, FigureSpec::new(Primitive::Ellipse, half)).unwrap();
+        c.set_reference(30, true).unwrap();
+        c.create_particles(21, 100, None, 30, 0, 0.0, 0.0, 0, program, (100.0, 1000.0, -1.0), 5.0, 0.0).unwrap();
+        let out = draw(&mut c, 50.0);
+        assert!(out.iter().any(|i| matches!(i, DrawItem::Particles { texture: ParticleTexture::None, .. })), "{out:?}");
+        // 元が消えたら描かない。
+        c.remove(30, 0, 0.0).unwrap();
+        c.update(50.0);
+        assert!(!draw(&mut c, 50.0).iter().any(|i| matches!(i, DrawItem::Particles { texture: ParticleTexture::None, .. })));
     }
 }

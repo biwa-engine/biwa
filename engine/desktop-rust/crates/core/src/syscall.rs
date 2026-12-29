@@ -80,21 +80,63 @@ pub enum Syscall {
         units: i32,
         /// 0: w / h のとおり (負は指定しない)、1: 縦横比を保って w × h に収める。
         fit: i32,
+        /// 0 でなければ描かない物体 (参照。ABI 18)。
+        reference: i32,
     },
-    /// canvas に単色の面を置く。`rgb` は 0xRRGGBB。
-    CreateColor {
+    /// canvas に図形を置く (ABI 18)。`x` / `y` は図形の位置 (箱の中心)、`half_w` / `half_h` は箱の半分の幅・高さで、単位は
+    /// `size_units` (ビット 0〜1 が幅・2〜3 が高さ。0 cw・1 ch・2 gw・3 gh)。`primitive` は 0 パス・1 楕円。
+    CreateFigure {
         id: UiId,
         canvas: UiId,
         parent: UiId,
         z_index: i32,
         x: f32,
         y: f32,
-        width: f32,
-        height: f32,
-        alpha: f32,
-        theta: f32,
-        rgb: i32,
         units: i32,
+        half_w: f32,
+        half_h: f32,
+        size_units: i32,
+        primitive: i32,
+        reference: i32,
+    },
+    /// 図形のパスに命令を足す。`op`: 0 移動 (x, y)・1 直線 (x, y)・2 2 次 (制御点, 点)・3 3 次 (制御点 2 つ, 点)・
+    /// 4 円弧 (x, y, rx, ry)・5 閉じる。点は図形の位置からのずれ (y は上が正)。`units` は値ごとの長さの単位
+    /// (値 i がビット 2i〜2i+1。0 cw・1 ch・2 gw・3 gh) と、ビット 12 が大きい方の弧・13 が時計回り。
+    FigurePath {
+        id: UiId,
+        op: i32,
+        values: [f32; 6],
+        units: i32,
+    },
+    /// 図形の書式。`fill`: 0 塗らない・1 nonzero・2 evenodd。`stroke_unit` が負なら線を引かない。`cap`: 0 butt・1 round・
+    /// 2 square。`join`: 0 miter・1 round・2 bevel。長さの単位は `CreateFigure` と同じ番号。
+    FigureStyle {
+        id: UiId,
+        fill: i32,
+        stroke_width: f32,
+        stroke_unit: i32,
+        cap: i32,
+        join: i32,
+        miter_limit: f32,
+        corner: f32,
+        corner_unit: i32,
+        softness: f32,
+        softness_unit: i32,
+    },
+    /// 物体 `object` に、物体 `source` を元にしたマスクを付ける (ABI 18)。`mode`: 0 alpha・1 luminance・2 色キー。
+    /// 色キーは `key_rgb` (0xRRGGBB)・`key_a` (0〜255) と、距離のしきい値・ぼかしの幅 (どれも 0〜1)。
+    CreateNodeMask {
+        id: UiId,
+        object: UiId,
+        source: UiId,
+        mode: i32,
+        invert: i32,
+        key_rgb: i32,
+        key_a: f32,
+        color_range: f32,
+        alpha_range: f32,
+        color_softness: f32,
+        alpha_softness: f32,
     },
     /// canvas に文字を置く。`size` は文字の大きさ (canvas の高さの単位)、`max_width` は折り返す幅 (canvas の幅の単位。
     /// 負なら折り返さない)、`align` は 0 左・1 中央・2 右。`font` は `sys_message_push_text` と同じ形式 (空なら既定)。
@@ -113,6 +155,7 @@ pub enum Syscall {
         font: String,
         max_width: f32,
         align: i32,
+        reference: i32,
     },
     /// canvas に動画を置く (絵は WebM の AV1。音は std が同じファイルを `video` バスの音として鳴らす)。まだ流れない。
     CreateVideo {
@@ -128,6 +171,7 @@ pub enum Syscall {
         alpha: f32,
         units: i32,
         fit: i32,
+        reference: i32,
     },
     /// 動画の開始を積む (次の発火で始まる)。`offset` [ms] から `repeat` 回 (0 ならずっと)。
     VideoAddStart {
@@ -159,6 +203,7 @@ pub enum Syscall {
         alpha: f32,
         theta: f32,
         units: i32,
+        reference: i32,
     },
     /// 物体 `object` のマスクを置く。`path` が空なら画像なし (ワイプ)。`kind` は 0 alpha・1 luminance・2 rule・3 wipe。
     CreateMask {
@@ -223,12 +268,13 @@ pub enum Syscall {
         x: f32,
         y: f32,
     },
-    /// パーティクルの発生源を置く。`expr` は粒の位置・拡大率・回転・不透明度 (根が `Pack(5)`)。`emit_for` が負ならずっと生む。
+    /// パーティクルの発生源を置く。粒は物体 `source` の姿 (ABI 18)。`expr` は粒の位置 (x, y)・拡大率・回転・不透明度・
+    /// 色に掛ける (r, g, b, a)・ぼかし (根が `Pack(10)`)。`emit_for` が負ならずっと生む。
     CreateParticles {
         id: UiId,
         canvas: UiId,
         parent: UiId,
-        path: String,
+        source: UiId,
         z_index: i32,
         x: f32,
         y: f32,
@@ -492,7 +538,10 @@ impl Syscall {
             Self::HasSynced => "sys_timeline_has_synced",
             Self::SetSkip { .. } => "sys_timeline_set_skip",
             Self::CreateObject { .. } => "sys_canvas_object_create",
-            Self::CreateColor { .. } => "sys_canvas_color_create",
+            Self::CreateFigure { .. } => "sys_canvas_figure_create",
+            Self::FigurePath { .. } => "sys_canvas_figure_path",
+            Self::FigureStyle { .. } => "sys_canvas_figure_style",
+            Self::CreateNodeMask { .. } => "sys_canvas_mask_node_create",
             Self::CreateGroup { .. } => "sys_canvas_group_create",
             Self::CreateText { .. } => "sys_canvas_text_create",
             Self::SetText { .. } => "sys_canvas_text_set",
