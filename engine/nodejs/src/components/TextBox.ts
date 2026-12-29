@@ -91,8 +91,6 @@ export class TextBox {
     this.element.style.cssText = `
       flex: none;
       min-width: 0;
-      color: #fff;
-      font-size: 18px;
       box-sizing: border-box;
     `;
 

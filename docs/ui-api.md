@@ -297,7 +297,9 @@ Biwa の UI API は、 Web のように document を記述するためでなく�
 - `margin`
 - `padding`
 
-units: vw, vh, percent
+units: vw, vh, percent (`width` / `height` は `auto()` も取れる。`UiExtent`。既定は auto)
+
+設定しない property は std の既定の値になる (ランタイムは既定の値を持たない。ABI 18。`ui-event-loop.md`)。
 
 - `text`
   - `text_font`
@@ -313,7 +315,8 @@ units: vw, vh, percent
 ### フォント (`text_font`)
 
 `text_font` は `Font` (フォントの候補の列) を取る。子に受け継ぐ。前の候補から順に探し、その候補に無い字は
-次の候補で描く (字ごとの代替)。列の最後にはエンジンの既定 (sans-serif) が付く。
+次の候補で描く (字ごとの代替)。列の最後にはエンジンの既定 (sans-serif) が付く (どの候補にも無い字のため)。
+設定しなければ親のものを受け継ぎ、根の Window の既定は std が送る sans-serif である。
 
 ```biwa
 let body = Font::new(FontFamily::from_file("fonts/KiwiMaru-Regular.ttf")).or(FontFamily::serif());
@@ -362,11 +365,12 @@ fn sys_ui_set_property(
   state: u32,  // その値を使う状態 (ビットの和。0 はふつう。ABI 10。`docs/ui-state.md`)
   kind:  u32,  // property kind
   val_u1: u32, val_u2: u32, val_u3: u32, val_u4: u32, // u32 の値 (大きさは val_u1 が単位、色は val_u1..4 が r/g/b/a)
-  val_i1: i32, val_i2: i32,                           // i32 の値 (今は使う property が無い)
+  val_i1: i32, val_i2: i32,                           // val_i1 = 1 はキーワードの値 (ABI 18。auto・親の値・文字の色)。val_i2 は使わない
   val_f: f32,                                         // f32 の値 (大きさの値・倍率など)
 );
 // 文字列の property (100 番台) は、文字列の (ptr, byte_len) を val_u1 / val_u2 に入れる (ABI 10)。
 // どの枠を使うかは property kind ごとに決まっている (`engine/nodejs/src/engine/api/ui.ts` の `PropertyKind`)。
+// ランタイムは既定の値を持たない (ABI 18)。push_child の前に種類ごとに要る property が揃っていなければ誤り (`ui-event-loop.md`)。
 
 fn sys_ui_set_state(
   ui_id: u32, // 対象の UI id
