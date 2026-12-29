@@ -18,6 +18,19 @@ import std::game::sound::Volume;
 import std::game::sound::SoundPosition;
 import std::game::sound::SoundLoopRange;
 import std::game::sound::SoundPlayback;
+import std::game::sound::Bus;
+import std::game::sound::BusParent;
+import std::game::sound::BusEffect;
+import std::game::sound::PassFilter;
+import std::game::sound::FilterSlope;
+import std::game::sound::Hz;
+import std::game::sound::Compressor;
+import std::game::sound::CompressionRatio;
+import std::game::sound::Duck;
+import std::game::sound::DuckKey;
+import std::game::sound::DuckTiming;
+import std::game::sound::SoundRepetition;
+import std::game::sound::Loudness;
 import std::game::image::Image;
 import std::game::color::Color;
 import std::game::color::Alpha;
@@ -101,6 +114,36 @@ import std::game::animation::ShardVec2;
 import std::game::animation::ParticleExpr;
 import std::game::animation::ParticleVec2;
 import std::game::animation::PixelColor;
+import std::game::canvas::SizedCanvasGroup;
+import std::game::canvas::CanvasImage;
+import std::game::canvas::CanvasFigure;
+import std::game::canvas::CanvasText;
+import std::game::canvas::CanvasParticles;
+import std::game::canvas::Mask;
+import std::game::canvas::ColorKey;
+import std::game::canvas::FigurePath;
+import std::game::canvas::ArcSize;
+import std::game::canvas::ArcDirection;
+import std::game::canvas::LineCap;
+import std::game::canvas::LineJoin;
+import std::game::canvas::Perspective;
+import std::game::canvas::GroupAnimation;
+import std::game::canvas::GroupParam;
+import std::game::canvas::RevealAnimation;
+import std::game::canvas::RevealParam;
+import std::game::canvas::FigureAnimation;
+import std::game::canvas::FigureParam;
+import std::game::canvas::CanvasEffect;
+import std::game::canvas::HueRotate;
+import std::game::canvas::HueRotateParam;
+import std::game::canvas::Mosaic;
+import std::game::canvas::ColorMatrix;
+import std::game::canvas::MatrixRow;
+import std::game::canvas::MatrixEntry;
+import std::game::canvas::MatrixOutput;
+import std::game::canvas::MatrixInput;
+import std::game::canvas::ShardPolygon;
+import std::game::canvas::ShardPoint;
 import std::game::canvas::Cx::cx;
 import std::game::canvas::Cy::cy;
 import std::game::canvas::Cw::cw;
@@ -126,6 +169,22 @@ import std::game::message::bold;
 import std::game::message::big;
 import std::game::message::slow;
 import std::game::message::fonted;
+import std::game::message::black;
+import std::game::message::maroon;
+import std::game::message::purple;
+import std::game::message::fuchsi;
+import std::game::message::lime;
+import std::game::message::olive;
+import std::game::message::navy;
+import std::game::message::blue;
+import std::game::message::teal;
+import std::game::message::colored;
+import std::game::message::light;
+import std::game::message::weighted;
+import std::game::message::small;
+import std::game::message::sized;
+import std::game::message::fast;
+import std::game::message::paced;
 import std::game::message::endl;
 
 [[serialize]]
@@ -516,6 +575,228 @@ fn menu_bar() -> UiElement {
 // 唯一の entrypoint
 // アプリ起動時に一番最初に呼び出される
 // ウィンドウ生成を記述するべき
+// --- 説明の図 -------------------------------------------------------------------
+//
+// 説明の scene で、canvas ちょうどの大きさのグループ (`diagram`) に枠・矢印・文字を描く。
+// 位置と長さはすべて canvas の単位 (cx・cy・cw・ch) で渡す。
+
+// 説明の図を描く、canvas ちょうどの大きさのグループ。消すときはグループごと消す。
+fn diagram(g: MyGame, z: Int) -> SizedCanvasGroup {
+    g.canvas().sized_group(z_index(z), cx(0.0), cy(0.0), cw(100.0), ch(100.0))
+}
+
+// 説明の scene の背景 (暗い紺の面)。
+fn dark_backdrop(g: MyGame) -> CanvasFigure {
+    g.canvas().figure(Figure::rect(cx(0.0), cy(0.0), cw(100.0), ch(100.0)), z_index(0), FigureStyle::fill(Color::new(14, 22, 38, 255)), Alpha::opaque())
+}
+
+// 線だけの長方形 (範囲を示す枠)。中心 (x, y)・幅 w・高さ h。
+fn frame(d: SizedCanvasGroup, x: Float, y: Float, w: Float, h: Float, color: Color) -> CanvasFigure {
+    d.figure(Figure::rect(cx(x), cy(y), cw(w), ch(h)), z_index(1), FigureStyle::stroke(ch(0.4), color), Alpha::opaque())
+}
+
+// 矢印の頭の三角形。(x, y) が先端で、`dir` の向き (0: 右・1: 左・2: 上・3: 下) を向く。
+// 長さと幅は画面の上で同じに見えるように、横は cw・縦は ch で決める (16:9 の canvas で ch 1 = cw 0.5625)。
+fn arrow_head(d: SizedCanvasGroup, x: Float, y: Float, dir: Int, color: Color) -> CanvasFigure {
+    let len_x = 1.3;
+    let len_y = 2.3;
+    let half_x = 0.7;
+    let half_y = 1.2;
+    // 右向き (0) を基に、向きに合わせて先端からの差を決める。
+    let back_x = 0.0 - len_x;
+    let back_y = 0.0;
+    let side_x = 0.0;
+    let side_y = half_y;
+    if dir == 1 {
+        back_x = len_x;
+    } else if dir == 2 {
+        back_x = 0.0;
+        back_y = 0.0 - len_y;
+        side_x = half_x;
+        side_y = 0.0;
+    } else if dir == 3 {
+        back_x = 0.0;
+        back_y = len_y;
+        side_x = half_x;
+        side_y = 0.0;
+    }
+    let fig = Figure::polygon(
+        CanvasPoint::new(cx(x), cy(y)),
+        CanvasPoint::new(cx(x + back_x + side_x), cy(y + back_y + side_y)),
+        CanvasPoint::new(cx(x + back_x - side_x), cy(y + back_y - side_y)));
+    d.figure(fig, z_index(2), FigureStyle::fill(color), Alpha::opaque())
+}
+
+// 横の矢印: x0 から x1 へ (y の高さ)。軸は細い長方形、頭は三角形。`both` なら両端に頭を付ける (寸法の矢印)。
+fn h_arrow(d: SizedCanvasGroup, x0: Float, x1: Float, y: Float, both: Bool, color: Color) {
+    let dir = 1.0;
+    let forward = 0;
+    let backward = 1;
+    if x1 < x0 {
+        dir = -1.0;
+        forward = 1;
+        backward = 0;
+    }
+    let start = x0;
+    if both { start = x0 + dir * 1.2; }
+    let end = x1 - dir * 1.2;
+    let w = (end - start) * dir;
+    d.figure(Figure::rect(cx((start + end) / 2.0), cy(y), cw(w), ch(0.5)), z_index(2), FigureStyle::fill(color), Alpha::opaque());
+    arrow_head(d, x1, y, forward, color);
+    if both { arrow_head(d, x0, y, backward, color); }
+}
+
+// 縦の矢印: y0 から y1 へ (x の位置)。
+fn v_arrow(d: SizedCanvasGroup, x: Float, y0: Float, y1: Float, both: Bool, color: Color) {
+    let dir = 1.0;
+    let forward = 2;
+    let backward = 3;
+    if y1 < y0 {
+        dir = -1.0;
+        forward = 3;
+        backward = 2;
+    }
+    let start = y0;
+    if both { start = y0 + dir * 2.1; }
+    let end = y1 - dir * 2.1;
+    let h = (end - start) * dir;
+    d.figure(Figure::rect(cx(x), cy((start + end) / 2.0), cw(0.28), ch(h)), z_index(2), FigureStyle::fill(color), Alpha::opaque());
+    arrow_head(d, x, y1, forward, color);
+    if both { arrow_head(d, x, y0, backward, color); }
+}
+
+// 図の文字 (中央が (x, y))。
+fn note(d: SizedCanvasGroup, text: String, x: Float, y: Float, size: Float, color: Color) -> CanvasText {
+    d.text(text, z_index(3), cx(x), cy(y), CanvasTextStyle::new(ch(size)).color(color).align(TextAlign::Center))
+}
+
+// 点 (原点などの印)。
+fn dot(d: SizedCanvasGroup, x: Float, y: Float, color: Color) -> CanvasFigure {
+    d.figure(Figure::circle(cx(x), cy(y), ch(0.9)), z_index(3), FigureStyle::fill(color), Alpha::opaque())
+}
+
+// 5 つの角の星形。(x, y) のまわりに、半径 10 ほどで置く。
+fn star(d: SizedCanvasGroup, x: Float, y: Float, rule: FillRule, color: Color) -> CanvasFigure {
+    d.figure(Figure::polygon(
+        CanvasPoint::new(cx(x), cy(y + 10.0)),
+        CanvasPoint::new(cx(x + 4.0), cy(y - 8.0)),
+        CanvasPoint::new(cx(x - 9.0), cy(y + 3.0)),
+        CanvasPoint::new(cx(x + 9.0), cy(y + 3.0)),
+        CanvasPoint::new(cx(x - 4.0), cy(y - 8.0))), z_index(1), FigureStyle::fill(color).fill_rule(rule), Alpha::opaque())
+}
+
+// 小さな見本の枠 (大きさを決めたグループ。はみ出しは切る) と、その下の名前。
+fn sample_slot(d: SizedCanvasGroup, x: Float, y: Float, w: Float, h: Float, name: String) -> SizedCanvasGroup {
+    note(d, name, x, y - h / 2.0 - 2.5, 2.4, Color::white());
+    d.sized_group(z_index(1), cx(x), cy(y), cw(w), ch(h)).set_overflow(CanvasOverflow::Clip)
+}
+
+// 見本の枠いっぱいの背景の絵。
+fn slot_picture(slot: SizedCanvasGroup) -> CanvasImage {
+    slot.image(Image::new("images/background/background-countryside.jpg"), z_index(0), gx(0.0), gy(0.0), CanvasSize::exact(gw(100.0), gh(100.0)), Alpha::opaque())
+}
+
+// 走る玉 (アニメーションの見本)。
+fn ball(d: SizedCanvasGroup, x: Float, y: Float, color: Color) -> CanvasFigure {
+    d.figure(Figure::circle(cx(x), cy(y), ch(2.2)), z_index(2), FigureStyle::fill(color), Alpha::opaque())
+}
+
+// 雪の降らせ方。粒ごとの乱数 1 つを奥行き d (0 が奥、1 が手前) にして、大きさ・落ちる速さ・ぼかし・不透明度を決める。
+// 手前ほど大きく、速く、くっきりする。奥ほど小さく、遅く、ぼける。
+// 横の揺れは、落ちきる間に sin がちょうど半周より少し多く回る (周期を粒ごとの落ちる時間から決める)。
+// `drift` は横の位置に足す式 (風など)。
+fn snow_emitter(drift: ParticleExpr) -> ParticleEmitter {
+    let depth = ParticleExpr::rand(2.0, 9.0);
+    // 落ちきるまでの時間 [ms]: 奥 14 秒〜手前 6 秒。
+    let fall = ParticleExpr::num(14000.0).sub(depth.mul(ParticleExpr::num(8000.0)));
+    let y = ParticleExpr::num(55.0).sub(ParticleExpr::age().mul(ParticleExpr::num(110.0)).div(fall));
+    // 揺れ: 落ちきる間に 0.55 周 (π × 1.1)。始まりの位相は粒ごとの乱数。
+    let turn = ParticleExpr::age().mul(ParticleExpr::num(3.455751918948772)).div(fall).add(ParticleExpr::rand(4.0, 9.0).mul(ParticleExpr::tau()));
+    let amplitude = ParticleExpr::num(1.0).add(depth.mul(ParticleExpr::num(2.5)));
+    let base_x = ParticleExpr::rand(1.0, 9.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(110.0));
+    let x = base_x.add(amplitude.mul(ParticleExpr::sin(turn))).add(drift);
+    let size = ParticleExpr::num(0.35).add(depth.mul(ParticleExpr::num(1.25)));
+    let soft = ParticleExpr::num(0.6).sub(depth.mul(ParticleExpr::num(0.35)));
+    let alpha = ParticleExpr::num(0.55).add(depth.mul(ParticleExpr::num(0.4)));
+    // 寿命は一番遅い粒に合わせる (速い粒は先に画面の下へ抜ける)。
+    ParticleEmitter::new(ms(35), ms(14000)).height(ch(2.0)).position(ParticleVec2::new(x, y)).scale(size).softness(soft).alpha(alpha)
+}
+
+// 雪を降らせる。粒の元 (描かない白い円) と発生源を返す。
+fn snowfall(g: MyGame, z: Int, drift: ParticleExpr) -> CanvasParticles {
+    let flake = g.canvas().figure_reference(Figure::circle(cx(0.0), cy(0.0), ch(1.0)), z_index(0), FigureStyle::fill(Color::white()), Alpha::opaque());
+    g.canvas().particles(flake, z_index(z), cx(0.0), cy(0.0), snow_emitter(drift))
+}
+
+// 見本の枠の線 (枠の中身より手前)。
+fn slot_frame(slot: SizedCanvasGroup) {
+    slot.figure(Figure::rect(gx(0.0), gy(0.0), gw(100.0), gh(100.0)), z_index(5), FigureStyle::stroke(ch(0.4), Color::yellow()), Alpha::opaque());
+}
+
+// 合成 18 種の見本。どの枠も、背景の絵の上に橙と青の円をその合成で重ねる。
+fn blend_grid(d: SizedCanvasGroup) {
+    let modes = vec(
+        Blend::Normal, Blend::Add, Blend::Multiply, Blend::Screen, Blend::Overlay, Blend::SoftLight,
+        Blend::HardLight, Blend::ColorDodge, Blend::ColorBurn, Blend::Darken, Blend::Lighten, Blend::Difference,
+        Blend::Exclusion, Blend::Subtract, Blend::Hue, Blend::Saturation, Blend::Color, Blend::Luminosity);
+    let names = vec(
+        "Normal", "Add", "Multiply", "Screen", "Overlay", "SoftLight",
+        "HardLight", "ColorDodge", "ColorBurn", "Darken", "Lighten", "Difference",
+        "Exclusion", "Subtract", "Hue", "Saturation", "Color", "Luminosity");
+    let i: Uint = 0;
+    while i < 18 {
+        let x = -40.0 + 16.0 * ((i % 6) as Float);
+        let y = 40.0 - 17.0 * ((i / 6) as Float);
+        let cell = sample_slot(d, x, y, 14.0, 11.0, names.get(i).unwrap());
+        slot_picture(cell);
+        let mode = modes.get(i).unwrap();
+        cell.figure(Figure::circle(gx(-15.0), gy(0.0), gh(40.0)), z_index(1), FigureStyle::fill(Color::orange()), Alpha::opaque()).set_blend(mode);
+        cell.figure(Figure::circle(gx(15.0), gy(0.0), gh(40.0)), z_index(2), FigureStyle::fill(Color::new(60, 140, 255, 255)), Alpha::opaque()).set_blend(mode);
+        i += 1;
+    }
+}
+
+// 破片の分け方の見本を横に並べ、足した効果を返す (後で一斉に動かす)。
+fn shatter_samples(
+    d: SizedCanvasGroup, patterns: Vec[ShardPattern], names: Vec[String],
+    offset: ShardVec2, angle: ShardExpr, scale: ShardExpr, alpha: ShardExpr,
+) -> Vec[CanvasEffect[EffectVar]] {
+    let effects: Vec[CanvasEffect[EffectVar]] = Vec::new();
+    let i: Uint = 0;
+    while i < patterns.len() {
+        let x = -36.0 + 24.0 * (i as Float);
+        let picture = d.image(Image::new("images/background/background-countryside.jpg"), z_index(1), cx(x), cy(22.0), CanvasSize::exact(cw(20.0), ch(26.0)), Alpha::opaque());
+        note(d, names.get(i).unwrap(), x, 5.0, 2.4, Color::white());
+        let shatter = Shatter::new(patterns.get(i).unwrap()).offset(offset).angle(angle).scale(scale).alpha(alpha).margin(cw(10.0), ch(10.0));
+        effects.push(picture.add_effect(shatter));
+        i += 1;
+    }
+    effects
+}
+
+// 音が鳴った印: (x, y) から広がって消える輪。`delay` ms 遅れて始まる。
+fn ring(d: SizedCanvasGroup, x: Float, y: Float, size: Float, delay: Uint, color: Color) {
+    let r = d.figure(Figure::circle(cx(x), cy(y), ch(size)), z_index(2), FigureStyle::stroke(ch(0.6), color), Alpha::transparent());
+    let grow = Expr::num(0.3).add(Expr::num(1.2).mul(Expr::ease_out(Expr::progress())));
+    r.animate_free_with(
+        CanvasAnimation::new(CanvasParam::ScaleX, Composite::Replace, grow, Lasting::For(ms(900))).delayed(ms(delay)),
+        CanvasAnimation::new(CanvasParam::ScaleY, Composite::Replace, grow, Lasting::For(ms(900))).delayed(ms(delay)),
+        CanvasAnimation::new(CanvasParam::Alpha, Composite::Replace, Expr::num(255.0).mul(Expr::num(1.0).sub(Expr::progress())), Lasting::For(ms(900))).delayed(ms(delay)));
+}
+
+// バスの木の節 (円と名前)。
+fn bus_node(d: SizedCanvasGroup, x: Float, y: Float, radius: Float, name: String, color: Color) -> CanvasFigure {
+    let node = d.figure(Figure::circle(cx(x), cy(y), ch(radius)), z_index(1), FigureStyle::fill(color).with_stroke(ch(0.3), Color::white()), Alpha::opaque());
+    note(d, name, x, y, 2.2, Color::white());
+    node
+}
+
+// master の子の節。子の上から、master へ向かう横の棒 (y = 23) まで線を上げる。
+fn bus_child(d: SizedCanvasGroup, x: Float, name: String) -> CanvasFigure {
+    d.figure(Figure::rect(cx(x), cy(21.0), cw(0.28), ch(4.0)), z_index(2), FigureStyle::fill(Color::white()), Alpha::opaque());
+    bus_node(d, x, 14.0, 5.0, name, Color::new(40, 70, 120, 255))
+}
+
 fn main() {
     let main_page = Page::new(
         "main",
@@ -894,7 +1175,7 @@ fn main() {
     let scene_selector_area = SelectorArea::new().
         width(vw(60.0)).
         margin_left(vw(20.0)).
-        margin_top(vh(18.0)).
+        margin_top(vh(6.0)).
         item_ui(fn(text: String) -> UiElement {
             with_button_states(Box::new()).
                 text(text).
@@ -1053,132 +1334,586 @@ scene prologue(g: MyGame) -> MyGame {{
     $white("揺れながら左へ歩いていきます。") $red(">>")
     >>
 
-    Biwa Engine について知りたいことはある?
+    #--> menu
+}}
+
+// 説明の入口。説明の scene はどれも、終わるとここへ戻る。「今日は良いかな」でここを抜けて ending へ進む。
+scene menu(g: MyGame) -> MyGame {{
+    #let bg = g.canvas().image(
+        Image::new("images/background/background-countryside.jpg"),
+        z_index(0), cx(0.0), cy(0.0), CanvasSize::height(ch(100.0)), Alpha::opaque())
+    #g.bgm_change(Sound::new("sounds/bgm/Free_BGM_Tr13.mp3", Volume::db(-4.0), SoundPosition::center(), SoundLoopRange::whole()), ms(1000))
+    Biwa Engine について、何を知りたい?
     #select {
-        "描画表現について知りたい!" => {
-            「描画表現について知りたい!」を選んだね。 >>
-            いいね。じゃあ、ついて来てね。 >>
-            // 画面の転換を予約する。今の画面を写し取り、次の本文の前に、それまでに置いたものへ溶けるように替わる。
+        "描画 1: 置く・動かす" => {
+            「描画 1: 置く・動かす」だね。
+            canvas に物を置く単位と、動かし方を見ていこう。 >>
             #g.transition_canvas(CanvasTransition::Crossfade(ms(800)))
-            #--> explain_about_canvas
+            #--> explain_canvas_basics
         }
-        "サウンド表現について知りたいかも。" => {
-            「サウンド表現について知りたいかも。」を選んだね。 >>
-            そこまで言うなら仕方ないなあ。
-            こっちに来てね。 >>
+        "描画 2: 効果" => {
+            「描画 2: 効果」だね。
+            色・ぼかし・式で作る効果・破片・パーティクルを見ていこう。 >>
             #g.transition_canvas(CanvasTransition::Crossfade(ms(800)))
-            #--> explain_about_sound
+            #--> explain_canvas_effects
+        }
+        "サウンド" => {
+            「サウンド」だね。
+            音の通り道 (バス) と、鳴らし方を聞いていこう。 >>
+            #g.transition_canvas(CanvasTransition::Crossfade(ms(800)))
+            #--> explain_sound
+        }
+        "本文と UI、その他" => {
+            「本文と UI、その他」だね。
+            本文の飾り方・メッセージ欄・乱数などを見ていこう。 >>
+            #g.transition_canvas(CanvasTransition::Crossfade(ms(800)))
+            #--> explain_text_and_others
         }
         "...今日は良いかな。" => {
             「...今日は良いかな。」を選んだね。 >>
-            残念、終わるね。
+            じゃあ、ここまでにしよう。
             でも、またいつでも聞きに来てね。 >>
             #g.transition_canvas(CanvasTransition::Wipe(WipeDirection::RightToLeft, ms(1000)))
         }
     }
-
     #endscene g
 }}
 
-scene explain_about_canvas(g: MyGame) -> MyGame {{
-    // canvas のグループ・軸・式のアニメーション・図形・マスク・合成方法を見せる。
+// 描画 1: canvas の単位・グループ・置けるもの・図形・文字・動かし方・奥行き・合成・マスク・転換・動画。
+scene explain_canvas_basics(g: MyGame) -> MyGame {{
+    #let back = dark_backdrop(g)
+    #g.bgm_change(Sound::new("sounds/bgm/FreeBGM_The_setting_sun.mp3", Volume::db(-8.0), SoundPosition::center(), SoundLoopRange::whole()), ms(1000))
+
+    // ---- canvas の単位 ----
+    // canvas ちょうどの枠と、幅・高さの寸法の矢印、中心を原点とする座標の矢印。
+    #let units = diagram(g, 5)
+    #frame(units, 0.0, 0.0, 99.6, 99.4, Color::yellow())
+    #h_arrow(units, -50.0, 50.0, 46.0, TRUE, Color::yellow())
+    #note(units, "幅 = cw(100.0)", 22.0, 42.5, 2.8, Color::yellow())
+    #v_arrow(units, -47.0, -50.0, 50.0, TRUE, Color::yellow())
+    #note(units, "高さ = ch(100.0)", -38.0, 30.0, 2.8, Color::yellow())
+    #h_arrow(units, -44.0, 44.0, 0.0, FALSE, Color::aqua())
+    #v_arrow(units, 0.0, -48.0, 40.0, FALSE, Color::aqua())
+    #dot(units, 0.0, 0.0, Color::white())
+    #note(units, "原点 (cx(0.0), cy(0.0))", 10.0, 3.0, 2.6, Color::white())
+    #note(units, "cx +", 44.0, 3.5, 2.6, Color::aqua())
+    #note(units, "cy +", 4.0, 40.0, 2.6, Color::aqua())
+    #note(units, "cx(-50.0)", -42.0, -3.5, 2.4, Color::silver())
+    #note(units, "cx(50.0)", 43.0, -3.5, 2.4, Color::silver())
+    #note(units, "cy(50.0)", 6.0, 48.6, 2.2, Color::silver())
+    #note(units, "cy(-50.0)", 6.0, -47.0, 2.4, Color::silver())
+    これは canvas ちょうどの大きさの枠です。
+    canvas の単位 (cx・cy・cw・ch) では、中心が原点で、右と上が正。端は ±50 です。
+    幅も高さも 100 で、cw は canvas の幅、ch は canvas の高さに対する割合です。 >>
+    // cw と ch は同じ数でも長さが違う。正方形は、幅と高さを同じ単位で決める。
+    #let sq1 = units.figure(Figure::rect(cx(22.0), cy(24.0), cw(10.0), ch(10.0)), z_index(1), FigureStyle::fill(Color::orange()), Alpha::opaque())
+    #let sq2 = units.figure(Figure::rect(cx(36.0), cy(24.0), ch(10.0), ch(10.0)), z_index(1), FigureStyle::fill(Color::lime()), Alpha::opaque())
+    #note(units, "cw(10) × ch(10)", 22.0, 16.5, 2.2, Color::orange())
+    #note(units, "ch(10) × ch(10)", 36.0, 16.5, 2.2, Color::lime())
+    橙は幅 cw(10.0)・高さ ch(10.0)、緑は幅も高さも ch(10.0) です。
+    16:9 の canvas では cw の方が長いので、正方形にするには同じ単位でそろえます。 >>
+    #units.delete(ms(0))
+
+    // ---- グループの単位 ----
+    // 大きさを決めたグループ (sized_group) を cx(12)・cy(18) に、幅 cw(50)・高さ ch(44) で置く。
+    #let box = g.canvas().sized_group(z_index(4), cx(12.0), cy(18.0), cw(50.0), ch(44.0))
+    #box.figure(Figure::rect(gx(0.0), gy(0.0), gw(100.0), gh(100.0)), z_index(0), FigureStyle::fill(Color::new(40, 70, 120, 160)).with_stroke(ch(0.4), Color::yellow()), Alpha::opaque())
+    #box.figure(Figure::circle(gx(25.0), gy(25.0), gh(10.0)), z_index(1), FigureStyle::fill(Color::orange()), Alpha::opaque())
+    // 箱は x が -13〜37、y が -4〜40 にある。寸法と座標の矢印は canvas の単位で、その上に描く。
+    #let marks = diagram(g, 5)
+    #h_arrow(marks, -13.0, 37.0, 37.0, TRUE, Color::yellow())
+    #note(marks, "gw(100.0)", 0.0, 34.0, 2.4, Color::yellow())
+    #v_arrow(marks, -11.0, -4.0, 40.0, TRUE, Color::yellow())
+    #note(marks, "gh(100.0)", -22.0, 18.0, 2.4, Color::yellow())
+    #h_arrow(marks, -6.0, 32.0, 18.0, FALSE, Color::aqua())
+    #v_arrow(marks, 12.0, 0.0, 32.0, FALSE, Color::aqua())
+    #dot(marks, 12.0, 18.0, Color::white())
+    #note(marks, "gx(0.0), gy(0.0)", 6.0, 15.0, 2.2, Color::white())
+    #note(marks, "gx +", 34.0, 15.0, 2.4, Color::aqua())
+    #note(marks, "gy +", 15.5, 30.5, 2.4, Color::aqua())
+    #note(marks, "gx(25.0), gy(25.0) に半径 gh(10.0) の円", 24.5, 23.0, 2.0, Color::orange())
+    #dot(marks, 0.0, 0.0, Color::silver())
+    #note(marks, "canvas の原点", -4.0, -2.5, 2.0, Color::silver())
+    大きさを決めたグループ (sized_group) の中では、グループの単位 (gx・gy・gw・gh) も使えます。
+    箱の中心が原点で、端が ±50、幅と高さが 100 です。 >>
+    グループの中で cx・cy を使うと、原点はグループの位置で、長さは canvas の大きさが基準のままです。 >>
+    #box.delete(ms(0))
+    #marks.delete(ms(0))
+
+    // ---- gw・gh の子と cw・ch の子 ----
+    // 上のグループの子は gw・gh、下のグループの子は cw・ch で大きさを決める。位置はどちらも gx・gy。
+    #let upper = g.canvas().sized_group(z_index(4), cx(8.0), cy(31.0), cw(60.0), ch(22.0))
+    #upper.figure(Figure::rect(gx(0.0), gy(0.0), gw(100.0), gh(100.0)), z_index(0), FigureStyle::stroke(ch(0.4), Color::yellow()), Alpha::opaque())
+    #upper.figure(Figure::rect(gx(-25.0), gy(0.0), gw(25.0), gh(70.0)), z_index(1), FigureStyle::fill(Color::orange()), Alpha::opaque())
+    #upper.figure(Figure::ellipse(gx(25.0), gy(0.0), gw(25.0), gh(70.0)), z_index(1), FigureStyle::fill(Color::aqua()), Alpha::opaque())
+    #let lower = g.canvas().sized_group(z_index(4), cx(8.0), cy(3.0), cw(60.0), ch(22.0))
+    #lower.figure(Figure::rect(gx(0.0), gy(0.0), gw(100.0), gh(100.0)), z_index(0), FigureStyle::stroke(ch(0.4), Color::yellow()), Alpha::opaque())
+    #lower.figure(Figure::rect(gx(-25.0), gy(0.0), cw(15.0), ch(15.4)), z_index(1), FigureStyle::fill(Color::orange()), Alpha::opaque())
+    #lower.figure(Figure::ellipse(gx(25.0), gy(0.0), cw(15.0), ch(15.4)), z_index(1), FigureStyle::fill(Color::aqua()), Alpha::opaque())
+    #let captions = diagram(g, 5)
+    #note(captions, "子を gw・gh で", -36.0, 31.0, 2.4, Color::white())
+    #note(captions, "子を cw・ch で", -36.0, 3.0, 2.4, Color::white())
+    上と下は同じ形ですが、上の子は gw・gh で、下の子は cw・ch で大きさを決めています。 >>
+    #upper.w_then().easeinout_then(cw(30.0), ms(1200)).animate()
+    #lower.w_then().easeinout_then(cw(30.0), ms(1200)).animate()
+    #g.pause_story_until_presentations_end()
+    グループの幅を縮めると、gw・gh の子は箱に合わせて縮み、cw・ch の子は大きさが変わりません。
+    位置は gx で決めているので、どちらも箱に合わせて寄ります。 >>
+    #upper.delete(ms(0))
+    #lower.delete(ms(0))
+    #captions.delete(ms(0))
+
+    // ---- 軸 (ox・oy) と角度 (angle) ----
+    #let pivots = diagram(g, 5)
+    #let spin_center = pivots.figure(Figure::rect(cx(-20.0), cy(20.0), cw(14.0), ch(18.0)), z_index(1), FigureStyle::fill(Color::orange()), Alpha::opaque())
+    #let spin_corner = pivots.figure(Figure::rect(cx(20.0), cy(20.0), cw(14.0), ch(18.0)), z_index(1), FigureStyle::fill(Color::aqua()), Alpha::opaque()).
+        set_anchor(ox(-50.0), oy(-50.0))
+    #dot(pivots, -20.0, 20.0, Color::white())
+    #dot(pivots, 20.0, 20.0, Color::white())
+    #note(pivots, "軸 ox(0.0), oy(0.0) (既定)", -20.0, 2.0, 2.4, Color::white())
+    #note(pivots, "軸 ox(-50.0), oy(-50.0) (左下)", 20.0, 2.0, 2.4, Color::white())
+    #spin_center.theta_then().easeinout_then(angle(30.0), ms(1500)).animate()
+    #spin_corner.theta_then().easeinout_then(angle(30.0), ms(1500)).animate()
+    物体の中の位置は ox・oy で、中央が 0、端が ±50 です。
+    回転や拡大は軸 (set_anchor) のまわりに掛かり、軸は物体の位置 (白い点) に来ます (どちらも 30 度回しました)。
+    角度は angle(..) の度で、正が反時計回りです。 >>
+    #pivots.delete(ms(0))
+
+    // ---- 重なりの順 (z_index) ----
+    #let layers = diagram(g, 5)
+    #layers.figure(Figure::circle(cx(-30.0), cy(22.0), ch(10.0)), z_index(1), FigureStyle::fill(Color::red()), Alpha::opaque())
+    #layers.figure(Figure::circle(cx(-24.0), cy(16.0), ch(10.0)), z_index(3), FigureStyle::fill(Color::yellow()), Alpha::opaque())
+    #layers.figure(Figure::circle(cx(-18.0), cy(22.0), ch(10.0)), z_index(2), FigureStyle::fill(Color::aqua()), Alpha::opaque())
+    #note(layers, "z_index 1・3・2", -24.0, 4.0, 2.4, Color::white())
+    // グループの中の z_index は兄弟の間だけで比べる。グループ (z 1) の中の z 100 は、外の z 2 より奥になる。
+    #let inner = layers.group(z_index(1), cx(0.0), cy(0.0))
+    #inner.figure(Figure::circle(cx(18.0), cy(22.0), ch(10.0)), z_index(100), FigureStyle::fill(Color::lime()), Alpha::opaque())
+    #layers.figure(Figure::circle(cx(26.0), cy(18.0), ch(10.0)), z_index(2), FigureStyle::fill(Color::fuchsi()), Alpha::opaque())
+    #note(layers, "z 1 のグループの中の z 100 (緑) と、外の z 2 (紫)", 22.0, 4.0, 2.4, Color::white())
+    重なりの順は z_index で、大きいほど手前です。
+    比べるのは兄弟の間だけなので、z 1 のグループの中で z 100 にしても、外の z 2 より奥になります。 >>
+    #layers.delete(ms(0))
+
+    // ---- 大きさの決め方 (CanvasSize) ----
+    // 同じ枠 (幅 cw(16)・高さ ch(36)) に、立ち絵を 5 通りの大きさで置く。枠からはみ出した所は切る。
+    #let sizes = diagram(g, 5)
+    #let biwa_picture = Image::new("images/character/biwa/josei_20_a.png")
+    #let s1 = sample_slot(sizes, -38.0, 25.0, 16.0, 36.0, "auto()")
+    #s1.image(biwa_picture, z_index(0), gx(0.0), gy(0.0), CanvasSize::auto(), Alpha::opaque())
+    #let s2 = sample_slot(sizes, -19.0, 25.0, 16.0, 36.0, "width(gw(100))")
+    #s2.image(biwa_picture, z_index(0), gx(0.0), gy(0.0), CanvasSize::width(gw(100.0)), Alpha::opaque())
+    #let s3 = sample_slot(sizes, 0.0, 25.0, 16.0, 36.0, "height(gh(100))")
+    #s3.image(biwa_picture, z_index(0), gx(0.0), gy(0.0), CanvasSize::height(gh(100.0)), Alpha::opaque())
+    #let s4 = sample_slot(sizes, 19.0, 25.0, 16.0, 36.0, "exact(gw(100), gh(100))")
+    #s4.image(biwa_picture, z_index(0), gx(0.0), gy(0.0), CanvasSize::exact(gw(100.0), gh(100.0)), Alpha::opaque())
+    #let s5 = sample_slot(sizes, 38.0, 25.0, 16.0, 36.0, "contain(gw(100), gh(100))")
+    #s5.image(biwa_picture, z_index(0), gx(0.0), gy(0.0), CanvasSize::contain(gw(100.0), gh(100.0)), Alpha::opaque())
+    #for slot in vec(s1, s2, s3, s4, s5) {
+        #slot_frame(slot)
+    }
+    画像の大きさは CanvasSize で決めます。左から、元の大きさ (px)・幅だけ・高さだけ・幅と高さ (縦横比が変わる)・縦横比を保って枠に収める、です。
+    枠は set_overflow(CanvasOverflow::Clip) で、はみ出した所を切っています。 >>
+    #sizes.delete(ms(0))
+
+    // ---- 図形: 面 ----
+    #let shapes = diagram(g, 5)
+    #shapes.figure(Figure::circle(cx(-36.0), cy(34.0), ch(8.0)), z_index(1), FigureStyle::fill(Color::yellow()), Alpha::opaque())
+    #note(shapes, "circle", -36.0, 23.0, 2.4, Color::white())
+    #shapes.figure(Figure::ellipse(cx(-12.0), cy(34.0), cw(16.0), ch(14.0)), z_index(1), FigureStyle::fill(Color::orange()), Alpha::opaque())
+    #note(shapes, "ellipse", -12.0, 23.0, 2.4, Color::white())
+    #shapes.figure(Figure::rect(cx(12.0), cy(34.0), cw(14.0), ch(14.0)), z_index(1), FigureStyle::fill(Color::white()).corner_radius(ch(3.0)), Alpha::opaque())
+    #note(shapes, "rect + corner_radius", 12.0, 23.0, 2.4, Color::white())
+    #shapes.figure(Figure::sector(cx(36.0), cy(34.0), ch(8.0), ch(4.0), angle(90.0), angle(-270.0)), z_index(1), FigureStyle::fill(Color::aqua()), Alpha::opaque())
+    #note(shapes, "sector (内側の半径つき)", 36.0, 23.0, 2.4, Color::white())
+    #star(shapes, -24.0, 6.0, FillRule::NonZero, Color::red())
+    #note(shapes, "polygon (NonZero)", -24.0, -5.0, 2.4, Color::white())
+    #star(shapes, 0.0, 6.0, FillRule::EvenOdd, Color::red())
+    #note(shapes, "polygon (EvenOdd)", 0.0, -5.0, 2.4, Color::white())
+    #let fuzzy = shapes.figure(Figure::circle(cx(24.0), cy(6.0), ch(7.0)), z_index(1), FigureStyle::fill(Color::lime()).softness(ch(2.0)), Alpha::opaque())
+    #note(shapes, "softness (ふちのぼかし)", 24.0, -5.0, 2.4, Color::white())
+    面の図形は、円・楕円・矩形 (角丸)・扇形・多角形です。
+    多角形は、重なった所を塗るか (NonZero)、交互に抜くか (EvenOdd) を選べ、ふちはぼかせます。 >>
+    #shapes.delete(ms(0))
+
+    // ---- 図形: 線とパス ----
+    #let lines = diagram(g, 5)
+    #lines.figure(Figure::polyline(CanvasPoint::new(cx(-42.0), cy(40.0)), CanvasPoint::new(cx(-26.0), cy(40.0))), z_index(1), FigureStyle::stroke(ch(3.0), Color::white()).cap(LineCap::Butt), Alpha::opaque())
+    #lines.figure(Figure::polyline(CanvasPoint::new(cx(-42.0), cy(32.0)), CanvasPoint::new(cx(-26.0), cy(32.0))), z_index(1), FigureStyle::stroke(ch(3.0), Color::white()).cap(LineCap::Round), Alpha::opaque())
+    #lines.figure(Figure::polyline(CanvasPoint::new(cx(-42.0), cy(24.0)), CanvasPoint::new(cx(-26.0), cy(24.0))), z_index(1), FigureStyle::stroke(ch(3.0), Color::white()).cap(LineCap::Square), Alpha::opaque())
+    // 端の位置の目印 (線の端の形の違いが分かるように)。
+    #lines.figure(Figure::rect(cx(-42.0), cy(32.0), cw(0.2), ch(22.0)), z_index(2), FigureStyle::fill(Color::red()), Alpha::opaque())
+    #lines.figure(Figure::rect(cx(-26.0), cy(32.0), cw(0.2), ch(22.0)), z_index(2), FigureStyle::fill(Color::red()), Alpha::opaque())
+    #note(lines, "cap: Butt・Round・Square", -34.0, 17.0, 2.2, Color::white())
+    #lines.figure(Figure::polyline(CanvasPoint::new(cx(-18.0), cy(26.0)), CanvasPoint::new(cx(-14.0), cy(40.0)), CanvasPoint::new(cx(-10.0), cy(26.0))), z_index(1), FigureStyle::stroke(ch(2.5), Color::orange()).join(LineJoin::Miter), Alpha::opaque())
+    #lines.figure(Figure::polyline(CanvasPoint::new(cx(-6.0), cy(26.0)), CanvasPoint::new(cx(-2.0), cy(40.0)), CanvasPoint::new(cx(2.0), cy(26.0))), z_index(1), FigureStyle::stroke(ch(2.5), Color::orange()).join(LineJoin::Round), Alpha::opaque())
+    #lines.figure(Figure::polyline(CanvasPoint::new(cx(6.0), cy(26.0)), CanvasPoint::new(cx(10.0), cy(40.0)), CanvasPoint::new(cx(14.0), cy(26.0))), z_index(1), FigureStyle::stroke(ch(2.5), Color::orange()).join(LineJoin::Bevel), Alpha::opaque())
+    #lines.figure(Figure::polyline(CanvasPoint::new(cx(18.0), cy(26.0)), CanvasPoint::new(cx(22.0), cy(40.0)), CanvasPoint::new(cx(26.0), cy(26.0))), z_index(1), FigureStyle::stroke(ch(2.5), Color::orange()).join(LineJoin::Miter).miter_limit(1.0), Alpha::opaque())
+    #note(lines, "join: Miter・Round・Bevel・Miter (miter_limit 1)", 4.0, 17.0, 2.2, Color::white())
+    // パス: 直線・2 次曲線・3 次曲線・円弧をつないで閉じる。
+    #let path = FigurePath::start(CanvasPoint::new(cx(-30.0), cy(-2.0))).
+        line_to(CanvasPoint::new(cx(-18.0), cy(10.0))).
+        quad_to(CanvasPoint::new(cx(-6.0), cy(16.0)), CanvasPoint::new(cx(2.0), cy(6.0))).
+        cubic_to(CanvasPoint::new(cx(8.0), cy(-4.0)), CanvasPoint::new(cx(14.0), cy(14.0)), CanvasPoint::new(cx(22.0), cy(6.0))).
+        arc_to(CanvasPoint::new(cx(30.0), cy(-2.0)), ch(8.0), ch(8.0), ArcSize::Small, ArcDirection::Clockwise).
+        close()
+    #let shape = lines.figure(Figure::path(path), z_index(1), FigureStyle::fill(Color::new(80, 140, 255, 255)).with_stroke(ch(0.8), Color::white()).join(LineJoin::Round), Alpha::opaque())
+    #note(lines, "path: line_to・quad_to・cubic_to・arc_to・close", 0.0, -6.0, 2.2, Color::white())
+    線には、端の形 (cap)・角の形 (join)・とがりの限度 (miter_limit) があります。
+    パスは、直線・2 次と 3 次の曲線・円弧をつないで作ります。 >>
+    // 色を動かす: 塗り・線の色をまとめて、または成分ごとに式で。
+    #shape.fill_color_to(Color::orange(), ms(1200))
+    #shape.stroke_color_to(Color::black(), ms(1200))
+    #g.pause_story_until_presentations_end()
+    #shape.animate_figure_with(FigureAnimation::new(FigureParam::FillAlpha, Composite::Replace,
+        Expr::num(160.0).add(Expr::num(95.0).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(1000.0))))), Lasting::Forever))
+    塗りと線の色は fill_color_to・stroke_color_to で変えられ、成分ごとに式でも動かせます (今は塗りの不透明度が脈打っています)。 >>
+    #lines.delete(ms(0))
+
+    // ---- 文字 ----
+    #let texts = diagram(g, 5)
+    #let counter = texts.text("1 回目", z_index(1), cx(-30.0), cy(38.0), CanvasTextStyle::new(ch(5.0)).weight(TextWeight::bold()).color(Color::yellow()))
+    #texts.text("左揃えの\n長い 2 行目です", z_index(1), cx(-30.0), cy(20.0), CanvasTextStyle::new(ch(3.5)).align(TextAlign::Left))
+    #texts.text("中央揃えの\n長い 2 行目です", z_index(1), cx(0.0), cy(20.0), CanvasTextStyle::new(ch(3.5)).align(TextAlign::Center).font(Font::new(FontFamily::serif())))
+    #texts.text("右揃えの\n長い 2 行目です", z_index(1), cx(30.0), cy(20.0), CanvasTextStyle::new(ch(3.5)).align(TextAlign::Right).weight(TextWeight::bold()).color(Color::aqua()))
+    #texts.text("max_width で幅を決めると、長い文は自動で折り返されます。", z_index(1), cx(10.0), cy(2.0), CanvasTextStyle::new(ch(3.0)).max_width(cw(40.0)).color(Color::silver()))
+    canvas の文字は、大きさ・色・太さ・フォント・揃え・折り返しの幅を決めて置きます。 >>
+    #counter.set_text("2 回目")
+    文字は後から set_text で書き換えられます。 >>
+    #let caption = texts.text("第二章\nBiwa Engine の使い方", z_index(2), cx(20.0), cy(36.0), CanvasTextStyle::new(ch(6.0)).weight(TextWeight::bold()).align(TextAlign::Center))
+    #caption.add_effect(Blur::new(cw(0.1), ch(0.1)))
+    #caption.set_psi(angle(30.0))
+    画像と同じく、文字にも効果やアニメーションを掛けられます (ぼかして縦の軸で傾けました)。 >>
+    #texts.delete(ms(0))
+
+    // ---- 動かし方: 1 つのパラメータの遷移 ----
+    #let race = diagram(g, 5)
+    #let b1 = ball(race, -30.0, 40.0, Color::red())
+    #let b2 = ball(race, -30.0, 31.0, Color::orange())
+    #let b3 = ball(race, -30.0, 22.0, Color::yellow())
+    #let b4 = ball(race, -30.0, 13.0, Color::lime())
+    #let b5 = ball(race, -30.0, 4.0, Color::aqua())
+    #note(race, "linear", -42.0, 40.0, 2.4, Color::white())
+    #note(race, "easein", -42.0, 31.0, 2.4, Color::white())
+    #note(race, "easeout", -42.0, 22.0, 2.4, Color::white())
+    #note(race, "easeinout", -42.0, 13.0, 2.4, Color::white())
+    #note(race, "easeoutin", -42.0, 4.0, 2.4, Color::white())
+    一つのパラメータは x_then() などのチェーンで、遷移を続けて積んで動かします。同じ 1.5 秒でも、速さの変わり方が違います。 >>
+    #b1.x_then().linear_then(cx(40.0), ms(1500)).animate()
+    #b2.x_then().easein_then(cx(40.0), ms(1500)).animate()
+    #b3.x_then().easeout_then(cx(40.0), ms(1500)).animate()
+    #b4.x_then().easeinout_then(cx(40.0), ms(1500)).animate()
+    #b5.x_then().easeoutin_then(cx(40.0), ms(1500)).animate()
+    #g.pause_story_until_presentations_end()
+    linear・easein・easeout・easeinout・easeoutin です。 >>
+    // 揺らす・待つ・止める。
+    #b1.y_then().sin_then(ch(3.0), ms(600), ms(2400)).animate()
+    #b2.x_then().nothing_then(ms(800)).linear_then(cx(-30.0), ms(800)).animate()
+    #b3.y_then().sin_forever(ch(2.0), ms(400)).animate_free()
+    #b4.theta_then().linear_then(angle(720.0), ms(3000)).stop_then().animate()
+    揺らす (sin_then・sin_forever)、何もせず待つ (nothing_then)、そこで止める (stop_then) もあります。 >>
+    #race.delete(ms(0))
+
+    // ---- 動かし方: 複数のパラメータを一斉に ----
+    #let together = diagram(g, 5)
+    #let mover = together.image(biwa_picture, z_index(1), cx(-25.0), cy(15.0), CanvasSize::height(ch(40.0)), Alpha::opaque())
+    #mover.and().
+        x_easeout_and(cx(25.0)).y_easein_and(cy(20.0)).rotate_and(angle(-15.0)).fade_to_and(Alpha::alpha(140)).h_resize_and(ch(30.0)).
+        animate_for(ms(1500))
+    #g.pause_story_until_presentations_end()
+    and() のチェーンは、位置・回転・不透明度・大きさを同じ時間で一斉に動かします。 >>
+    #mover.and().x_sin_and(cw(3.0), ms(700)).y_sin_and(ch(2.0), ms(500)).theta_sin_and(angle(10.0), ms(900)).be_visible_and().animate_free_for(ms(3000))
+    揺れ (x_sin_and など) も一斉に足せます。 >>
+    #together.delete(ms(0))
+
+    // ---- 動かし方: 式 ----
+    #let waves = diagram(g, 5)
+    #let w1 = ball(waves, -36.0, 20.0, Color::red())
+    #let w2 = ball(waves, -18.0, 20.0, Color::orange())
+    #let w3 = ball(waves, 0.0, 20.0, Color::yellow())
+    #let w4 = ball(waves, 18.0, 20.0, Color::lime())
+    #let w5 = ball(waves, 36.0, 20.0, Color::aqua())
+    #note(waves, "sin", -36.0, 4.0, 2.4, Color::white())
+    #note(waves, "triangle_wave", -18.0, 4.0, 2.4, Color::white())
+    #note(waves, "square_wave", 0.0, 4.0, 2.4, Color::white())
+    #note(waves, "saw_wave", 18.0, 4.0, 2.4, Color::white())
+    #note(waves, "noise", 36.0, 4.0, 2.4, Color::white())
+    // 周期 1.5 秒の波で y を ±10 動かす (Add なので元の位置に足す)。
+    #let phase = Expr::time().div(Expr::num(1500.0))
+    #w1.animate_free_with(CanvasAnimation::new(CanvasParam::Y, Composite::Add, Expr::num(10.0).mul(Expr::sin(Expr::tau().mul(phase))), Lasting::Forever))
+    #w2.animate_free_with(CanvasAnimation::new(CanvasParam::Y, Composite::Add, Expr::num(10.0).mul(Expr::triangle_wave(phase)), Lasting::Forever))
+    #w3.animate_free_with(CanvasAnimation::new(CanvasParam::Y, Composite::Add, Expr::num(10.0).mul(Expr::square_wave(phase)), Lasting::Forever))
+    #w4.animate_free_with(CanvasAnimation::new(CanvasParam::Y, Composite::Add, Expr::num(20.0).mul(Expr::saw_wave(phase)).sub(Expr::num(10.0)), Lasting::Forever))
+    #w5.animate_free_with(CanvasAnimation::new(CanvasParam::Y, Composite::Add, Expr::num(20.0).mul(Expr::noise(Expr::time().div(Expr::num(400.0)), Expr::num(0.0), Expr::num(3.0))).sub(Expr::num(10.0)), Lasting::Forever))
+    animate_with は、パラメータを時刻の式で動かします。
+    式には四則・べき・最小と最大・sin と cos・指数と対数・波・ハッシュ・ノイズ・イージングが使えます。 >>
+    // 合わせ方: Replace (移動) の結果に Multiply (拡大率の脈) と Add (揺れ) を合わせる。値は Replace × Multiply + Add。
+    #let mix = waves.figure(Figure::rect(cx(-36.0), cy(38.0), ch(6.0), ch(6.0)), z_index(2), FigureStyle::fill(Color::white()), Alpha::opaque())
+    #let moving = mix.animate_with(CanvasAnimation::new(CanvasParam::X, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(36.0), Expr::ease_in_out(Expr::progress())), Lasting::For(ms(3000))))
+    #let pulse = mix.animate_free_with(
+        CanvasAnimation::new(CanvasParam::ScaleX, Composite::Multiply, Expr::num(1.0).add(Expr::num(0.4).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(500.0))))), Lasting::Forever),
+        CanvasAnimation::new(CanvasParam::ScaleY, Composite::Multiply, Expr::num(1.0).add(Expr::num(0.4).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(500.0))))), Lasting::Forever).delayed(ms(250)))
+    #let wobble = mix.animate_free_with(CanvasAnimation::new(CanvasParam::Y, Composite::Add, Expr::num(3.0).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(300.0)))), Lasting::Forever))
+    上の白い四角は、移動 (Replace)・拡大率の脈 (Multiply)・上下の揺れ (Add) を重ねています。
+    値は「Replace の結果 × Multiply の積 + Add の和」で、縦の脈だけ delayed で 0.25 秒遅らせています。 >>
+    // ハンドル: split で 1 つずつに分けて止める。join で別々に始めたものをまとめて止める。
+    #let parts = pulse.split()
+    #parts.get(0).unwrap().stop()
+    横の脈だけを止めました (始めたときのハンドルを split で分けて、1 つ目を stop)。 >>
+    #parts.get(1).unwrap().join(wobble).stop()
+    縦の脈と揺れを、join でまとめて止めました。 >>
+    #waves.delete(ms(0))
+
+    // ---- 物語の進行と演出 ----
+    #let sync = diagram(g, 5)
+    #let tied = ball(sync, -40.0, 30.0, Color::orange())
+    #let free = ball(sync, -40.0, 14.0, Color::aqua())
+    #note(sync, "animate (進行に結びつける)", -10.0, 36.0, 2.4, Color::orange())
+    #note(sync, "animate_free (結びつけない)", -10.0, 20.0, 2.4, Color::aqua())
+    #tied.x_then().linear_then(cx(40.0), ms(8000)).animate()
+    #free.x_then().linear_then(cx(40.0), ms(8000)).animate_free()
+    2 つの玉が 8 秒かけて右へ動きます。途中でクリックしてみてください。 >>
+    animate で始めた上の玉は、クリックでまず終わりまで飛びました。
+    animate_free で始めた下の玉は、物語の進行とは関係なく動き続けます。 >>
+    #sync.delete(ms(0))
+
+    // ---- 奥行き: 2 つの回転軸・せん断・視点 ----
+    #let flat = g.canvas().sized_group(z_index(5), cx(-22.0), cy(20.0), cw(36.0), ch(40.0)).set_perspective(Perspective::Flat)
+    #let deep = g.canvas().sized_group(z_index(5), cx(22.0), cy(20.0), cw(36.0), ch(40.0)).set_perspective(Perspective::Distance(ch(60.0)))
+    #let card_flat = flat.sized_group(z_index(0), gx(0.0), gy(0.0), gw(70.0), gh(70.0))
+    #card_flat.figure(Figure::rect(gx(0.0), gy(0.0), gw(100.0), gh(100.0)), z_index(0), FigureStyle::fill(Color::orange()), Alpha::opaque())
+    #card_flat.figure(Figure::rect(gx(0.0), gy(25.0), gw(80.0), gh(15.0)), z_index(1), FigureStyle::fill(Color::white()), Alpha::opaque())
+    #let card_deep = deep.sized_group(z_index(0), gx(0.0), gy(0.0), gw(70.0), gh(70.0))
+    #card_deep.figure(Figure::rect(gx(0.0), gy(0.0), gw(100.0), gh(100.0)), z_index(0), FigureStyle::fill(Color::orange()), Alpha::opaque())
+    #card_deep.figure(Figure::rect(gx(0.0), gy(25.0), gw(80.0), gh(15.0)), z_index(1), FigureStyle::fill(Color::white()), Alpha::opaque())
+    #let depth_notes = diagram(g, 6)
+    #note(depth_notes, "Perspective::Flat", -22.0, -2.0, 2.4, Color::white())
+    #note(depth_notes, "Perspective::Distance(ch(60.0))", 22.0, -2.0, 2.4, Color::white())
+    #card_flat.animate_with(CanvasAnimation::new(CanvasParam::Psi, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(360.0), Expr::ease_in_out(Expr::progress())), Lasting::For(ms(2400))))
+    #card_deep.animate_with(CanvasAnimation::new(CanvasParam::Psi, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(360.0), Expr::ease_in_out(Expr::progress())), Lasting::For(ms(2400))))
+    #g.pause_story_until_presentations_end()
+    縦の軸のまわりに 1 回転させました (Psi)。
+    奥行きは入っているグループの視点 (set_perspective) で付き、Flat では遠近が付きません。 >>
+    #card_flat.set_phi(angle(40.0))
+    #card_deep.set_phi(angle(40.0))
+    #deep.animate_group_with(GroupAnimation::new(GroupParam::Perspective, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(250.0), Expr::progress()), Lasting::For(ms(1500))))
+    横の軸で手前へ倒し (Phi)、右の視点の距離を 60 から 250 へ遠ざけました (遠いほど遠近が弱くなります)。 >>
+    #card_flat.set_phi(angle(0.0)).set_shear(angle(20.0), angle(0.0))
+    #card_deep.set_phi(angle(0.0)).set_shear(angle(0.0), angle(20.0))
+    せん断は、横 (左) と縦 (右) の 2 つです。 >>
+    #flat.delete(ms(0))
+    #deep.delete(ms(0))
+    #depth_notes.delete(ms(0))
+
+    // ---- 合成 (Blend) 18 種 ----
+    // どの枠も、背景の絵の上に橙と水色の円を、その合成で重ねる。
+    #let blends = diagram(g, 5)
+    #blend_grid(blends)
+    物体を下の絵とどう合わせて描くか (set_blend) は 18 種あります。
+    どれも、背景の絵の上に橙と青の円をその合成で重ねています。 >>
+    #blends.delete(ms(0))
+
+    // ---- マスク ----
+    #let masks = diagram(g, 5)
+    // 画像の不透明度・明るさで切り抜く (mask_with)。
+    #let m1 = sample_slot(masks, -34.0, 28.0, 26.0, 36.0, "Mask::alpha (立ち絵の形)")
+    #slot_picture(m1).mask_with(Mask::alpha(biwa_picture), gx(0.0), gy(0.0), CanvasSize::height(gh(100.0)))
+    #let m2 = sample_slot(masks, 0.0, 28.0, 26.0, 36.0, "Mask::luminance (中央が暗い絵)")
+    #slot_picture(m2).mask_with(Mask::luminance(Image::new("images/rule/iris.png")), gx(0.0), gy(0.0), CanvasSize::exact(gw(100.0), gh(100.0)))
+    #let m3 = sample_slot(masks, 34.0, 28.0, 26.0, 36.0, "Mask::alpha(..).inverted()")
+    #slot_picture(m3).mask_with(Mask::alpha(biwa_picture).inverted(), gx(0.0), gy(0.0), CanvasSize::height(gh(100.0)))
+    マスクは、画像の不透明度 (alpha) や明るさ (luminance) で物体を切り抜きます。inverted で逆になります。 >>
+    #masks.delete(ms(0))
+    // 置いた物体の形で切り抜く (mask_by)。元は描かない物体 (`*_reference`) にしてよい。
+    #let by = diagram(g, 5)
+    #let word = by.text_reference("BIWA", z_index(0), cx(-24.0), cy(26.0), CanvasTextStyle::new(ch(18.0)).weight(TextWeight::bold()))
+    #let p1 = by.image(Image::new("images/background/background-countryside.jpg"), z_index(1), cx(-24.0), cy(26.0), CanvasSize::exact(cw(44.0), ch(30.0)), Alpha::opaque())
+    #p1.mask_by(word, MaskValue::alpha())
+    #note(by, "mask_by(文字, MaskValue::alpha())", -24.0, 6.0, 2.4, Color::white())
+    // 色キー: 緑の面に紫の円を描いた (描かない) グループを元にし、緑を抜く。
+    #let screen = by.sized_group_reference(z_index(0), cx(24.0), cy(26.0), cw(40.0), ch(30.0))
+    #screen.figure(Figure::rect(gx(0.0), gy(0.0), gw(100.0), gh(100.0)), z_index(0), FigureStyle::fill(Color::lime()), Alpha::opaque())
+    #screen.figure(Figure::circle(gx(-20.0), gy(0.0), gh(35.0)), z_index(1), FigureStyle::fill(Color::fuchsi()), Alpha::opaque())
+    #screen.figure(Figure::rect(gx(25.0), gy(0.0), gw(30.0), gh(60.0)), z_index(1), FigureStyle::fill(Color::fuchsi()), Alpha::opaque())
+    #let p2 = by.image(Image::new("images/background/uyuni.jpg"), z_index(1), cx(24.0), cy(26.0), CanvasSize::exact(cw(40.0), ch(30.0)), Alpha::opaque())
+    #p2.mask_by(screen, MaskValue::color_key(ColorKey::new(Color::lime()).color_range(0.2).color_softness(0.1)).inverted())
+    #note(by, "mask_by(緑の面と紫の形, 色キー)", 24.0, 6.0, 2.4, Color::white())
+    mask_by は、置いた物体 (描かない参照の物体でもよい) の形で切り抜きます。
+    左は文字の形、右は緑を抜いた形 (色キー) です。輝度 (MaskValue::luminance) でも切り抜けます。 >>
+    #by.delete(ms(0))
+    // 現していくマスク: ワイプとルール画像。
+    #let reveals = diagram(g, 5)
+    #let r1 = sample_slot(reveals, -24.0, 26.0, 40.0, 34.0, "RevealMask::wipe")
+    #let w_mask = slot_picture(r1).mask_fill(RevealMask::wipe(0.3))
+    #let r2 = sample_slot(reveals, 24.0, 26.0, 40.0, 34.0, "RevealMask::rule (ブラインドの絵)")
+    #let r_mask = slot_picture(r2).mask_fill(RevealMask::rule(Image::new("images/rule/blinds.png"), 0.1))
+    #w_mask.reveal(ms(1200))
+    #r_mask.reveal(ms(1200))
+    #g.pause_story_until_presentations_end()
+    現していくマスクは、ワイプか、ルール画像 (暗いところから先に現れる白黒の絵) で隠れた物体を現します。 >>
+    #w_mask.conceal(ms(800))
+    #r_mask.animate_reveal_with(
+        RevealAnimation::new(RevealParam::Progress, Composite::Replace, Expr::num(0.5).add(Expr::num(0.5).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(2000.0))))), Lasting::For(ms(4000))),
+        RevealAnimation::new(RevealParam::Vague, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::progress()), Lasting::For(ms(4000))))
+    左は conceal で隠しています。右は進み具合 (Progress) と境目のぼかし (Vague) を式で動かしています。 >>
+    #reveals.delete(ms(0))
+
+    // ---- 転換 ----
+    #let scenery = g.canvas().image(Image::new("images/background/background-countryside.jpg"), z_index(1), cx(0.0), cy(0.0), CanvasSize::height(ch(100.0)), Alpha::opaque())
+    画面の転換を見ていきます。 >>
+    #g.transition_canvas(CanvasTransition::Wipe(WipeDirection::LeftToRight, ms(1000)))
+    #scenery.delete(ms(0))
+    #let scenery2 = g.canvas().image(Image::new("images/background/uyuni.jpg"), z_index(1), cx(0.0), cy(0.0), CanvasSize::width(cw(100.0)), Alpha::opaque())
+    ワイプ (左から右へ)。 >>
+    #g.transition_canvas(CanvasTransition::Wipe(WipeDirection::TopToBottom, ms(1000)))
+    #scenery2.delete(ms(0))
+    #let scenery3 = g.canvas().image(Image::new("images/background/background-countryside.jpg"), z_index(1), cx(0.0), cy(0.0), CanvasSize::height(ch(100.0)), Alpha::opaque())
+    ワイプ (上から下へ)。右から左・下から上もあります。 >>
+    #g.transition_canvas(CanvasTransition::Rule(Image::new("images/rule/iris.png"), 0.2, ms(1500)))
+    #scenery3.delete(ms(0))
+    #let scenery4 = g.canvas().image(Image::new("images/background/uyuni.jpg"), z_index(1), cx(0.0), cy(0.0), CanvasSize::width(cw(100.0)), Alpha::opaque())
+    ルール画像 (中央が暗い絵) による転換。暗いところから先に替わります。 >>
+    #g.transition_canvas(CanvasTransition::Crossfade(ms(1000)))
+    #scenery4.delete(ms(0))
+    #let scenery5 = g.canvas().image(Image::new("images/background/background-countryside.jpg"), z_index(1), cx(0.0), cy(0.0), CanvasSize::height(ch(100.0)), Alpha::opaque())
+    溶けるように替わる転換 (Crossfade)。 >>
+    // グループだけの転換: 中身を写し取って (freeze) 置き換え、写したものから替える。
+    #let portrait = g.canvas().sized_group(z_index(3), cx(0.0), cy(10.0), cw(30.0), ch(70.0))
+    #let face = portrait.image(biwa_picture, z_index(0), gx(0.0), gy(0.0), CanvasSize::contain(gw(100.0), gh(100.0)), Alpha::opaque())
+    立ち絵を 1 つのグループに置きました。 >>
+    #portrait.freeze()
+    #face.delete(ms(0))
+    #portrait.image(Image::new("images/character/biwa/josei_20_b.png"), z_index(0), gx(0.0), gy(0.0), CanvasSize::contain(gw(100.0), gh(100.0)), Alpha::opaque())
+    #portrait.transition(CanvasTransition::Rule(Image::new("images/rule/blinds.png"), 0.3, ms(1200)))
+    グループだけを転換しました (freeze で写し取り、中身を替えてから transition)。表情の差分に使えます。 >>
+    #portrait.delete(ms(0))
+
+    // ---- 動画 ----
+    #let movie = g.canvas().video(Video::new("movies/uyuni-av1.webm", g.sound().buses().video()).volume(Volume::db(-6.0)), z_index(7), cx(0.0), cy(10.0), CanvasSize::width(cw(60.0)))
+    #movie.play(VideoPlayback::once())
+    #g.pause_story_until_presentations_end()
+    動画を流しました (WebM の AV1 と Opus。終わると最後の絵で止まります。クリックで飛ばせます)。 >>
+    #movie.play_free(VideoPlayback::forever())
+    #movie.stop_after(ms(3000))
+    今度は繰り返して流し (forever)、3 秒後に止めます (stop_after)。音を出さない Video::silent もあります。 >>
+    #movie.delete(ms(0))
+
+    // ---- まとめ: 組み合わせ ----
     // 背景と立ち絵を 1 つのグループ (world) に入れる。グループを揺らせば画面全体が揺れる。
-    #let world = g.canvas().group(z_index(0), cx(0.0), cy(0.0))
-    #world.image(
-        Image::new("images/background/background-countryside.jpg"),
-        z_index(0), cx(0.0), cy(0.0), CanvasSize::height(ch(100.0)), Alpha::opaque())
+    #let world = g.canvas().group(z_index(2), cx(0.0), cy(0.0))
+    #world.image(Image::new("images/background/background-countryside.jpg"), z_index(0), cx(0.0), cy(0.0), CanvasSize::height(ch(100.0)), Alpha::opaque())
     // 立ち絵を 1 つのグループ (chara) に入れる。グループの位置が足元 (Auto のグループの軸は位置そのもの)。
-    // 動き (呼吸・移動) はグループに付ける。
-    #let biwa_image = Image::new("images/character/biwa/josei_20_a.png")
     #let chara = world.group(z_index(2), cx(0.0), cy(-50.0))
-    // 影絵の型: 同じ画像を描かない物体 (参照) として、立ち絵から x・y の正の向き (右上) へずらして置く。
-    // chara の中にあるので、呼吸や移動も一緒に受ける。
-    #let shadow_shape = chara.image_reference(biwa_image, z_index(0), cx(1.5), cy(1.5), CanvasSize::height(ch(85.0)), Alpha::opaque()).
+    // 影絵の型: 同じ画像を描かない物体 (参照) として、立ち絵から右上へずらして置く。
+    #let shadow_shape = chara.image_reference(biwa_picture, z_index(0), cx(1.5), cy(1.5), CanvasSize::height(ch(85.0)), Alpha::opaque()).
         set_anchor(ox(0.0), oy(-50.0))
-    // 立ち絵は足元 (下端の中央) を軸にし、その点をグループの位置に置く。
-    #chara.image(biwa_image, z_index(1), cx(0.0), cy(0.0), CanvasSize::height(ch(85.0)), Alpha::opaque()).
+    #chara.image(biwa_picture, z_index(1), cx(0.0), cy(0.0), CanvasSize::height(ch(85.0)), Alpha::opaque()).
         set_anchor(ox(0.0), oy(-50.0))
-    // 影絵: 画面いっぱいの黒い矩形を、型の不透明度で切り抜く (`mask_by`)。マスクは型が画面に描かれる位置に追従する。
+    // 影絵: 画面いっぱいの黒い矩形を、型の不透明度で切り抜く。
     #let shadow = world.figure(Figure::rect(cx(0.0), cy(0.0), cw(100.0), ch(100.0)), z_index(1), FigureStyle::fill(Color::black()), Alpha::transparent())
     #shadow.mask_by(shadow_shape, MaskValue::alpha())
-    // 呼吸: 縦と横の拡大率に 1 + 0.005 sin(2π t / 4000) を掛け続ける (足元が軸なので足は浮かない)。
+    // 呼吸: 縦と横の拡大率に 1 + 0.005 sin(2π t / 4000) を掛け続ける。
     #let breathing = Expr::num(1.0).add(Expr::num(0.005).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(4000.0)))))
     #let breath = chara.animate_free_with(
         CanvasAnimation::new(CanvasParam::ScaleY, Composite::Multiply, breathing, Lasting::Forever),
         CanvasAnimation::new(CanvasParam::ScaleX, Composite::Multiply, breathing, Lasting::Forever))
-    詳しい説明の scene へ溶けるように移りました (`transition_canvas`)。
-    立ち絵はずっと息をしています (縦と横の拡大率に掛ける式のアニメーション)。 >>
-
-    // 影絵を半透明で現す。
+    最後に組み合わせてみます。立ち絵はずっと息をしています (縦と横の拡大率に掛ける式)。 >>
     #shadow.alpha_then().linear_then(Alpha::alpha(150), ms(500)).animate()
     立ち絵の影絵を、右上へ少しずらして後ろに重ねました (黒い矩形を、描かない立ち絵の形で切り抜くマスク)。 >>
-
-    // 呼吸 (Multiply) は残したまま、位置 (Replace) だけを動かす。影絵の型も同じグループなので、影絵も一緒に動く。
     #chara.and().x_easeout_and(cx(22.0)).animate_for(ms(1200))
     呼吸を続けたまま、影絵と一緒に右へ動きます。 >>
     #shadow.alpha_then().linear_then(Alpha::transparent(), ms(500)).animate()
-
-    // 画面全体の揺れ: グループの x に、減衰する揺れを足す (Add)。
-    #world.animate_with(CanvasAnimation::new(
-        CanvasParam::X,
-        Composite::Add,
-        Expr::num(1.6).
-            mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(70.0)))).
-            mul(Expr::num(1.0).sub(Expr::progress())),
+    // 画面全体の揺れ: グループの x に、減衰する揺れを足す (Add)。白い面で一瞬光る。
+    #world.animate_with(CanvasAnimation::new(CanvasParam::X, Composite::Add,
+        Expr::num(1.6).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(70.0)))).mul(Expr::num(1.0).sub(Expr::progress())),
         Lasting::For(ms(700))))
-    // 白い面で一瞬光る。
     #let flash = g.canvas().figure(Figure::rect(cx(0.0), cy(0.0), cw(100.0), ch(100.0)), z_index(5), FigureStyle::fill(Color::white()), Alpha::transparent())
     #flash.alpha_then().linear_then(Alpha::alpha(220), ms(80)).linear_then(Alpha::transparent(), ms(500)).animate()
     #g.pause_story_until_presentations_end()
-    揺れと光は、終わってから本文が出ます (`pause_story_until_presentations_end`)。 >>
-
-    // 夕方の色: 橙の面を乗算 (multiply) で重ねる。
+    揺れと光は、終わってから本文が出ます (pause_story_until_presentations_end)。 >>
+    // 夕方の色: 橙の面を乗算で重ねる。
     #let tint = g.canvas().figure(Figure::rect(cx(0.0), cy(0.0), cw(100.0), ch(100.0)), z_index(4), FigureStyle::fill(Color::orange()), Alpha::transparent()).
         set_blend(Blend::Multiply)
     #tint.alpha_then().linear_then(Alpha::alpha(150), ms(1500)).animate()
     #g.pause_story_for(ms(600))
-    …………夕方になりました (乗算の面。少し間を置いてから本文が出ます)。 >>
+    …………夕方になりました (乗算の面。少し間を置いてから本文が出ます: pause_story_for)。 >>
+    #breath.stop()
+    呼吸を止めました。描画 1 はここまでです。 >>
+    #g.transition_canvas(CanvasTransition::Crossfade(ms(800)))
+    #--> menu
+}}
 
-    // 回想: 画面全体 (world) にセピアの効果を足し、強さを 0 から 1 へ動かす。
-    #tint.alpha_then().linear_then(Alpha::transparent(), ms(600)).animate()
+// 描画 2: 効果 (色・ぼかし・モザイク・色の行列・ピクセル・メッシュ・破片) とパーティクル。
+scene explain_canvas_effects(g: MyGame) -> MyGame {{
+    #let back = dark_backdrop(g)
+    #g.bgm_change(Sound::new("sounds/bgm/FreeBGM_The_setting_sun.mp3", Volume::db(-8.0), SoundPosition::center(), SoundLoopRange::whole()), ms(1000))
+
+    // ---- 色の効果・ぼかし・モザイク ----
+    #let filters = diagram(g, 5)
+    #let f1 = sample_slot(filters, -32.0, 41.0, 20.0, 12.0, "ColorFilter::grayscale(1.0)")
+    #slot_picture(f1).add_effect(ColorFilter::grayscale(1.0))
+    #let f2 = sample_slot(filters, 0.0, 41.0, 20.0, 12.0, "ColorFilter::sepia(1.0)")
+    #slot_picture(f2).add_effect(ColorFilter::sepia(1.0))
+    #let f3 = sample_slot(filters, 32.0, 41.0, 20.0, 12.0, "ColorFilter::saturate(2.5)")
+    #slot_picture(f3).add_effect(ColorFilter::saturate(2.5))
+    #let f4 = sample_slot(filters, -32.0, 25.0, 20.0, 12.0, "ColorFilter::invert(1.0)")
+    #slot_picture(f4).add_effect(ColorFilter::invert(1.0))
+    #let f5 = sample_slot(filters, 0.0, 25.0, 20.0, 12.0, "ColorFilter::brightness(1.6)")
+    #slot_picture(f5).add_effect(ColorFilter::brightness(1.6))
+    #let f6 = sample_slot(filters, 32.0, 25.0, 20.0, 12.0, "ColorFilter::contrast(2.0)")
+    #slot_picture(f6).add_effect(ColorFilter::contrast(2.0))
+    #let f7 = sample_slot(filters, -32.0, 9.0, 20.0, 12.0, "HueRotate::new(angle(120.0))")
+    #let hue = slot_picture(f7).add_effect(HueRotate::new(angle(120.0)))
+    #let f8 = sample_slot(filters, 0.0, 9.0, 20.0, 12.0, "Blur::new(cw(0.6), ch(0.6))")
+    #slot_picture(f8).add_effect(Blur::new(cw(0.6), ch(0.6)))
+    #let f9 = sample_slot(filters, 32.0, 9.0, 20.0, 12.0, "Mosaic::new(cw(3.0), ch(5.0))")
+    #slot_picture(f9).add_effect(Mosaic::new(cw(3.0), ch(5.0)))
+    物体やグループには効果を足せます (add_effect)。
+    色の効果 (白黒・セピア・彩度・反転・明るさ・コントラスト・色相の回転)、ぼかし、モザイクです。 >>
+    // 効果のパラメータは式で動かせる。色相を回し続ける。
+    #hue.animate_free_with(EffectAnimation::new(HueRotateParam::Angle, Composite::Replace, Expr::time().div(Expr::num(10.0)), Lasting::Forever))
+    効果の値も式で動かせます (左下は色相を回し続けています)。 >>
+    #filters.delete(ms(0))
+
+    // ---- 色の行列 ----
+    #let matrices = diagram(g, 5)
+    #let k1 = sample_slot(matrices, -30.0, 28.0, 30.0, 22.0, "赤と青を入れ替える行列")
+    #slot_picture(k1).add_effect(ColorMatrix::new(
+        MatrixRow::new(0.0, 0.0, 1.0, 0.0, 0.0),
+        MatrixRow::new(0.0, 1.0, 0.0, 0.0, 0.0),
+        MatrixRow::new(1.0, 0.0, 0.0, 0.0, 0.0),
+        MatrixRow::new(0.0, 0.0, 0.0, 1.0, 0.0)))
+    #let k2 = sample_slot(matrices, 30.0, 28.0, 30.0, 22.0, "緑の成分 (G→G) を動かす")
+    #let green = slot_picture(k2).add_effect(ColorMatrix::new(
+        MatrixRow::new(1.0, 0.0, 0.0, 0.0, 0.0),
+        MatrixRow::new(0.0, 1.0, 0.0, 0.0, 0.0),
+        MatrixRow::new(0.0, 0.0, 1.0, 0.0, 0.0),
+        MatrixRow::new(0.0, 0.0, 0.0, 1.0, 0.0)))
+    #green.animate_free_with(EffectAnimation::new(MatrixEntry::new(MatrixOutput::G, MatrixInput::G), Composite::Replace,
+        Expr::num(1.0).add(Expr::num(0.9).mul(Expr::sin(Expr::tau().mul(Expr::time()).div(Expr::num(2000.0))))), Lasting::Forever))
+    色の行列 (ColorMatrix) は、出す赤・緑・青・不透明度を、元の成分の足し合わせで決めます。
+    行列の 1 つの値 (MatrixEntry) だけを動かすこともできます。 >>
+    #matrices.delete(ms(0))
+
+    // ---- 画面全体に効果を重ねる ----
+    #let world = g.canvas().group(z_index(2), cx(0.0), cy(0.0))
+    #world.image(Image::new("images/background/background-countryside.jpg"), z_index(0), cx(0.0), cy(0.0), CanvasSize::height(ch(100.0)), Alpha::opaque())
+    #let chara = world.image(Image::new("images/character/biwa/josei_20_a.png"), z_index(1), cx(-20.0), cy(-50.0), CanvasSize::height(ch(85.0)), Alpha::opaque()).
+        set_anchor(ox(0.0), oy(-50.0))
+    背景と立ち絵を 1 つのグループに入れました。ここからはグループ全体に効果を掛けます。 >>
+    // 回想: セピアの効果を足し、強さを 0 から 1 へ動かす。
     #let sepia = world.add_effect(ColorFilter::sepia(0.0))
     #sepia.animate_with(EffectAnimation::new(ColorFilterParam::Amount, Composite::Replace,
         Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::ease_out(Expr::progress())), Lasting::For(ms(1200))))
     画面全体がセピアになりました (グループに掛けた効果)。 >>
-    // 背景だけをぼかす。ぼけた分は外へ広がる。
     #let blur = world.add_effect(Blur::new(cw(0.0), ch(0.0)))
     #blur.animate_with(
         EffectAnimation::new(BlurParam::Width, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(0.4), Expr::progress()), Lasting::For(ms(800))),
         EffectAnimation::new(BlurParam::Height, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(0.6), Expr::progress()), Lasting::For(ms(800))))
-    効果は足した順に掛かります (セピアの後にぼかし)。 >>
-    #sepia.remove()
+    効果は足した順に掛かります (セピアの後にぼかし)。ぼかしは横と縦を別々に決められます。 >>
+    #sepia.set(ColorFilterParam::Amount, 0.4)
     #blur.remove()
-
-    // 大きさを決めたグループ (カード)。中身はグループの単位 (gx / gw) で、カードの箱に合わせて並ぶ。
-    #let card = g.canvas().sized_group(z_index(6), cx(0.0), cy(25.0), cw(70.0), ch(24.0)).set_overflow(CanvasOverflow::Clip)
-    #card.figure(Figure::rect(gx(0.0), gy(0.0), gw(100.0), gh(100.0)), z_index(0), FigureStyle::fill(Color::black()), Alpha::alpha(170))
-    #card.figure(Figure::rect(gx(-35.0), gy(0.0), gw(20.0), gh(70.0)), z_index(1), FigureStyle::fill(Color::orange()), Alpha::opaque())
-    #card.figure(Figure::rect(gx(15.0), gy(0.0), gw(55.0), gh(12.0)), z_index(1), FigureStyle::fill(Color::white()), Alpha::opaque())
-    // ワイプのマスクで左から現す。
-    #let reveal = card.mask_fill(RevealMask::wipe(0.3))
-    #reveal.reveal(ms(900))
-    #g.pause_story_until_presentations_end()
-    カードがワイプのマスクで左から現れました (`sized_group` と `mask_fill`)。 >>
-    // 箱の幅を縮めると、グループの単位で置いた中身も追従する。
-    #card.w_then().easeinout_then(cw(40.0), ms(800)).animate()
-    箱を縮めると中身も合わせて並び直します。 >>
-    #card.delete(ms(0))
-
-    // メッセージ欄を scene の中で変える (`message_area()`)。変えた見た目は scene の出力で、scene が終わると宣言した見た目に戻る。
-    #g.message_area().set_opacity(0.0)
-    #g.pause_story_for(ms(1200))
-    #g.message_area().set_opacity(1.0)
-    メッセージ欄を一度消して、また出しました (`message_area().set_opacity(..)`。宣言した遷移で補間されます)。 >>
-    #g.message_area().set_background_color(Color::new(60, 30, 0, 200))
-    #g.message_area().set_text_align(TextAlign::Center)
-    #g.message_area().set_justify(Justify::Center)
-    メッセージ欄の色と本文の置き方を変えました。
-    この scene が終わると、宣言した見た目に戻ります。 >>
+    値は set ですぐ変えられ (セピアを 0.4 に)、remove で外せます (ぼかしを外しました)。 >>
+    #sepia.remove()
 
     // ピクセルの式: 画面全体を陽炎のように揺らす。強さは式の変数 strength で、0 から 1 へ動かす。
     #let strength = EffectVar::new("strength", 0.0)
@@ -1187,19 +1922,29 @@ scene explain_about_canvas(g: MyGame) -> MyGame {{
     #let haze = world.add_effect(PixelShader::new(PixelColor::sample(PixelVec2::new(PixelExpr::u().add(shimmer), PixelExpr::v()))))
     #haze.animate_with(EffectAnimation::new(strength, Composite::Replace,
         Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::progress()), Lasting::For(ms(800))))
-    陽炎のように揺れます (ピクセルの式から runtime が作った shader)。 >>
+    陽炎のように揺れます (ピクセルの式から runtime が作った shader。読む位置をずらしています)。 >>
     #haze.remove()
-    // ゲームの乱数。状態はセーブに入るので、ロードしても同じ目が出る。
-    #let roll = g.random().range(1, 7)
-    サイコロを振りました: $(roll) (`g.random()`。ロードしても同じ目になります)。 >>
+    // ピクセルの式: 色を作る。境目より左を白黒にし、境目を左から右へ動かす。
+    #let sweep = EffectVar::new("sweep", 0.0)
+    #let original = PixelColor::sample(PixelVec2::uv())
+    #let gray = original.luminance()
+    #let mono = PixelColor::new(gray, gray, gray, original.a())
+    #let edge = PixelExpr::var(sweep).mul(PixelExpr::num(140.0)).sub(PixelExpr::num(70.0))
+    #let amount = PixelExpr::clamp(edge.sub(PixelExpr::u()).div(PixelExpr::num(8.0)), PixelExpr::num(0.0), PixelExpr::num(1.0))
+    #let wave = world.add_effect(PixelShader::new(PixelColor::mix(original, mono, amount)))
+    #wave.animate_with(EffectAnimation::new(sweep, Composite::Replace,
+        Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::ease_in_out(Expr::progress())), Lasting::For(ms(2500))))
+    #g.pause_story_until_presentations_end()
+    色そのものも式で作れます (読んだ色の明るさで白黒の色を作り、境目を左から右へ動かしました)。 >>
+    #wave.remove()
 
-    // メッシュ: 画面全体を旗のようになびかせる。頂点の位置を式で動かす (格子の細かさは自動)。
+    // メッシュ: 画面全体を旗のようになびかせる。頂点の位置を式で動かす。格子は 32 × 18、外へ出た頂点も描けるよう広げる。
     #let swing = EffectVar::new("swing", 0.0)
-    #let wave = MeshExpr::var(swing).mul(MeshExpr::sin(MeshExpr::u().div(MeshExpr::num(8.0)).add(MeshExpr::time().div(MeshExpr::num(250.0)))))
-    #let flag = world.add_effect(MeshWarp::new(MeshVec2::new(MeshExpr::u(), MeshExpr::v().add(wave.mul(MeshExpr::num(3.0))))))
+    #let ripple = MeshExpr::var(swing).mul(MeshExpr::sin(MeshExpr::u().div(MeshExpr::num(8.0)).add(MeshExpr::time().div(MeshExpr::num(250.0)))))
+    #let flag = world.add_effect(MeshWarp::new(MeshVec2::new(MeshExpr::u(), MeshExpr::v().add(ripple.mul(MeshExpr::num(3.0))))).grid(32, 18).margin(cw(5.0), ch(5.0)))
     #flag.animate_with(EffectAnimation::new(swing, Composite::Replace,
         Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::progress()), Lasting::For(ms(800))))
-    旗のようになびきます (メッシュの効果。頂点の式から runtime が作った shader)。 >>
+    旗のようになびきます (メッシュの効果。頂点の位置の式と、格子の細かさ grid)。 >>
     #flag.remove()
 
     // 破片: 画面がガラスのように割れて散る (式の変数 broken を 0 から 1 へ)。
@@ -1207,88 +1952,366 @@ scene explain_about_canvas(g: MyGame) -> MyGame {{
     #let t = ShardExpr::var(broken)
     #let away = ShardVec2::new(ShardExpr::center_x(), ShardExpr::center_y()).scale(t.mul(ShardExpr::num(1.5)))
     #let turn = t.mul(ShardExpr::rand(1.0, 7.0).sub(ShardExpr::num(0.5))).mul(ShardExpr::num(360.0))
-    #let shards = Shatter::new(ShardPattern::Voronoi(40, 7.0)).offset(away).angle(turn).alpha(ShardExpr::num(1.0).sub(t))
-    #let glass = world.add_effect(shards.margin(cw(30.0), ch(30.0)))
+    #let glass = world.add_effect(Shatter::new(ShardPattern::Voronoi(40, 7.0)).offset(away).angle(turn).alpha(ShardExpr::num(1.0).sub(t)).margin(cw(30.0), ch(30.0)))
     #glass.animate_with(EffectAnimation::new(broken, Composite::Replace,
         Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::ease_in(Expr::progress())), Lasting::For(ms(1500))))
     #g.pause_story_until_presentations_end()
     画面が割れて散りました (破片の効果。ボロノイ分割の 40 枚)。 >>
-    #glass.remove()
+    #world.delete(ms(0))
 
-    // パーティクル: 紙吹雪を降らせる。粒ごとの状態は持たず、番号と年齢の式で位置・回転を決める。
+    // 破片の分け方 4 種。どれも中心から外へ散らし、回し、縮め、薄くする。
+    #let pieces = diagram(g, 5)
+    #let split = EffectVar::new("split", 0.0)
+    #let s = ShardExpr::var(split)
+    #let out = ShardVec2::new(ShardExpr::center_x(), ShardExpr::center_y()).scale(s.mul(ShardExpr::num(0.12)))
+    #let spin = s.mul(ShardExpr::rand(2.0, 3.0).sub(ShardExpr::num(0.5))).mul(ShardExpr::num(90.0))
+    #let shrink = ShardExpr::num(1.0).sub(s.mul(ShardExpr::num(0.45)))
+    #let fade = ShardExpr::num(1.0).sub(s.mul(ShardExpr::num(0.4)))
+    #let halves = vec(
+        ShardPolygon::new(ShardPoint::new(ox(-50.0), oy(-50.0)), ShardPoint::new(ox(-5.0), oy(-50.0)), ShardPoint::new(ox(10.0), oy(50.0)), ShardPoint::new(ox(-50.0), oy(50.0))),
+        ShardPolygon::new(ShardPoint::new(ox(-5.0), oy(-50.0)), ShardPoint::new(ox(50.0), oy(-50.0)), ShardPoint::new(ox(50.0), oy(10.0))),
+        ShardPolygon::new(ShardPoint::new(ox(-5.0), oy(-50.0)), ShardPoint::new(ox(50.0), oy(10.0)), ShardPoint::new(ox(50.0), oy(50.0)), ShardPoint::new(ox(10.0), oy(50.0))))
+    #let patterns = vec(ShardPattern::Grid(6, 4), ShardPattern::Triangles(5, 3), ShardPattern::Voronoi(24, 3.0), ShardPattern::Custom(halves))
+    #let pattern_names = vec("Grid(6, 4)", "Triangles(5, 3)", "Voronoi(24, 3.0)", "Custom (3 つの多角形)")
+    #let shards = shatter_samples(pieces, patterns, pattern_names, out, spin, shrink, fade)
+    破片の分け方は、格子 (Grid)・三角形 (Triangles)・ボロノイ (Voronoi)・決めた多角形 (Custom) の 4 種です。 >>
+    #for e in shards {
+        #e.animate_with(EffectAnimation::new(split, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::ease_out(Expr::progress())), Lasting::For(ms(1500))))
+    }
+    #g.pause_story_until_presentations_end()
+    破片ごとに、ずらし (offset)・回転 (angle)・拡大率 (scale)・不透明度 (alpha) を、破片の中心や番号ごとの乱数の式で決めます。 >>
+    #pieces.delete(ms(0))
+
+    // ---- パーティクル ----
+    #let night = g.canvas().image(Image::new("images/background/uyuni.jpg"), z_index(1), cx(0.0), cy(0.0), CanvasSize::width(cw(100.0)), Alpha::opaque())
+    // 紙吹雪: 粒ごとの状態は持たず、番号と年齢の式で位置・回転を決める。粒の元は描かない白い長方形で、色は粒ごとの乱数。
     #let px = ParticleExpr::rand(1.0, 3.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(100.0))
     #let sway = ParticleExpr::num(4.0).mul(ParticleExpr::sin(ParticleExpr::age().div(ParticleExpr::num(300.0))))
     #let py = ParticleExpr::num(55.0).sub(ParticleExpr::life().mul(ParticleExpr::num(110.0)))
-    #let spin = ParticleExpr::age().div(ParticleExpr::num(5.0)).mul(ParticleExpr::rand(2.0, 3.0).add(ParticleExpr::num(0.5)))
-    #let fade = ParticleExpr::num(1.0).sub(ParticleExpr::life().mul(ParticleExpr::life()))
-    // 粒の元は描かない白い長方形 (参照の図形)。色は粒ごとの乱数で付ける (tint)。
+    #let tumble = ParticleExpr::age().div(ParticleExpr::num(5.0)).mul(ParticleExpr::rand(2.0, 3.0).add(ParticleExpr::num(0.5)))
+    #let vanish = ParticleExpr::num(1.0).sub(ParticleExpr::life().mul(ParticleExpr::life()))
     #let paper = g.canvas().figure_reference(Figure::rect(cx(0.0), cy(0.0), ch(1.2), ch(2.0)), z_index(0), FigureStyle::fill(Color::white()), Alpha::opaque())
-    #let hue = ParticleColor::new(ParticleExpr::rand(4.0, 3.0), ParticleExpr::rand(5.0, 3.0), ParticleExpr::rand(6.0, 3.0), ParticleExpr::num(1.0))
-    #let emitter = ParticleEmitter::new(ms(60), ms(4000)).height(ch(2.5)).position(ParticleVec2::new(px.add(sway), py)).angle(spin).alpha(fade).tint(hue)
-    #let confetti = g.canvas().particles(paper, z_index(8), cx(0.0), cy(0.0), emitter)
-    紙吹雪が降ります (パーティクル。粒の元は描かない白い長方形で、色は粒ごとの乱数)。 >>
+    #let colors = ParticleColor::new(ParticleExpr::rand(4.0, 3.0), ParticleExpr::rand(5.0, 3.0), ParticleExpr::rand(6.0, 3.0), ParticleExpr::num(1.0))
+    #let confetti = g.canvas().particles(paper, z_index(8), cx(0.0), cy(0.0),
+        ParticleEmitter::new(ms(60), ms(4000)).height(ch(2.5)).position(ParticleVec2::new(px.add(sway), py)).angle(tumble).alpha(vanish).tint(colors))
+    紙吹雪が降ります (パーティクル)。粒の位置・回転・不透明度・色は、粒の番号ごとの乱数と年齢の式で決めます。 >>
     #confetti.delete(ms(0))
-    #paper.delete(ms(0))
 
-    // 雪: 白い円を粒にし、大きさとふちのぼかしを粒ごとの乱数で変える (円の図形なら粒ごとにぼかせる)。
-    #let flake = g.canvas().figure_reference(Figure::circle(cx(0.0), cy(0.0), ch(1.0)), z_index(0), FigureStyle::fill(Color::white()), Alpha::opaque())
-    #let sx = ParticleExpr::rand(1.0, 9.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(110.0)).add(ParticleExpr::num(3.0).mul(ParticleExpr::sin(ParticleExpr::age().div(ParticleExpr::num(700.0)))))
-    #let sy = ParticleExpr::num(55.0).sub(ParticleExpr::life().mul(ParticleExpr::num(110.0)))
-    #let size = ParticleExpr::rand(2.0, 9.0).mul(ParticleExpr::num(1.2)).add(ParticleExpr::num(0.3))
-    #let soft = ParticleExpr::rand(3.0, 9.0).mul(ParticleExpr::num(0.5))
-    #let snow = g.canvas().particles(flake, z_index(8), cx(0.0), cy(0.0),
-        ParticleEmitter::new(ms(30), ms(7000)).height(ch(1.5)).position(ParticleVec2::new(sx, sy)).scale(size).softness(soft).alpha(ParticleExpr::num(0.9)))
-    雪が降ります (白い円の粒。大きさとぼかしは粒ごとの乱数)。 >>
+    // 雪: 粒ごとの奥行きで、大きさ・速さ・ぼかし・不透明度を変える。横の位置に式の変数 wind を足す。
+    #let wind = EffectVar::new("wind", 0.0)
+    #let gust = ParticleExpr::var(wind).mul(ParticleExpr::age().div(ParticleExpr::num(200.0)))
+    #let snow = snowfall(g, 8, gust)
+    雪が降ります (白い円の粒。円の図形なら粒ごとにふちをぼかせます)。
+    手前の粒ほど大きく速く、奥の粒ほど小さく遅く、ぼけています (粒ごとの乱数 1 つを奥行きにしています)。 >>
+    #snow.animate_vars_with(EffectAnimation::new(wind, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(4.0), Expr::ease_in_out(Expr::progress())), Lasting::For(ms(3000))))
+    式の変数 wind を動かして、風で右へ流しました (animate_vars_with)。 >>
+    #snow.set_var(wind, 0.0)
+    set_var ですぐ止むこともできます。 >>
     #snow.delete(ms(0))
-    #flake.delete(ms(0))
 
-    // 図形: 円・角丸の矩形・扇形 (ドーナツ状)・多角形。塗りと線の色は動かせる。
-    #let sun = g.canvas().figure(Figure::circle(cx(-30.0), cy(20.0), ch(10.0)), z_index(7), FigureStyle::fill(Color::yellow()).with_stroke(ch(0.8), Color::orange()), Alpha::opaque())
-    #let panel = g.canvas().figure(Figure::rect(cx(10.0), cy(20.0), cw(30.0), ch(20.0)), z_index(7), FigureStyle::fill(Color::white()).with_stroke(ch(0.6), Color::black()).corner_radius(ch(3.0)), Alpha::alpha(220))
-    #let ring = g.canvas().figure(Figure::sector(cx(35.0), cy(20.0), ch(10.0), ch(5.0), angle(90.0), angle(-270.0)), z_index(7), FigureStyle::fill(Color::aqua()), Alpha::opaque())
-    #let star = g.canvas().figure(Figure::polygon(CanvasPoint::new(cx(-12.0), cy(10.0)), CanvasPoint::new(cx(-8.0), cy(-8.0)), CanvasPoint::new(cx(-21.0), cy(3.0)), CanvasPoint::new(cx(-3.0), cy(3.0)), CanvasPoint::new(cx(-16.0), cy(-8.0))), z_index(7), FigureStyle::fill(Color::red()).fill_rule(FillRule::EvenOdd), Alpha::opaque())
-    #sun.fill_color_to(Color::orange(), ms(1000))
-    図形を置きました (円・角丸の矩形・扇形・星形の多角形)。円の色が変わります。 >>
-    #sun.delete(ms(0))
-    #panel.delete(ms(0))
-    #ring.delete(ms(0))
-    #star.delete(ms(0))
-
-    // 回転の残り 2 軸: カードを縦の軸のまわりに 1 回転させる (奥行きは canvas の perspective)。
-    #let card3d = g.canvas().sized_group(z_index(6), cx(0.0), cy(20.0), cw(40.0), ch(30.0))
-    #card3d.figure(Figure::rect(gx(0.0), gy(0.0), gw(100.0), gh(100.0)), z_index(0), FigureStyle::fill(Color::orange()), Alpha::opaque())
-    #card3d.figure(Figure::rect(gx(0.0), gy(30.0), gw(80.0), gh(12.0)), z_index(1), FigureStyle::fill(Color::white()), Alpha::opaque())
-    #card3d.animate_with(CanvasAnimation::new(CanvasParam::Psi, Composite::Replace,
-        Expr::mix(Expr::start_value(), Expr::num(360.0), Expr::ease_in_out(Expr::progress())), Lasting::For(ms(1600))))
-    #g.pause_story_until_presentations_end()
-    カードが縦の軸のまわりに 1 回転しました (`CanvasParam::Psi`。奥行きは perspective)。 >>
-    // 横の軸で傾け、せん断も掛ける。
-    #card3d.set_phi(angle(35.0)).set_shear(angle(15.0), angle(0.0))
-    横の軸で手前へ倒し、せん断で傾けました (`set_phi` / `set_shear`)。 >>
-    #card3d.delete(ms(0))
-
-    // canvas の文字: 画像と同じく効果やアニメーションを掛けられる。
-    #let caption = g.canvas().text("第二章\nBiwa Engine の使い方", z_index(7), cx(0.0), cy(25.0), CanvasTextStyle::new(ch(8.0)).weight(TextWeight::bold()).align(TextAlign::Center))
-    #caption.add_effect(Blur::new(cw(0.1), ch(0.1)))
-    #caption.set_psi(angle(30.0))
-    canvas に文字を置き、ぼかして縦の軸で傾けました (`CanvasHandle::text`)。 >>
-    #caption.delete(ms(0))
-    // 動画: 絵は canvas に、音は同じファイルを video バスで鳴らす。1 回流して終わりまで待つ (クリックで飛ばせる)。
-    #let movie = g.canvas().video(Video::new("movies/uyuni-av1.webm", g.sound().buses().video()), z_index(7), cx(0.0), cy(0.0), CanvasSize::width(cw(60.0)))
-    #movie.play(VideoPlayback::once())
-    #g.pause_story_until_presentations_end()
-    動画を流しました (WebM の AV1 と Opus。終わると最後の絵で止まります)。 >>
-    #movie.delete(ms(0))
-
-    // 呼吸 (縦と横の 2 つ) をまとめて止める。
-    #breath.stop()
-    呼吸を止めました。 >>
-    #g.transition_canvas(CanvasTransition::Wipe(WipeDirection::LeftToRight, ms(1000)))
-    #endscene g
+    // 花火: 一瞬だけ生む (emit_for)。粒の元は文字 (描かない参照の文字) で、粒ごとの乱数の向きへ広がり、少し落ちる。
+    #let star_mark = g.canvas().text_reference("★", z_index(0), cx(0.0), cy(0.0), CanvasTextStyle::new(ch(4.0)))
+    #let heading = ParticleExpr::rand(1.0, 5.0).mul(ParticleExpr::tau())
+    #let reach = ParticleExpr::num(10.0).add(ParticleExpr::rand(2.0, 5.0).mul(ParticleExpr::num(25.0))).mul(ParticleExpr::ease_out(ParticleExpr::life()))
+    #let fall = ParticleExpr::life().mul(ParticleExpr::life()).mul(ParticleExpr::num(12.0))
+    #let burst_at = ParticleVec2::new(ParticleExpr::cos(heading).mul(reach).mul(ParticleExpr::num(0.5625)), ParticleExpr::sin(heading).mul(reach).sub(fall))
+    #let fade_late = ParticleExpr::num(1.0).sub(ParticleExpr::pow(ParticleExpr::life(), ParticleExpr::num(4.0)))
+    #let sparks = ParticleColor::new(ParticleExpr::num(1.0), ParticleExpr::num(0.6).add(ParticleExpr::rand(3.0, 5.0).mul(ParticleExpr::num(0.4))), ParticleExpr::rand(4.0, 5.0).mul(ParticleExpr::num(0.5)), ParticleExpr::num(1.0))
+    #let pop = ParticleEmitter::new(ms(4), ms(2800)).emit_for(ms(300)).height(ch(3.5)).position(burst_at).
+        angle(ParticleExpr::age().div(ParticleExpr::num(3.0))).alpha(fade_late).tint(sparks)
+    #let firework = g.canvas().particles(star_mark, z_index(8), cx(-25.0), cy(25.0), pop)
+    #g.pause_story_for(ms(700))
+    #let firework2 = g.canvas().particles(star_mark, z_index(8), cx(20.0), cy(30.0), pop)
+    #g.pause_story_for(ms(700))
+    #let firework3 = g.canvas().particles(star_mark, z_index(8), cx(0.0), cy(15.0), pop)
+    #g.pause_story_for(ms(600))
+    花火を上げました。生むのを 0.3 秒だけにして (emit_for)、粒の元は文字 (★) です。粒の元には画像・図形・文字・グループが使えます。 >>
+    #firework.delete(ms(0))
+    #firework2.delete(ms(0))
+    #firework3.delete(ms(0))
+    描画 2 はここまでです。 >>
+    #g.transition_canvas(CanvasTransition::Crossfade(ms(800)))
+    #--> menu
 }}
 
-scene explain_about_sound(g: MyGame) -> MyGame {{
-    #endscene g
+// サウンド: バスの木と dB の足し算、帯域制限・圧縮・ダッキング、位置、鳴らし方、Game の音のメソッド。
+scene explain_sound(g: MyGame) -> MyGame {{
+    #let back = dark_backdrop(g)
+    #let biwa = CharacterBiwa::new(g, "言葉 琵琶", "琵琶", BiwaCharacterProps {},
+        Image::new("images/character/biwa/josei_20_a.png"), Image::new("images/character/biwa/josei_20_a.png"))
+    #let buses = g.sound().buses()
+    #let volumes = g.sound().volumes()
+
+    // ---- バスの木 ----
+    // bgm の下に自作のバス (demo) を作る。帯域制限は後で動かすために、何も削らない状態で挿しておく。
+    #let filter = PassFilter::open(FilterSlope::Steep)
+    #let demo = Bus::new(BusParent::Bus(buses.bgm()), Volume::db(0.0), vec(BusEffect::PassFilter(filter)))
+    #let tree = diagram(g, 5)
+    #let out_node = bus_node(tree, 0.0, 45.0, 3.2, "出力", Color::gray())
+    #let master_node = bus_node(tree, 0.0, 32.0, 5.0, "master", Color::new(40, 70, 120, 255))
+    #v_arrow(tree, 0.0, 37.0, 41.8, FALSE, Color::white())
+    // master の子: 子の上から横の棒へ線を上げ、棒から master へ矢印を上げる。
+    #tree.figure(Figure::rect(cx(0.0), cy(23.0), cw(80.4), ch(0.5)), z_index(2), FigureStyle::fill(Color::white()), Alpha::opaque())
+    #v_arrow(tree, 0.0, 23.0, 27.0, FALSE, Color::white())
+    #let voice_node = bus_child(tree, -40.0, "voice")
+    #let bgm_node = bus_child(tree, -24.0, "bgm")
+    #let ambient_node = bus_child(tree, -8.0, "ambient")
+    #let se_node = bus_child(tree, 8.0, "se")
+    #let video_node = bus_child(tree, 24.0, "video")
+    #let system_node = bus_child(tree, 40.0, "system")
+    #let biwa_node = bus_node(tree, -40.0, -2.0, 5.0, "voice/\n琵琶", Color::new(40, 70, 120, 255))
+    #v_arrow(tree, -40.0, 3.0, 9.0, FALSE, Color::white())
+    #let demo_node = bus_node(tree, -24.0, -2.0, 5.0, "demo\n(自作)", Color::new(120, 60, 20, 255))
+    #v_arrow(tree, -24.0, 3.0, 9.0, FALSE, Color::white())
+    #note(tree, "リミッタ", 8.0, 35.0, 2.0, Color::silver())
+    #note(tree, "ダッキング", -16.5, 18.0, 2.0, Color::silver())
+    音はバスを通って出力へ届きます。バスは木になっていて、根の master だけが出力 (スピーカ) に繋がります。
+    std は master の下に voice・bgm・ambient・se・video・system を作ります (SoundBuses::standard)。 >>
+    キャラクターを作ると、voice の下にそのキャラのバスができます。
+    茶色の demo は、この scene で bgm の下に足した自作のバスです (Bus::new)。 >>
+
+    // ---- dB の足し算 ----
+    #let music = demo.play(Sound::new("sounds/bgm/Free_BGM_Tr13.mp3", Volume::db(-4.0), SoundPosition::center(), SoundLoopRange::whole()), SoundPlayback::forever())
+    #let master_db = volumes.master().as_db()
+    #let bgm_db = volumes.bgm().as_db()
+    #let master_label = note(tree, format("{} dB", master_db), 8.0, 30.0, 2.2, Color::yellow())
+    #let bgm_label = note(tree, format("{} dB", bgm_db), -16.5, 12.0, 2.2, Color::yellow())
+    #let demo_label = note(tree, "0 dB", -15.0, -4.0, 2.2, Color::yellow())
+    #let sum = note(tree, format("聞こえる音量 = 音 -4 + demo 0 + bgm {} + master {} = {} dB", bgm_db, master_db, -4.0 + bgm_db + master_db), 0.0, -45.0, 2.6, Color::yellow())
+    #demo_node.fill_color_to(Color::orange(), ms(500))
+    #bgm_node.fill_color_to(Color::orange(), ms(500))
+    #master_node.fill_color_to(Color::orange(), ms(500))
+    demo で BGM (-4 dB の音) を鳴らしています。音量はすべて dB で、通るバスの音量が足されます。
+    bgm と master の音量は、プレイヤーの設定画面の値です (g.sound().volumes())。 >>
+    #demo.fade_to(Volume::db(-12.0), ms(1500))
+    #demo_label.set_text("-12 dB")
+    #sum.set_text(format("聞こえる音量 = 音 -4 + demo -12 + bgm {} + master {} = {} dB", bgm_db, master_db, -16.0 + bgm_db + master_db))
+    demo を 1.5 秒かけて -12 dB に下げました (fade_to)。下の木を通る音だけが小さくなります。 >>
+    #demo.fade_to(Volume::db(0.0), ms(1500))
+    #demo_label.set_text("0 dB")
+    #sum.set_text(format("聞こえる音量 = 音 -4 + demo 0 + bgm {} + master {} = {} dB", bgm_db, master_db, -4.0 + bgm_db + master_db))
+    0 dB へ戻しました。-60 dB 以下は無音で、すぐ変えるなら set_volume を使います。 >>
+
+    // ---- 帯域制限 ----
+    #filter.high_cut_to(Some(Hz::hz(500.0)), ms(1500))
+    #demo_label.set_text("高い音を削る")
+    demo に挿した帯域制限 (PassFilter) で、500 Hz より高い音を削りました。壁越しや水の中のようにこもります。 >>
+    #filter.high_cut_to(None, ms(1000))
+    #filter.low_cut_to(Some(Hz::hz(1500.0)), ms(1000))
+    #demo_label.set_text("低い音を削る")
+    今度は 1500 Hz より低い音を削りました。電話やラジオのように細くなります。 >>
+    #filter.set_low_cut(None)
+    #demo_label.set_text("0 dB")
+    元に戻しました (set_low_cut)。削り方の傾きは、なだらか (Gentle) と急 (Steep) から選べます。 >>
+
+    // ---- ダッキング ----
+    // 既定の木: ボイスや SE が鳴る間、bgm を下げる。
+    #music.fade_to(Volume::db(-4.0), ms(0))
+    #biwa_node.fill_color_to(Color::orange(), ms(300))
+    #biwa.voice("sounds/voice/biwa/biwa-001-hello-i-am.wav")
+    #g.pause_story_for(ms(2500))
+    今、琵琶の声が鳴っている間だけ BGM が下がりました。bgm のバスに挿したダッキング (Duck) で、voice と se が鍵です。
+    下げる量と速さは設定 (Config の BgmDucking) で決まります。 >>
+    #biwa_node.fill_color_to(Color::new(40, 70, 120, 255), ms(300))
+    #tree.delete(ms(0))
+
+    // 自作のダッキング: 鍵のバス (narration) が鳴る間、music_ducked を 24 dB 下げる。戻りは 1.5 秒かける。
+    #let narration = Bus::under(buses.voice())
+    #let duck = Duck::new(vec(DuckKey::new(narration, Volume::db(-24.0))), DuckTiming::new(ms(30), ms(1500)))
+    #let ducked = Bus::new(BusParent::Bus(buses.bgm()), Volume::db(0.0), vec(BusEffect::Duck(duck)))
+    #music.stop()
+    #let music2 = ducked.play(Sound::new("sounds/bgm/Free_BGM_Tr13.mp3", Volume::db(-4.0), SoundPosition::center(), SoundLoopRange::whole()), SoundPlayback::forever())
+    #let meter = diagram(g, 5)
+    #let level = meter.figure(Figure::rect(cx(-40.0), cy(25.0), cw(40.0), ch(6.0)), z_index(1), FigureStyle::fill(Color::orange()), Alpha::opaque()).
+        set_anchor(ox(-50.0), oy(0.0))
+    #note(meter, "BGM (自作のダッキング)", -20.0, 33.0, 2.2, Color::white())
+    #narration.play(Sound::file("sounds/voice/biwa/biwa-002-source-code-is.wav"), SoundPlayback::once())
+    // 下がった分だけメータを縮める (左端を軸にして横の拡大率を 0.3 へ。声が終わる頃から 1.5 秒かけて戻す)。
+    #level.animate_free_with(
+        CanvasAnimation::new(CanvasParam::ScaleX, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(0.3), Expr::ease_out(Expr::progress())), Lasting::For(ms(30))),
+        CanvasAnimation::new(CanvasParam::ScaleX, Composite::Replace, Expr::mix(Expr::start_value(), Expr::num(1.0), Expr::ease_in(Expr::progress())), Lasting::For(ms(1500))).delayed(ms(2300)))
+    自分でもダッキングを作れます (Duck・DuckKey・DuckTiming)。
+    鍵のバスで声が鳴る間 BGM を 24 dB 下げ、鳴り終わると 1.5 秒かけて戻します。 >>
+    #duck.set_amount(narration, Volume::db(-8.0))
+    #duck.set_timing(DuckTiming::new(ms(300), ms(300)))
+    #narration.play(Sound::file("sounds/voice/biwa/biwa-003-current-code-is.wav"), SoundPlayback::once())
+    下げる量 (set_amount) を 8 dB に、速さ (set_timing) を 0.3 秒に変えて、もう一度鳴らしました。 >>
+    #meter.delete(ms(0))
+    #music2.fade_out(ms(1500))
+
+    // ---- 位置 ----
+    #let stage = diagram(g, 5)
+    #stage.figure(Figure::rect(cx(0.0), cy(25.0), cw(80.0), ch(0.6)), z_index(1), FigureStyle::fill(Color::gray()), Alpha::opaque())
+    #note(stage, "左 (-1.0)", -40.0, 20.0, 2.2, Color::white())
+    #note(stage, "中央 (0.0)", 0.0, 20.0, 2.2, Color::white())
+    #note(stage, "右 (1.0)", 40.0, 20.0, 2.2, Color::white())
+    #let source = ball(stage, -40.0, 25.0, Color::aqua())
+    #ring(stage, -40.0, 25.0, 5.0, 0, Color::aqua())
+    #g.se_play(Sound::new("sounds/se/steps.wav", Volume::db(0.0), SoundPosition::left(), SoundLoopRange::whole()))
+    音には位置があります。左 (SoundPosition::left) で足音を鳴らしました。 >>
+    #source.x_then().linear_then(cx(40.0), ms(0)).animate_free()
+    #ring(stage, 40.0, 25.0, 5.0, 0, Color::aqua())
+    #g.se_play(Sound::new("sounds/se/steps.wav", Volume::db(0.0), SoundPosition::right(), SoundLoopRange::whole()))
+    右 (SoundPosition::right) です。 >>
+    // 鳴っている音を動かす: 足音を繰り返しながら、4 秒かけて右から左へ。
+    #source.x_then().linear_then(cx(40.0), ms(0)).linear_then(cx(-40.0), ms(4000)).animate_free()
+    #let walking = buses.se().play(Sound::new("sounds/se/steps.wav", Volume::db(0.0), SoundPosition::right(), SoundLoopRange::whole()), SoundPlayback::forever())
+    #walking.move_to(SoundPosition::left(), ms(4000))
+    #walking.stop_after(ms(4000))
+    鳴っている足音を、4 秒かけて右から左へ動かしました (move_to)。4 秒で止めます (stop_after)。
+    位置には前後 (y) もあり、サラウンドの出力で使われます (ステレオでは左右だけ)。 >>
+    #stage.delete(ms(0))
+
+    // ---- 鳴らし方 ----
+    #let howto = diagram(g, 5)
+    #let line = note(howto, "Volume::percent(100)", 0.0, 30.0, 3.0, Color::yellow())
+    #ring(howto, 0.0, 12.0, 12.0, 0, Color::yellow())
+    #g.se_play_and_pause_story(Sound::new("sounds/se/chime.wav", Volume::percent(100), SoundPosition::center(), SoundLoopRange::whole()))
+    音量は dB のほか、設定画面のような 0〜100 (Volume::percent) でも作れます。100 で鳴らしました。 >>
+    #line.set_text("Volume::percent(25) (= -24 dB)")
+    #ring(howto, 0.0, 12.0, 4.0, 0, Color::yellow())
+    #g.se_play_and_pause_story(Sound::new("sounds/se/chime.wav", Volume::percent(25), SoundPosition::center(), SoundLoopRange::whole()))
+    25 で鳴らしました (-24 dB)。se_play_and_pause_story は、鳴り終わるまで本文を止めます (クリックで飛ばせます)。 >>
+    #line.set_text("SoundRepetition::Count(3)")
+    #buses.se().play(Sound::file("sounds/se/steps.wav"), SoundPlayback::new(SoundRepetition::Count(3), ms(0), None, Loudness::AsIs))
+    #ring(howto, -20.0, 12.0, 6.0, 0, Color::aqua())
+    #ring(howto, 0.0, 12.0, 6.0, 620, Color::aqua())
+    #ring(howto, 20.0, 12.0, 6.0, 1240, Color::aqua())
+    回数を決めて繰り返せます (3 回)。止めるまで繰り返すなら SoundRepetition::Infinite です。 >>
+    #line.set_text("SoundLoopRange::new(ms(0), Some(ms(3000)))")
+    #let intro = buses.bgm().play(Sound::new("sounds/bgm/free_Tr2.mp3", Volume::db(-6.0), SoundPosition::center(), SoundLoopRange::new(ms(0), Some(ms(3000)))), SoundPlayback::forever())
+    #ring(howto, 0.0, 12.0, 8.0, 0, Color::orange())
+    #ring(howto, 0.0, 12.0, 8.0, 3000, Color::orange())
+    #ring(howto, 0.0, 12.0, 8.0, 6000, Color::orange())
+    #ring(howto, 0.0, 12.0, 8.0, 9000, Color::orange())
+    繰り返す区間を決められます。この曲は頭の 3 秒だけを繰り返しています (前奏の後のループなどに使います)。 >>
+    #intro.stop()
+    #line.set_text("offset 30 秒・フェードイン 2 秒・Loudness::Normalize")
+    #let middle = buses.bgm().play(Sound::new("sounds/bgm/free_Tr2.mp3", Volume::db(-6.0), SoundPosition::center(), SoundLoopRange::whole()),
+        SoundPlayback::new(SoundRepetition::Infinite, ms(30000), Some(ms(2000)), Loudness::Normalize))
+    途中 (30 秒目) から、2 秒かけて大きくしながら鳴らしました。
+    Loudness::Normalize は曲ごとの音の大きさを揃えます (BGM とボイスは揃え、SE は揃えません)。 >>
+    #middle.fade_to(Volume::db(-20.0), ms(1500))
+    #line.set_text("fade_to(Volume::db(-20.0), ms(1500))")
+    鳴っている音の音量も動かせます (fade_to)。 >>
+    #middle.fade_out(ms(1500))
+    #line.set_text("fade_out(ms(1500))")
+    fade_out で下げながら止めました。すぐ止めるのは stop、バスの音をまとめて止めるのは stop_all です。 >>
+    #howto.delete(ms(0))
+
+    // ---- 圧縮 ----
+    #let squeeze = Bus::new(BusParent::Bus(buses.se()), Volume::db(0.0),
+        vec(BusEffect::Compressor(Compressor::new(Volume::db(-30.0), CompressionRatio::new(10.0), ms(5), ms(300), Volume::db(14.0)))))
+    #let comp = diagram(g, 5)
+    #let comp_label = note(comp, "圧縮なし", 0.0, 30.0, 3.0, Color::yellow())
+    #ring(comp, 0.0, 12.0, 10.0, 0, Color::yellow())
+    #g.se_play_and_pause_story(Sound::file("sounds/se/chime.wav"))
+    圧縮 (Compressor) を比べます。まず、圧縮しない se で鳴らしました。 >>
+    #comp_label.set_text("圧縮あり (-30 dB を超えた分を 1/10 に、14 dB 持ち上げる)")
+    #squeeze.play(Sound::file("sounds/se/chime.wav"), SoundPlayback::once())
+    #ring(comp, 0.0, 12.0, 10.0, 0, Color::orange())
+    #g.pause_story_for(ms(2500))
+    圧縮するバスで鳴らしました。大きな所が抑えられ、余韻の小さな所が持ち上がって、平らに聞こえます。
+    master には、音が割れないように強い圧縮 (Compressor::limiter) が入っています。 >>
+    #comp.delete(ms(0))
+    #squeeze.delete(ms(0))
+
+    // ---- Game の音のメソッド ----
+    #let calls = diagram(g, 5)
+    #let call = note(calls, "g.bgm_change(..)", 0.0, 30.0, 3.0, Color::yellow())
+    #g.bgm_change(Sound::new("sounds/bgm/Free_BGM_Tr13.mp3", Volume::db(-6.0), SoundPosition::center(), SoundLoopRange::whole()), ms(1000))
+    scene の中では、ふつうは Game のメソッドで鳴らします。bgm_change で BGM を流しました。 >>
+    #call.set_text("g.bgm_change(別の曲, ms(3000))")
+    #g.bgm_change(Sound::new("sounds/bgm/FreeBGM_The_setting_sun.mp3", Volume::db(-6.0), SoundPosition::center(), SoundLoopRange::whole()), ms(3000))
+    別の曲に替えると、3 秒かけて入れ替わります (クロスフェード)。同じ曲を指定したときは何もしません。 >>
+    #call.set_text("g.ambient_play(風, ms(2000))")
+    #let wind = g.ambient_play(Sound::new("sounds/ambient/wind.wav", Volume::db(-10.0), SoundPosition::center(), SoundLoopRange::whole()), ms(2000))
+    環境音 (風) を 2 秒かけて入れました。 >>
+    #call.set_text("biwa.set_voice_volume(Volume::db(-12.0))")
+    #biwa.set_voice_volume(Volume::db(-12.0))
+    #biwa.voice("sounds/voice/biwa/biwa-001-hello-i-am.wav")
+    キャラごとのボイスの音量も変えられます (このキャラのバスを -12 dB に)。 >>
+    #call.set_text("g.bgm_stop(ms(1500))")
+    #g.bgm_stop(ms(1500))
+    #wind.fade_out(ms(1500))
+    BGM と風を止めました。
+    動画の音は video のバスに流れ (Video::new に渡します)、UI の音は system のバスに流れます (scene が終わっても止まりません)。 >>
+    #call.set_text("Sound::preload")
+    #Sound::file("sounds/se/chime.wav").preload()
+    最初に鳴らすときの読み込みの待ちを避けたいなら、先に preload しておけます。サウンドはここまでです。 >>
+    #calls.delete(ms(0))
+    #demo.delete(ms(0))
+    #ducked.delete(ms(0))
+    #narration.delete(ms(0))
+    #g.transition_canvas(CanvasTransition::Crossfade(ms(800)))
+    #--> menu
+}}
+
+// 本文と UI、その他: 本文の飾り・速さ・書体、メッセージ欄の変更、選択肢と分岐、乱数、メニューの UI。
+scene explain_text_and_others(g: MyGame) -> MyGame {{
+    #let bg = g.canvas().image(Image::new("images/background/background-countryside.jpg"), z_index(0), cx(0.0), cy(0.0), CanvasSize::height(ch(100.0)), Alpha::opaque())
+    #g.bgm_change(Sound::new("sounds/bgm/Free_BGM_Tr13.mp3", Volume::db(-6.0), SoundPosition::center(), SoundLoopRange::whole()), ms(1000))
+
+    // ---- 本文の飾り ----
+    本文は $red("色")・$bold("太さ")・$big("大きさ")・$slow("出る速さ")・$fonted("書体", Font::new(FontFamily::serif())) を、部分ごとに変えられます。 >>
+    色は 17 色の名前があります:
+    $black("black") $silver("silver") $gray("gray") $white("white") $maroon("maroon") $red("red") $purple("purple") $fuchsi("fuchsi") $green("green")
+    $lime("lime") $olive("olive") $yellow("yellow") $navy("navy") $blue("blue") $teal("teal") $aqua("aqua") $orange("orange") と $colored("好きな色", Color::new(255, 120, 180, 255))。 >>
+    太さは $light("細く (light)")・$bold("太く (bold)")・$weighted("やや太く (weighted)", TextWeight::semi_bold()) が、
+    大きさは $small("半分 (small)")・$big("2 倍 (big)")・$sized("1.5 倍 (sized)", 1.5) が、
+    速さは $fast("2 倍 (fast) で出る文字")・$slow("半分 (slow) で出る文字")・$paced("4 倍 (paced) で出る文字", 4.0) があります。 >>
+    飾りは入れ子にでき、$red(bold(big("赤くて太くて大きい"))) のように重なります。$endl()
+    endl() で行を変えられ、$("$(式)") で式の値を埋め込めます (今の BGM の音量は $(g.sound().volumes().bgm().as_db()) dB)。 >>
+
+    // ---- メッセージ欄 ----
+    // メッセージ欄を scene の中で変える (`message_area()`)。変えた見た目は scene の出力で、scene が終わると宣言した見た目に戻る。
+    #g.message_area().set_opacity(0.0)
+    #g.pause_story_for(ms(1200))
+    #g.message_area().set_opacity(1.0)
+    メッセージ欄を一度消して、また出しました (message_area().set_opacity(..)。宣言した遷移で補間されます)。 >>
+    #g.message_area().set_background_color(Color::new(60, 30, 0, 200))
+    #g.message_area().set_text_align(TextAlign::Center)
+    #g.message_area().set_justify(Justify::Center)
+    メッセージ欄の色と本文の置き方を変えました。
+    この scene が終わると、宣言した見た目に戻ります。 >>
+    #g.message_area().set_width(vw(60.0))
+    #g.message_area().set_margin_left(vw(20.0))
+    幅・余白・枠・角丸・不透明度・拡大率・隠す (set_visible) も変えられます。 >>
+    #g.message_area().reset_look()
+    reset_look で、すぐ宣言した見た目に戻すこともできます。 >>
+
+    // ---- 選択肢と分岐、乱数 ----
+    サイコロを振ってみる?
+    #select {
+        "振る" => {
+            // ゲームの乱数。状態はセーブに入るので、ロードしても同じ目が出る。
+            #let roll = g.random().range(1, 7)
+            サイコロを振りました: $(roll) (g.random().range(1, 7))。
+            #if roll >= 4 {
+                4 以上なので、$red("当たり") です (#if で分けています)。 >>
+            } else {
+                3 以下なので、はずれです (#if で分けています)。 >>
+            }
+        }
+        "振らない" => {
+            振らないんだね。選んだ腕の中に、本文も命令も書けます。 >>
+        }
+    }
+    #let lucky = g.random().chance(0.3)
+    #let ratio = g.random().next_float()
+    ほかにも、確率 (chance) で真偽を出したり ($(format("{}", lucky)))、0〜1 の数 ($(format("{}", ratio))) を出したりできます。
+    ゲームの乱数の状態はセーブに入るので、ロードし直しても同じ目が出ます。 >>
+
+    // ---- メニューの UI ----
+    画面の下にポインタを乗せると、メニュー (LOG・SAVE・LOAD・EXIT) が出ます。
+    どの画面も UI の部品 (Box・Page・Slider など) を組み合わせて、このゲームの中で作っています。 >>
+    ボタンはポインタが乗ると明るくなり、押すと縮み、矢印キーや Tab で選ぶと枠が黄色く太くなります (状態ごとの見た目と遷移)。
+    LOG はこれまでの本文で、行を選ぶとそこから再開できます。SAVE は今の場所を checkpoint に残します。 >>
+    タイトルの CONFIG では、文字の速さ・オートモードの待ち時間・音量などを変えられます。
+    変えた設定は、プレイをまたいで残ります。 >>
+    本文と UI、その他はここまでです。 >>
+    #g.transition_canvas(CanvasTransition::Crossfade(ms(800)))
+    #--> menu
 }}
 
 scene ending(g: MyGame) -> MyGame {{
@@ -1343,37 +2366,30 @@ scene end_role(g: MyGame) -> MyGame {{
     #g.message_area().set_visible(FALSE)
     #let telop = g.canvas().
         text("Credit\n\n\nキャラクターイラスト\n\n立ち絵素材　女性20（パーカーワンピ）\n わたおきば(https://wataokiba.net/)\n\n\n背景イラスト\n\n田舎道２（日中）\nみんちりえ（ https://min-chi.material.jp/ ）\n\n\n背景画像\n\n夕焼けが鏡面に反射するウユニ塩湖\nぱくたそ ( https://www.pakutaso.com ) Photo by © 宮崎大輔 ", z_index(7), cx(0.0), cy(-120.0), CanvasTextStyle::new(ch(4.0)).
-        font(Font::new(FontFamily::from_file("fonts/KiwiMaru/KiwiMaru-Regular.ttf"))). // 本文と揃える
-        weight(TextWeight::bold()).align(TextAlign::Center))
+            font(Font::new(FontFamily::from_file("fonts/KiwiMaru/KiwiMaru-Regular.ttf"))). // 本文と揃える
+            weight(TextWeight::bold()).align(TextAlign::Center))
     #telop.
         y_then().
         linear_then(cy(180.0), ms(15000)).
         animate()
     #let telop2 = g.canvas().
         text("Biwa Engine Project", z_index(7), cx(0.0), cy(-60.0), CanvasTextStyle::new(ch(10.0)).
-        font(Font::new(FontFamily::from_file("fonts/HackGen_v2.10.0/HackGen35-Regular.ttf"))).
-        weight(TextWeight::bold()).align(TextAlign::Center))
+            font(Font::new(FontFamily::from_file("fonts/HackGen_v2.10.0/HackGen35-Regular.ttf"))).
+            weight(TextWeight::bold()).align(TextAlign::Center))
     #telop2.
         y_then().
         nothing_then(ms(15000)).
         linear_then(cy(0.0), ms(3000)).
         animate()
 
-    // 雪: 白い円を粒にし、大きさとふちのぼかしを粒ごとの乱数で変える (円の図形なら粒ごとにぼかせる)。
-    #let flake = g.canvas().figure_reference(Figure::circle(cx(0.0), cy(0.0), ch(1.0)), z_index(0), FigureStyle::fill(Color::white()), Alpha::opaque())
-    #let sx = ParticleExpr::rand(1.0, 9.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(110.0)).add(ParticleExpr::num(3.0).mul(ParticleExpr::sin(ParticleExpr::age().div(ParticleExpr::num(700.0)))))
-    #let sy = ParticleExpr::num(55.0).sub(ParticleExpr::life().mul(ParticleExpr::num(110.0)))
-    #let size = ParticleExpr::rand(2.0, 9.0).mul(ParticleExpr::num(1.2)).add(ParticleExpr::num(0.3))
-    #let soft = ParticleExpr::rand(3.0, 9.0).mul(ParticleExpr::num(0.5))
-    #let snow = g.canvas().particles(flake, z_index(8), cx(0.0), cy(0.0),
-        ParticleEmitter::new(ms(30), ms(7000)).height(ch(1.5)).position(ParticleVec2::new(sx, sy)).scale(size).softness(soft).alpha(ParticleExpr::num(0.9)))
-    
+    // 雪: 手前ほど大きく速く、奥ほど小さく遅くぼける (`snowfall`)。
+    #let snow = snowfall(g, 8, ParticleExpr::num(0.0))
+
     >>
-    
+
     #telop.delete(ms(0))
     #telop2.delete(ms(0))
     #snow.delete(ms(0))
-    #flake.delete(ms(0))
 
     #endscene g
 }}
