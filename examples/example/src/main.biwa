@@ -179,7 +179,8 @@ fn with_button_states(b: Box) -> Box {
         style(UiStyle::new().scale(0.96), UiState::Active).
         style(UiStyle::new().border_color(Color::new(0xff, 0xd2, 0x50, 0xff)).border_width(vh(0.4)), UiState::Focus).
         // 乗ったときは速く、離れたときはゆっくり変わる。
-        transition(UiTransition::new(UiEasing::EaseOut, ms(250)).all()).
+        // ふつうの状態へは背景と不透明度を補間する (不透明度は scene から `message_area().set_opacity(..)` で変える)。
+        transition(UiTransition::new(UiEasing::EaseOut, ms(250)).background_color().opacity()).
         transition(UiTransition::new(UiEasing::EaseOut, ms(100)).all(), UiState::Hover)
 }
 
@@ -876,8 +877,17 @@ fn main() {
         padding_bottom(vh(1.0)).
         padding_left(vw(2.5)).
         padding_right(vw(2.5)).
-        // corner_radius(vh(1.0)).
+        // 枠は Box と同じ property で飾れる。角丸と細い枠線を付け、ポインタを乗せると少し濃くする。
+        corner_radius(vh(1.0)).
+        border_width(vh(0.2)).
+        border_color(Color::new(255, 255, 255, 64)).
         background_color(Color::new(0, 0, 0, 191)).
+        style(UiStyle::new().background_color(Color::new(0, 0, 0, 220)), UiState::Hover).
+        transition(UiTransition::new(UiEasing::EaseOut, ms(100)).all(), UiState::Hover).
+        transition(UiTransition::new(UiEasing::EaseOut, ms(250)).all()).
+        // 本文が枠より長くなったら、縦にスクロールして最新の行を見せる。
+        overflow(Overflow::Scroll).
+        scroll_anchor(ScrollAnchor::End).
         // 本文はゲームに同梱したフォント (Kiwi Maru) で出す。無い字は既定のゴシック体に落ちる。
         text_font(Font::new(FontFamily::from_file("fonts/KiwiMaru/KiwiMaru-Regular.ttf")));
     // `#select` の選択肢を出すところ (画面の中ほどに縦に並ぶ)。
@@ -1158,6 +1168,17 @@ scene explain_details(g: MyGame) -> MyGame {{
     箱を縮めると中身も合わせて並び直します。 >>
     #card.delete(ms(0))
 
+    // メッセージ欄を scene の中で変える (`message_area()`)。変えた見た目は scene の出力で、scene が終わると宣言した見た目に戻る。
+    #g.message_area().set_opacity(0.0)
+    #g.pause_story_for(ms(1200))
+    #g.message_area().set_opacity(1.0)
+    メッセージ欄を一度消して、また出しました (`message_area().set_opacity(..)`。宣言した遷移で補間されます)。 >>
+    #g.message_area().set_background_color(Color::new(60, 30, 0, 200))
+    #g.message_area().set_text_align(TextAlign::Center)
+    #g.message_area().set_justify(Justify::Center)
+    メッセージ欄の色と本文の置き方を変えました。
+    この scene が終わると、宣言した見た目に戻ります。 >>
+
     // ピクセルの式: 画面全体を陽炎のように揺らす。強さは式の変数 strength で、0 から 1 へ動かす。
     #let strength = EffectVar::new("strength", 0.0)
     #let amp = PixelExpr::var(strength).mul(PixelExpr::num(1.2))
@@ -1314,6 +1335,7 @@ scene ending(g: MyGame) -> MyGame {{
 }}
 
 scene end_role(g: MyGame) -> MyGame {{
+    #g.message_area().set_visible(FALSE)
     #let telop = g.canvas().
         text("Credit\n\n\nキャラクターイラスト\n\n立ち絵素材　女性20（パーカーワンピ）\n わたおきば(https://wataokiba.net/)\n\n\n背景イラスト\n\n田舎道２（日中）\nみんちりえ（ https://min-chi.material.jp/ ）\n\n\n背景画像\n\n夕焼けが鏡面に反射するウユニ塩湖\nぱくたそ ( https://www.pakutaso.com ) Photo by © 宮崎大輔 ", z_index(7), cx(0.0), cy(-120.0), CanvasTextStyle::new(ch(4.0)).
         font(Font::new(FontFamily::from_file("fonts/KiwiMaru/KiwiMaru-Regular.ttf"))). // 本文と揃える

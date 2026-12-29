@@ -5,12 +5,15 @@
 //! - `Window` は作った時点で画面に出る (ルートに付く)。他の Element は push_child されるまでどこにも繋がらない。
 //! - 親が子をいくつ持てるか: Window / Page / Layers / Box / HorizontalGrid は多数、
 //!   Image / Canvas / MessageArea は持てない (積んだ子は消える)。
-//! - Box は flex の箱 (CSS の `display: flex` の div)。`direction` で横 (row) か縦 (column。既定) に並べ、
+//! - Box は flex の箱 (CSS の `display: flex` の div)。`direction` で横 (row) か縦 (column) に並べ、
 //!   文字を持てば子より前に置く (ABI 8。それまでの Horizontal / Vertical は Box にまとめた)。
 //! - エンジンは Page の切り替えも、押したときに何をするかも知らない (ABI 7)。どの Page を見せるかは std が
 //!   `visibility` property で決め、押されたことはイベント (`docs/events.md`) として std に返す。
 //! - Canvas / MessageArea を 2 か所に置くことはできない。契約違反としてエラーにする。
-//! - 文字の書式 (大きさ・太さ・色・フォント) は親から受け継ぐ (CSS と同じ)。既定は 16 px・400・黒・sans-serif。
+//! - 文字の書式 (大きさ・太さ・色・フォント・揃え・行の高さ・はみ出し) は親から受け継ぐ (CSS と同じ)。
+//! - ランタイムは property の既定の値を持たない (ABI 18)。要素を置く (push_child) 前に、種類ごとに要る property
+//!   (`required_properties`) のふつうの状態の値が揃っていなければ誤りにする。std が既定の値を決めて送る。
+//!   「受け継ぐ」「auto」「文字の色」はキーワードの値 (`property::KEYWORD`) として送られる。Window は受け継げない。
 //!
 //! - property の値は状態 (hover・active・focus・disabled・checked。ビットの和) ごとに持てる (ABI 10。`docs/ui-state.md`)。
 //!   使う値は、要素の状態をすべて含む指定のうち含むビットが最も多いもの (同じ数なら優先順位の高いもの)。
@@ -29,8 +32,14 @@ use crate::syscall::UiId;
 use crate::text::{LineHeight, TextAlign, TextSpan, TextStyle};
 use crate::transition::Curve;
 
-/// 文字の大きさの既定 (論理ピクセル。ブラウザの既定と同じ)。
-const DEFAULT_TEXT_SIZE: f32 = 16.0;
+/// Window の外 (画面の根) の文字の書式。ランタイムは property の既定の値を持たない (ABI 18)。Window は受け継ぐ
+/// property をすべて自分で持たなければ子を置けず (`check_complete`)、受け継ぐこともできないので、画面に出る要素はこれを使わない。
+const UNPLACED_TEXT_STYLE: TextStyle = TextStyle {
+    size: 0.0,
+    weight: 400,
+    color: Color::BLACK,
+    family: None,
+};
 
 /// UI Element の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,15 +129,15 @@ mod property {
     pub const JUSTIFY: i32 = 21;
     /// 枠線の太さ (大きさ。percent は 0)。
     pub const BORDER_WIDTH: i32 = 22;
-    /// 枠線の色 (`u1`..`u4` = r, g, b, a)。無ければ文字の色。
+    /// 枠線の色 (`u1`..`u4` = r, g, b, a)。キーワードの値なら文字の色。
     pub const BORDER_COLOR: i32 = 23;
     /// 角丸の半径 (大きさ。percent は 0)。`u2` はどの角か (1 = 左上、2 = 右上、4 = 右下、8 = 左下 の和。0 ならすべて)。
     pub const CORNER_RADIUS: i32 = 24;
     /// 行の高さ (`f`: 文字の大きさに対する倍率。0 以下なら normal に戻す)。子に受け継ぐ。
     pub const LINE_HEIGHT: i32 = 25;
-    /// Box の並べる向き (`u1`: 0 = column (縦。既定)、1 = row (横))。
+    /// Box の並べる向き (`u1`: 0 = column (縦)、1 = row (横))。
     pub const DIRECTION: i32 = 26;
-    /// はみ出した文字をどうするか (`u1`: 0 = hidden (切る。既定)、1 = visible)。子に受け継ぐ。
+    /// はみ出した文字をどうするか (`u1`: 0 = hidden (切る)、1 = visible)。子に受け継ぐ。
     pub const TEXT_OVERFLOW: i32 = 27;
     /// 遷移 (ABI 10)。`u1` = 対象の property kind、`u2` = 曲線 (`Curve` の一度限りのもの)、`u3` = 時間 [ms]。
     /// 対象ごとに値を持つ。
@@ -137,10 +146,10 @@ mod property {
     pub const OPACITY: i32 = 29;
     /// 拡大 (`f`: 倍率)。要素の中央を中心に、子も含めて描く大きさを変える。レイアウトは変えない (ABI 10)。
     pub const SCALE: i32 = 30;
-    /// 子がはみ出したときの扱い (`u1`: 0 = visible (既定)、1 = hidden (切る)、2 = scroll (縦にスクロール))。
+    /// 子がはみ出したときの扱い (`u1`: 0 = visible、1 = hidden (切る)、2 = scroll (縦にスクロール))。
     /// Box・HorizontalGrid (ABI 11)。
     pub const OVERFLOW: i32 = 31;
-    /// スクロールの寄せ方 (`u1`: 0 = start (既定)、1 = end)。end なら、見えるようになったときと、
+    /// スクロールの寄せ方 (`u1`: 0 = start、1 = end)。end なら、見えるようになったときと、
     /// いちばん下にいる間に中身が変わったときに、いちばん下を見せる (ABI 11)。
     pub const SCROLL_ANCHOR: i32 = 32;
 
@@ -150,6 +159,133 @@ mod property {
     pub const BACKGROUND_IMAGE: i32 = 104;
     pub const IMAGE: i32 = 105;
     pub const ID: i32 = 106;
+
+    /// `i1` がこの値なら、数ではなくキーワードの値 (ABI 18)。width・height は auto、受け継ぐ property
+    /// (text_size・text_weight・text_color・text_font・text_align・line_height・text_overflow) は親の値、
+    /// border_color は文字の色。ほかの property では誤り。
+    pub const KEYWORD: i32 = 1;
+}
+
+/// 受け継ぐ property か (キーワードの値が「親の値」になる)。
+fn inherited_property(kind: i32) -> bool {
+    use property::*;
+    matches!(
+        kind,
+        TEXT_SIZE | TEXT_WEIGHT | TEXT_COLOR | TEXT_FONT | TEXT_ALIGN | LINE_HEIGHT | TEXT_OVERFLOW
+    )
+}
+
+/// キーワードの値を取れる property か。
+fn keyword_property(kind: i32) -> bool {
+    use property::*;
+    inherited_property(kind) || matches!(kind, WIDTH | HEIGHT | BORDER_COLOR)
+}
+
+/// property の名前 (誤りの文に使う)。
+fn property_name(kind: i32) -> &'static str {
+    use property::*;
+    match kind {
+        WIDTH => "width",
+        HEIGHT => "height",
+        MARGIN_LEFT => "margin_left",
+        MARGIN_RIGHT => "margin_right",
+        MARGIN_TOP => "margin_top",
+        MARGIN_BOTTOM => "margin_bottom",
+        PADDING_LEFT => "padding_left",
+        PADDING_RIGHT => "padding_right",
+        PADDING_TOP => "padding_top",
+        PADDING_BOTTOM => "padding_bottom",
+        BACKGROUND_COLOR | BACKGROUND_IMAGE => "background",
+        COLUMN => "column",
+        TEXT_SIZE => "text_size",
+        TEXT_WEIGHT => "text_weight",
+        TEXT_COLOR => "text_color",
+        VISIBILITY => "visibility",
+        TEXT_ALIGN => "text_align",
+        ALIGN => "align",
+        JUSTIFY => "justify",
+        BORDER_WIDTH => "border_width",
+        BORDER_COLOR => "border_color",
+        CORNER_RADIUS => "corner_radius",
+        LINE_HEIGHT => "line_height",
+        DIRECTION => "direction",
+        TEXT_OVERFLOW => "text_overflow",
+        OPACITY => "opacity",
+        SCALE => "scale",
+        OVERFLOW => "overflow",
+        SCROLL_ANCHOR => "scroll_anchor",
+        TEXT_FONT => "text_font",
+        _ => "unknown",
+    }
+}
+
+/// 要素を置く前に (`push_child` で) ふつうの状態の値が揃っていなければならない property (ABI 18)。
+///
+/// ランタイムは property の既定の値を持たない。値はすべて std が決めて送る
+/// (未設定を表すのは、キーワードの値 `property::KEYWORD` である)。角丸は角ごとに見る (`required_corners`)。
+fn required_properties(kind: ElementKind) -> Vec<i32> {
+    use property::*;
+    const BOX: [i32; 16] = [
+        WIDTH,
+        HEIGHT,
+        MARGIN_LEFT,
+        MARGIN_RIGHT,
+        MARGIN_TOP,
+        MARGIN_BOTTOM,
+        PADDING_LEFT,
+        PADDING_RIGHT,
+        PADDING_TOP,
+        PADDING_BOTTOM,
+        BACKGROUND_COLOR,
+        BORDER_WIDTH,
+        BORDER_COLOR,
+        OPACITY,
+        SCALE,
+        VISIBILITY,
+    ];
+    const TEXT: [i32; 7] = [
+        TEXT_SIZE,
+        TEXT_WEIGHT,
+        TEXT_COLOR,
+        TEXT_FONT,
+        TEXT_ALIGN,
+        LINE_HEIGHT,
+        TEXT_OVERFLOW,
+    ];
+    let mut out = Vec::new();
+    match kind {
+        ElementKind::Window | ElementKind::Layers => out.extend(TEXT),
+        ElementKind::Page => {
+            out.extend([BACKGROUND_COLOR, VISIBILITY]);
+            out.extend(TEXT);
+        }
+        ElementKind::Box => {
+            out.extend(BOX);
+            out.extend(TEXT);
+            out.extend([ALIGN, JUSTIFY, OVERFLOW, SCROLL_ANCHOR, DIRECTION]);
+        }
+        ElementKind::HorizontalGrid => {
+            out.extend(BOX);
+            out.extend(TEXT);
+            out.extend([OVERFLOW, SCROLL_ANCHOR, COLUMN]);
+        }
+        ElementKind::MessageArea => {
+            out.extend(BOX);
+            out.extend(TEXT);
+            out.extend([ALIGN, JUSTIFY, OVERFLOW, SCROLL_ANCHOR]);
+        }
+        ElementKind::Image => out.extend(BOX.into_iter().filter(|k| *k != BACKGROUND_COLOR)),
+        ElementKind::Canvas => out.extend(BOX),
+    }
+    out
+}
+
+/// 角丸を角ごとに持たなければならないか (箱の property を持つ種類)。
+fn required_corners(kind: ElementKind) -> bool {
+    !matches!(
+        kind,
+        ElementKind::Window | ElementKind::Layers | ElementKind::Page
+    )
 }
 
 /// 要素の状態のビット (ABI 10。`api/ui.ts` の `UiState`)。
@@ -230,19 +366,6 @@ struct Raw {
     image: Option<ImageHandle>,
 }
 
-impl Raw {
-    fn numeric(kind: i32, u: [i32; 4], f: f32) -> Self {
-        Self {
-            kind,
-            u,
-            i: [0, 0],
-            f,
-            s: None,
-            image: None,
-        }
-    }
-}
-
 /// 値の置き場所。同じ置き場所の値は、状態ごとに 1 つ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Slot {
@@ -314,22 +437,6 @@ impl Anim {
     }
 }
 
-/// 値の束の未設定の値のうち、補間の端に使えるもの (設定しないときと見た目が同じもの)。
-fn unset_value(slot: Slot) -> Option<Raw> {
-    use property::*;
-    match slot {
-        Slot::Kind(OPACITY) | Slot::Kind(SCALE) => {
-            Some(Raw::numeric(slot.target_kind()?, [0; 4], 1.0))
-        }
-        Slot::Kind(k @ (MARGIN_LEFT..=PADDING_BOTTOM | BORDER_WIDTH)) => {
-            Some(Raw::numeric(k, [0; 4], 0.0))
-        }
-        Slot::Background => Some(Raw::numeric(BACKGROUND_COLOR, [0; 4], 0.0)),
-        Slot::Corner(c) => Some(Raw::numeric(CORNER_RADIUS, [0, c, 0, 0], 0.0)),
-        _ => None,
-    }
-}
-
 fn lerp(a: f32, b: f32, t: f64) -> f32 {
     a + (b - a) * t as f32
 }
@@ -337,7 +444,8 @@ fn lerp(a: f32, b: f32, t: f64) -> f32 {
 /// 2 つの値の間 (`t` は 0〜1)。補間できない組なら None (すぐに切り替える)。
 fn interpolate(from: &Raw, to: &Raw, t: f64) -> Option<Raw> {
     use property::*;
-    if from.kind != to.kind {
+    // キーワードの値 (auto・親の値・文字の色) とは補間しない。
+    if from.kind != to.kind || from.i != to.i {
         return None;
     }
     let mut out = to.clone();
@@ -406,7 +514,7 @@ impl UiSize {
 /// スクロールの寄せ方 (`scroll_anchor` property。ABI 11)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScrollAnchor {
-    /// 上端から (既定)。
+    /// 上端から。
     #[default]
     Start,
     /// 下端に寄せる (見えるようになったときと、いちばん下にいる間に中身が変わったとき)。
@@ -541,9 +649,6 @@ enum Visibility {
     Collapsed,
 }
 
-/// 行の高さの既定。両エンジンとも、どのフォントでも同じ高さになるよう固定の倍率にしている (CSS の既定の normal ではない)。
-pub const DEFAULT_LINE_HEIGHT: LineHeight = LineHeight::Relative(1.2);
-
 /// 受け継ぐ段落の書式。
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Paragraph {
@@ -552,14 +657,13 @@ struct Paragraph {
     clip: bool,
 }
 
-impl Default for Paragraph {
-    fn default() -> Self {
-        Self {
-            align: TextAlign::Left,
-            line_height: DEFAULT_LINE_HEIGHT,
-            clip: true,
-        }
-    }
+impl Paragraph {
+    /// Window の外 (画面の根) の段落の書式。`UNPLACED_TEXT_STYLE` と同じく、画面に出る要素は使わない。
+    const UNPLACED: Self = Self {
+        align: TextAlign::Left,
+        line_height: LineHeight::Normal,
+        clip: true,
+    };
 }
 
 /// 枠線の太さ・角丸は percent を受け付けない (CSS でも枠線の太さに percent は無い)。0 にする。
@@ -587,7 +691,7 @@ pub struct NodeView {
     pub background: Option<Background>,
     /// `Image` Element の画像。
     pub image: Option<ImageHandle>,
-    /// 枠線の太さ・色 (色の既定は文字の色)・角丸の半径。
+    /// 枠線の太さ・色 (キーワードの値なら文字の色)・角丸の半径。
     pub border: Option<UiSize>,
     pub border_color: Color,
     /// 角丸の半径 (左上・右上・右下・左下)。
@@ -600,6 +704,9 @@ pub struct NodeView {
     pub overflow: Overflow,
     /// スクロールの寄せ方 (`overflow` が scroll のとき)。
     pub scroll_anchor: ScrollAnchor,
+    /// 中身の交差軸の揃え・主軸の並べ方 (None なら stretch・start)。MessageArea は本文の塊をこれで置く。
+    pub align: Option<Align>,
+    pub justify: Option<Justify>,
 }
 
 /// レイアウト用の木の、ノード 1 つが何を表すか。
@@ -880,10 +987,11 @@ impl UiTree {
                         .filter(|c| *c != Curve::None && !c.is_periodic())?;
                     (t.u[2] > 0).then_some((curve, f64::from(t.u[2])))
                 });
-            let end = new.clone().or_else(|| unset_value(slot));
+            // ランタイムは既定の値を持たないので、ふつうの状態の値が無い置き場所 (std が送らない) は補間しない。
+            let end = new.clone();
             let current = match node.anims.get(&slot) {
                 Some(a) => Some(a.value(now)),
-                None => old.clone().or_else(|| unset_value(slot)),
+                None => old.clone(),
             };
             match (displayed, spec, current, end) {
                 (true, Some((curve, duration)), Some(current), Some(end))
@@ -948,6 +1056,8 @@ impl UiTree {
 
     /// 子を親に積む (`docs/ui-api.md` の push_child の規則)。
     pub fn push_child(&mut self, parent: UiId, child: UiId) -> Result<(), UiError> {
+        self.check_complete(parent)?;
+        self.check_complete(child)?;
         let parent_kind = self.node(parent)?.kind;
         let child_node = self.node(child)?;
         // Canvas / MessageArea は std が `new()` の時点で作るので、同じ値を 2 か所に置くと同じ Element が 2 回積まれる。
@@ -967,6 +1077,40 @@ impl UiTree {
         }
         self.generation += 1;
         Ok(())
+    }
+
+    /// 置く要素に、種類ごとに要る property (`required_properties`) のふつうの状態の値が揃っているかを確かめる。
+    fn check_complete(&self, id: UiId) -> Result<(), UiError> {
+        let node = self.node(id)?;
+        let base = |slot: Slot| node.entries.iter().any(|e| e.mask == 0 && e.slot == slot);
+        let mut missing: Vec<&str> = required_properties(node.kind)
+            .into_iter()
+            .filter(|k| !base(Slot::of(*k, [0; 4])))
+            .map(property_name)
+            .collect();
+        if required_corners(node.kind) {
+            let corners = node
+                .entries
+                .iter()
+                .filter(|e| e.mask == 0)
+                .filter_map(|e| match e.slot {
+                    Slot::Corner(c) => Some(c),
+                    _ => None,
+                })
+                .fold(0, |a, c| a | c);
+            if corners & 0b1111 != 0b1111 {
+                missing.push("corner_radius");
+            }
+        }
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(UiError(format!(
+                "ui element {id} ({:?}) is placed without {}; the runtime has no default values, std must set every property",
+                node.kind,
+                missing.join(", ")
+            )))
+        }
     }
 
     /// Element を子孫ごと木から外して捨てる (`sys_ui_delete`)。
@@ -1001,6 +1145,8 @@ impl UiTree {
             scale: n.view.scale,
             overflow: n.view.style.overflow,
             scroll_anchor: n.view.scroll_anchor,
+            align: n.view.style.align,
+            justify: n.view.style.justify,
         })
     }
 
@@ -1011,12 +1157,7 @@ impl UiTree {
     pub fn layout_tree(&self, viewport: Viewport) -> (LayoutTree, Vec<LayoutSlot>) {
         let mut tree = LayoutTree::default();
         let mut slots = Vec::new();
-        let root_style = TextStyle {
-            size: DEFAULT_TEXT_SIZE,
-            weight: 400,
-            color: Color::BLACK,
-            family: None,
-        };
+        let root_style = UNPLACED_TEXT_STYLE;
         tree.nodes.push(LayoutNode {
             style: BoxStyle::new(Flow::Block),
             text: None,
@@ -1028,7 +1169,7 @@ impl UiTree {
                 *window,
                 false,
                 &root_style,
-                Paragraph::default(),
+                Paragraph::UNPLACED,
                 viewport,
                 &mut tree,
                 &mut slots,
@@ -1067,7 +1208,7 @@ impl UiTree {
         // 文字は、子より前に置いた文字だけの葉にする (Box では子と分けて持つ)。
         if let Some(text) = &node.view.text {
             let leaf = tree.nodes.len();
-            // はみ出した文字は既定で切る (`text_overflow: hidden`。切るのは文字だけで、子は切らない)。
+            // はみ出した文字を切るかは `text_overflow` (切るのは文字だけで、子は切らない)。
             tree.nodes.push(LayoutNode {
                 style: BoxStyle {
                     clip: paragraph.clip,
@@ -1104,7 +1245,7 @@ impl UiTree {
         Some(index)
     }
 
-    /// 行の高さ (自分か祖先に設定されたもの。無ければ既定)。MessageArea の文章に使う。
+    /// 行の高さ (自分か祖先に設定されたもの。Window が必ず持つ)。MessageArea の文章に使う。
     pub fn line_height(&self, id: UiId) -> LineHeight {
         let mut cur = Some(id);
         while let Some(c) = cur {
@@ -1114,10 +1255,23 @@ impl UiTree {
             }
             cur = n.parent;
         }
-        DEFAULT_LINE_HEIGHT
+        Paragraph::UNPLACED.line_height
     }
 
-    /// フォントの候補の列 (自分か祖先に設定されたもの。無ければ `None` = エンジンの既定)。
+    /// 文字の揃え (自分か祖先に設定されたもの。Window が必ず持つ)。MessageArea の文章に使う。
+    pub fn text_align(&self, id: UiId) -> TextAlign {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let Some(n) = self.nodes.get(&c) else { break };
+            if let Some(a) = n.view.text_props.align {
+                return a;
+            }
+            cur = n.parent;
+        }
+        Paragraph::UNPLACED.align
+    }
+
+    /// フォントの候補の列 (自分か祖先に設定されたもの。Window が必ず持つ)。
     /// Message Window の断片はフォントを指定しなければこれを受け継ぐ。
     pub fn font(&self, id: UiId) -> Option<SharedFontStack> {
         let mut cur = Some(id);
@@ -1131,7 +1285,7 @@ impl UiTree {
         None
     }
 
-    /// 文字の色 (自分か祖先に設定されたもの。無ければ黒)。枠線の色の既定 (CSS の currentColor)。
+    /// 文字の色 (自分か祖先に設定されたもの。Window が必ず持つ)。枠線の色をキーワードの値にしたときの色 (CSS の currentColor)。
     fn text_color(&self, id: UiId) -> Color {
         let mut cur = Some(id);
         while let Some(c) = cur {
@@ -1141,7 +1295,7 @@ impl UiTree {
             }
             cur = n.parent;
         }
-        Color::BLACK
+        UNPLACED_TEXT_STYLE.color
     }
 
     /// 自分の段落の書式 (揃えと行の高さ。設定されていないものは親から受け継ぐ)。
@@ -1245,8 +1399,54 @@ impl UiTree {
     }
 }
 
+/// キーワードの値 (`property::KEYWORD`) を当てる。width・height は auto、受け継ぐ property は親の値、border_color は文字の色。
+fn apply_keyword(
+    view: &mut View,
+    kind: ElementKind,
+    id: UiId,
+    property: i32,
+) -> Result<(), UiError> {
+    use property::*;
+    if !keyword_property(property) {
+        return Err(UiError(format!(
+            "\"{}\" cannot take a keyword value (ui element {id})",
+            property_name(property)
+        )));
+    }
+    if kind == ElementKind::Window && inherited_property(property) {
+        return Err(UiError(format!(
+            "Window has no parent to inherit \"{}\" from (ui element {id})",
+            property_name(property)
+        )));
+    }
+    let p = &mut view.text_props;
+    match property {
+        WIDTH => view.style.width = None,
+        HEIGHT => view.style.height = None,
+        BORDER_COLOR => view.border_color = None,
+        TEXT_SIZE => p.size = None,
+        TEXT_WEIGHT => p.weight = None,
+        TEXT_COLOR => p.color = None,
+        TEXT_FONT => p.family = None,
+        TEXT_ALIGN => p.align = None,
+        LINE_HEIGHT => p.line_height = None,
+        _ => p.clip = None,
+    }
+    Ok(())
+}
+
 /// 値を 1 つ見た目に当てる。値が正しくなければエラー。
 fn apply_raw(view: &mut View, kind: ElementKind, id: UiId, raw: &Raw) -> Result<(), UiError> {
+    if raw.i[0] == property::KEYWORD {
+        return apply_keyword(view, kind, id, raw.kind);
+    }
+    if raw.i[0] != 0 {
+        return Err(UiError(format!(
+            "unknown value form {} for \"{}\" on ui element {id}",
+            raw.i[0],
+            property_name(raw.kind)
+        )));
+    }
     let u = raw.u;
     let f = raw.f;
     let size = || {
@@ -1353,9 +1553,12 @@ fn apply_raw(view: &mut View, kind: ElementKind, id: UiId, raw: &Raw) -> Result<
         property::OPACITY => view.opacity = f.clamp(0.0, 1.0),
         property::SCALE => view.scale = f.max(0.0),
         property::OVERFLOW | property::SCROLL_ANCHOR => {
-            if !matches!(kind, ElementKind::Box | ElementKind::HorizontalGrid) {
+            if !matches!(
+                kind,
+                ElementKind::Box | ElementKind::HorizontalGrid | ElementKind::MessageArea
+            ) {
                 return Err(UiError(format!(
-                    "\"overflow\" and \"scroll_anchor\" are only meaningful on Box and HorizontalGrid (ui element {id})"
+                    "\"overflow\" and \"scroll_anchor\" are only meaningful on Box, HorizontalGrid and MessageArea (ui element {id})"
                 )));
             }
             if raw.kind == property::OVERFLOW {
@@ -1402,6 +1605,58 @@ fn apply_raw(view: &mut View, kind: ElementKind, id: UiId, raw: &Raw) -> Result<
         k => return Err(UiError(format!("unknown ui property: {k}"))),
     }
     Ok(())
+}
+
+#[cfg(test)]
+impl UiTree {
+    /// テスト用: 要素を作り、種類ごとに要る property (`required_properties`) を std の既定と同じ値で埋める。
+    /// 受け継ぐもの・auto・文字の色はキーワードの値、Window の文字の書式は 1.6 vw・400・黒・左・1.2・切る。
+    pub(crate) fn create_filled(&mut self, id: UiId, kind: i32) {
+        self.create(id, kind).unwrap();
+        self.fill_required(id);
+    }
+
+    /// テスト用: 作ってある要素の、種類ごとに要る property を埋める (`create_filled`)。
+    pub(crate) fn fill_required(&mut self, id: UiId) {
+        use property::*;
+        let kind = self.node(id).unwrap().kind;
+        let mut no_images = |_: &str| Err(String::new());
+        for p in required_properties(kind) {
+            let keyword =
+                keyword_property(p) && !(kind == ElementKind::Window && inherited_property(p));
+            let (u, f, s) = if keyword {
+                ([0; 4], 0.0, None)
+            } else {
+                match p {
+                    OPACITY | SCALE => ([0; 4], 1.0, None),
+                    ALIGN => ([3, 0, 0, 0], 0.0, None),
+                    COLUMN => ([1, 0, 0, 0], 0.0, None),
+                    TEXT_SIZE => ([0; 4], 1.6, None),
+                    TEXT_WEIGHT => ([400, 0, 0, 0], 0.0, None),
+                    TEXT_COLOR => ([0, 0, 0, 255], 0.0, None),
+                    TEXT_FONT => ([0; 4], 0.0, Some(String::new())),
+                    LINE_HEIGHT => ([0; 4], 1.2, None),
+                    _ => ([0; 4], 0.0, None),
+                }
+            };
+            let i = if keyword { [KEYWORD, 0] } else { [0, 0] };
+            self.set_property(id, 0, p, u, i, f, s, &mut no_images)
+                .unwrap();
+        }
+        if required_corners(kind) {
+            self.set_property(
+                id,
+                0,
+                CORNER_RADIUS,
+                [0; 4],
+                [0, 0],
+                0.0,
+                None,
+                &mut no_images,
+            )
+            .unwrap();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1476,7 +1731,7 @@ mod tests {
             (7, 1),
             (8, 2),
         ] {
-            t.create(id, kind).unwrap();
+            t.create_filled(id, kind);
         }
         t.push_child(4, 5).unwrap();
         t.push_child(4, 6).unwrap();
@@ -1486,6 +1741,60 @@ mod tests {
         t.push_child(2, 7).unwrap();
         t.push_child(1, 2).unwrap();
         t
+    }
+
+    #[test]
+    fn elements_without_every_property_cannot_be_placed() {
+        let mut t = UiTree::default();
+        t.create_filled(1, 2);
+        // 子に property が 1 つも無い。
+        t.create(2, 2).unwrap();
+        let err = t.push_child(1, 2).unwrap_err().0;
+        assert!(
+            err.contains("width") && err.contains("text_font") && err.contains("corner_radius"),
+            "{err}"
+        );
+        t.fill_required(2);
+        t.push_child(1, 2).unwrap();
+        // 角丸は角ごとに見る (左上だけでは足りない)。
+        t.create(3, 7).unwrap();
+        t.fill_required(3);
+        t.set(3, property::CORNER_RADIUS, [0, 1, 0, 0], [0, 0], 0.0)
+            .unwrap();
+        t.push_child(1, 3).unwrap();
+        let mut t = UiTree::default();
+        t.create(1, 0).unwrap();
+        t.create_filled(2, 10);
+        let err = t.push_child(1, 2).unwrap_err().0;
+        assert!(err.contains("Window") && err.contains("text_size"), "{err}");
+    }
+
+    #[test]
+    fn keyword_values_mean_auto_inherit_and_the_text_color() {
+        let mut t = sample();
+        // Window は受け継げない。受け継がない property はキーワードの値を取れない。
+        assert!(
+            t.set(1, property::TEXT_SIZE, [0; 4], [property::KEYWORD, 0], 0.0)
+                .is_err()
+        );
+        assert!(
+            t.set(8, property::OPACITY, [0; 4], [property::KEYWORD, 0], 0.0)
+                .is_err()
+        );
+        assert!(t.set(8, property::WIDTH, [0; 4], [2, 0], 0.0).is_err());
+        // 文字の色は Window から受け継ぐ。枠の色はキーワードなら文字の色。
+        t.set(1, property::TEXT_COLOR, [10, 20, 30, 255], [0, 0], 0.0)
+            .unwrap();
+        assert_eq!(
+            t.node_view(8).unwrap().border_color,
+            Color::rgba(10, 20, 30, 255)
+        );
+        t.set(8, property::WIDTH, [1, 0, 0, 0], [0, 0], 30.0)
+            .unwrap();
+        assert_eq!(t.nodes[&8].view.style.width, Some(UiSize::Vh(30.0)));
+        t.set(8, property::WIDTH, [0; 4], [property::KEYWORD, 0], 0.0)
+            .unwrap();
+        assert_eq!(t.nodes[&8].view.style.width, None);
     }
 
     #[test]
@@ -1499,9 +1808,9 @@ mod tests {
     #[test]
     fn box_holds_children_in_a_direction() {
         let mut t = sample();
-        t.create(30, 2).unwrap();
-        t.create(31, 2).unwrap();
-        t.create(32, 2).unwrap();
+        t.create_filled(30, 2);
+        t.create_filled(31, 2);
+        t.create_filled(32, 2);
         t.push_child(30, 31).unwrap();
         t.push_child(30, 32).unwrap();
         assert_eq!(t.nodes[&30].children, vec![31, 32]);
@@ -1519,8 +1828,8 @@ mod tests {
     #[test]
     fn leaf_elements_drop_pushed_children() {
         let mut t = sample();
-        t.create(30, 7).unwrap(); // Image
-        t.create(31, 2).unwrap();
+        t.create_filled(30, 7); // Image
+        t.create_filled(31, 2);
         t.push_child(30, 31).unwrap();
         assert!(t.nodes[&30].children.is_empty());
         assert!(!t.nodes.contains_key(&31));
@@ -1529,7 +1838,7 @@ mod tests {
     #[test]
     fn canvas_cannot_be_placed_twice() {
         let mut t = sample();
-        t.create(30, 2).unwrap();
+        t.create_filled(30, 2);
         assert!(t.push_child(30, 5).is_err());
     }
 
@@ -1619,7 +1928,7 @@ mod tests {
         );
         let view = t.node_view(8).unwrap();
         assert_eq!(view.border, Some(UiSize::Vw(1.0)));
-        // 枠線の色の既定は文字の色。角丸の percent は 0。
+        // 枠線の色はキーワードの値なら文字の色。角丸の percent は 0。
         assert_eq!(view.border_color, Color::rgba(255, 0, 0, 255));
         let zero = Some(UiSize::Vw(0.0));
         let three = Some(UiSize::Vh(3.0));
@@ -1772,7 +2081,7 @@ mod tests {
     }
 
     #[test]
-    fn unset_values_fall_back_and_bad_states_are_rejected() {
+    fn state_values_fall_back_to_the_normal_value_and_bad_states_are_rejected() {
         let mut t = sample();
         set_in(
             &mut t,
@@ -1788,7 +2097,7 @@ mod tests {
             Color::rgba(255, 0, 0, 255)
         );
         t.set_pointer_targets(None, None);
-        // 設定していなければ文字の色 (既定は黒)。
+        // hover の値が外れれば、ふつうの値 (キーワード = 文字の色。Window の黒を受け継ぐ)。
         assert_eq!(t.node_view(8).unwrap().border_color, Color::BLACK);
         // 状態で変えられない property・ランタイムが付ける状態は弾く。
         assert!(
@@ -1823,7 +2132,7 @@ mod tests {
     #[test]
     fn focus_is_unique_and_dropped_with_the_element() {
         let mut t = sample();
-        t.create(30, 2).unwrap();
+        t.create_filled(30, 2);
         t.push_child(7, 30).unwrap();
         t.set_state(8, state::FOCUS, true).unwrap();
         t.set_state(30, state::FOCUS, true).unwrap();
@@ -1886,7 +2195,7 @@ mod tests {
     #[test]
     fn opacity_and_scale_animate_from_their_defaults_but_not_before_display() {
         let mut t = sample();
-        t.create(30, 2).unwrap();
+        t.create_filled(30, 2);
         set_in(&mut t, 30, state::HOVER, property::SCALE, [0; 4], 2.0);
         set_in(
             &mut t,
