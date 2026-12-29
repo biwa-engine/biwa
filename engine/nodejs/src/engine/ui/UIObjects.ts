@@ -980,11 +980,14 @@ function createDom(kind: number): HTMLElement {
         position: "relative",
       });
     case ElementKind.MessageArea:
-      // 中に Message Window (`TextBox`) を入れ、TextBox が padding の内側を埋める。
+      // 中に Message Window (`TextBox`) を 1 つ入れる縦の flex の箱。TextBox (本文の塊) を `align` で横に、
+      // `justify` で縦に置く (縦は TextBox の auto margin で置く。はみ出したら上に寄る。ネイティブと同じ)。
       // 大きさ・背景・余白は property が決める。padding を足しても
       // width / height で決めた枠の大きさが変わらないよう border-box にする。
       return styled(document.createElement("div"), {
         position: "relative",
+        display: "flex",
+        flexDirection: "column",
         boxSizing: "border-box",
       });
     default:
@@ -1083,6 +1086,11 @@ function applyNumericProperty(
         console.error(`[biwa] "justify" ${valU1} is not meaningful on ui element ${node.id}`);
         return;
       }
+      if (node.kind === ElementKind.MessageArea) {
+        // 子が 1 つの justify-content と同じ置き方を、はみ出したときに上に寄る auto margin で行う。
+        if (node.textBox !== null) placeMessageBlock(node.textBox.element, valU1);
+        return;
+      }
       node.dom.style.justifyContent = value;
       return;
     }
@@ -1118,8 +1126,14 @@ function applyNumericProperty(
       return;
     case PropertyKind.Overflow:
     case PropertyKind.ScrollAnchor: {
-      if (node.kind !== ElementKind.Box && node.kind !== ElementKind.HorizontalGrid) {
-        console.error(`[biwa] "overflow" and "scroll_anchor" are only meaningful on Box and HorizontalGrid (ui element ${node.id})`);
+      if (
+        node.kind !== ElementKind.Box &&
+        node.kind !== ElementKind.HorizontalGrid &&
+        node.kind !== ElementKind.MessageArea
+      ) {
+        console.error(
+          `[biwa] "overflow" and "scroll_anchor" are only meaningful on Box, HorizontalGrid and MessageArea (ui element ${node.id})`,
+        );
         return;
       }
       if (kind === PropertyKind.Overflow) setOverflow(node.dom, valU1);
@@ -1143,7 +1157,17 @@ const ALIGN_VALUES = ["flex-start", "center", "flex-end", "stretch"];
 const JUSTIFY_VALUES = ["flex-start", "center", "flex-end", "space-between", "space-around", "space-evenly"];
 
 function isFlexContainer(node: UiNode): boolean {
-  return node.kind === ElementKind.Box;
+  return node.kind === ElementKind.Box || node.kind === ElementKind.MessageArea;
+}
+
+/**
+ * MessageArea の本文の塊 (`TextBox`) を縦に置く (`justify` の値)。子が 1 つなので between は始め、
+ * around・evenly は中央と同じ。auto margin は余りが無ければ 0 になるので、はみ出した本文は上から出る。
+ */
+function placeMessageBlock(el: HTMLElement, justify: number): void {
+  const center = justify === 1 || justify === 4 || justify === 5;
+  el.style.marginTop = center || justify === 2 ? "auto" : "";
+  el.style.marginBottom = center ? "auto" : "";
 }
 
 /** 枠線の太さ・角丸。percent は受け付けない (0 にする。ネイティブと同じ)。 */

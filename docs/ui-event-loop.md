@@ -118,16 +118,16 @@ CSS と同じ名前と意味で、Web とネイティブで揃えてある。
 
 | ビルダー | 付けられる要素 | |
 |---|---|---|
-| `text_align(TextAlign::Left / Center / Right)` | Box・Link・Horizontal・Vertical・HorizontalGrid | 子に受け継ぐ |
-| `line_height(倍率)` | 同上 | 文字の大きさに対する倍率。子に受け継ぐ。既定は 1.2 (MessageArea も同じ。どのフォントでも同じ高さにするため、CSS の normal ではない) |
-| `align(Align::Start / Center / End / Stretch)` | Box・Link・Horizontal・Vertical | 中身の交差軸の揃え。既定は Stretch |
-| `justify(Justify::Start / Center / End / SpaceBetween / SpaceAround / SpaceEvenly)` | Box・Link・Horizontal・Vertical | 中身の主軸の並べ方。既定は Start (Box は縦に並べるので、`Center` で縦の中央) |
-| `border_width(大きさ)` / `border_color(色)` | Box・Link・Horizontal・Vertical・HorizontalGrid・Image | 実線。太さは箱の外側に足す。色の既定は文字の色。percent は使えない (0) |
+| `text_align(TextAlign::Left / Center / Right)` | Box・Link・Horizontal・Vertical・HorizontalGrid・MessageArea | 子に受け継ぐ。MessageArea では本文の行の揃え |
+| `line_height(倍率)` | 同上 (MessageArea を含む) | 文字の大きさに対する倍率。子に受け継ぐ。既定は 1.2 (MessageArea も同じ。どのフォントでも同じ高さにするため、CSS の normal ではない) |
+| `align(Align::Start / Center / End / Stretch)` | Box・Link・Horizontal・Vertical・MessageArea | 中身の交差軸の揃え。既定は Stretch。MessageArea では本文の塊の横の置き方 (Stretch 以外では塊をいちばん長い行の幅に縮める) |
+| `justify(Justify::Start / Center / End / SpaceBetween / SpaceAround / SpaceEvenly)` | Box・Link・Horizontal・Vertical・MessageArea | 中身の主軸の並べ方。既定は Start (Box は縦に並べるので、`Center` で縦の中央)。MessageArea では本文の塊の縦の置き方で、本文が箱より高ければ上から置く (CSS の auto margin と同じ) |
+| `border_width(大きさ)` / `border_color(色)` | Box・Link・Horizontal・Vertical・HorizontalGrid・Image・MessageArea | 実線。太さは箱の外側に足す。色の既定は文字の色。percent は使えない (0) |
 | `corner_radius(大きさ)` | 同上 | すべての角。percent は使えない (0)。背景画像も角丸で切る |
 | `corner_radius_top_left` / `_top_right` / `_bottom_right` / `_bottom_left` | 同上 | 角ごと (`corner_radius` より勝つ) |
 | `text_overflow(TextOverflow::Hidden / Visible)` | Box・Link・Horizontal・Vertical・HorizontalGrid | はみ出した文字を切るか (既定は Hidden)。その要素の文字だけで、子要素は切らない (CSS の `text-overflow` と同じ役割分担。子要素は `overflow`)。子に受け継ぐ |
-| `opacity(0〜1)` / `scale(倍率)` (ABI 10) | Box・Link・Horizontal・Vertical・HorizontalGrid・Image | 子も含めて薄くする・拡大する (CSS の `opacity` / `scale`)。拡大は中央を中心にし、レイアウトは変えない |
-| `overflow(Overflow::Visible / Hidden / Scroll)` (ABI 11) | Box・Horizontal・Vertical・HorizontalGrid | はみ出した子の扱い (既定は Visible)。Hidden は padding box の外を切る。Scroll は縦にスクロールする (横は切る)。高さを決めておく |
+| `opacity(0〜1)` / `scale(倍率)` (ABI 10) | Box・Link・Horizontal・Vertical・HorizontalGrid・Image・MessageArea | 子も含めて薄くする・拡大する (CSS の `opacity` / `scale`)。拡大は中央を中心にし、レイアウトは変えない |
+| `overflow(Overflow::Visible / Hidden / Scroll)` (ABI 11) | Box・Horizontal・Vertical・HorizontalGrid・MessageArea | はみ出した子の扱い (既定は Visible。MessageArea では本文)。Hidden は padding box の外を切る。Scroll は縦にスクロールする (横は切る)。高さを決めておく |
 | `scroll_anchor(ScrollAnchor::Start / End)` (ABI 11) | 同上 | スクロールするときに見せるところ (既定は Start)。End は、見えるようになったときと、いちばん下にいる間に中身が変わったときに、いちばん下を見せる (新しいものを下に足す一覧向け) |
 
 - **percent の大きさは CSS と同じ**である。width と、margin / padding の**左右も上下も**親の**幅**に対する割合、
@@ -139,6 +139,9 @@ CSS と同じ名前と意味で、Web とネイティブで揃えてある。
 - `Visibility`: `Visible` / `Hidden` (描かず押せないが場所は占める) / `Collapsed` (場所も取らない)。
 - 当たり判定は、いちばん手前に描かれた要素 (描く順で最後。親の後に子、先に積んだ子の後に後から積んだ子)。
   `overflow` が Visible でない要素の子は、その padding box の外では当たらない。
+- **MessageArea** は Box と同じく大きさ・余白・背景・枠線・角丸・不透明度・拡大・状態ごとの見た目・`on_hover`・`on_load` を持てる。
+  文字の大きさ・色・太さ (`Config` と Content API が決める)・`text`・子・押したときの関数 (`on_click`・`disabled`。本文の上を押すと
+  scene が進む) は持たない。
 - **スクロール** (`Overflow::Scroll`):
   - ポインタを乗せてホイールを回すと、その下のスクロールできるいちばん内側の箱 (中身がはみ出しているもの) がスクロールする。
     1 ノッチで 48 px (論理ピクセル)。そのホイールはゲームには渡さない (イベントにならない)。スクロールできる箱が無ければ、今までどおり
@@ -156,7 +159,9 @@ CSS と同じ名前と意味で、Web とネイティブで揃えてある。
   Box は flex の箱で、子をいくつでも持ち、`direction` (26: 0 = column (既定)、1 = row) で並べる向きを決める
   (ABI 8 で Horizontal (4)・Vertical (5) を Box にまとめた。std の Horizontal / Vertical は向きを決めた Box を作る)。
 - property `visibility` (18): `u1` が 0 なら visible、1 なら hidden (描かず当たらないが場所は占める)、2 なら collapsed (場所も取らない)。
-- property `overflow` (31。ABI 11): `u1` が 0 なら visible、1 なら hidden、2 なら scroll。Box・HorizontalGrid だけ。
-- property `scroll_anchor` (32。ABI 11): `u1` が 0 なら start、1 なら end。Box・HorizontalGrid だけ。
+- property `overflow` (31。ABI 11): `u1` が 0 なら visible、1 なら hidden、2 なら scroll。Box・HorizontalGrid・MessageArea だけ
+  (MessageArea は本文を切る・スクロールする。範囲は本文の高さから padding の内側の高さを引いたもの)。
+- property `scroll_anchor` (32。ABI 11): `u1` が 0 なら start、1 なら end。Box・HorizontalGrid・MessageArea だけ。
+- MessageArea の本文の塊は `align` (20) で横に、`justify` (21) で縦に置き、`text_align` (19) で行を揃える。
 - スクロールの位置はランタイムが持つ (ホイールで動かし、`scroll_anchor` で寄せる)。ホイールでスクロールしたら `Wheel` イベントは出さない。
 - イベントは `events.md`。

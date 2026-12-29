@@ -22,14 +22,15 @@ use crate::expr::{Expr, Op};
 use crate::font::{FontStack, SharedFontStack};
 use crate::geometry::{Color, Rect, Viewport};
 use crate::image::{ImageHandle, ImageRequest, normalize_asset_path};
-use crate::layout::{LayoutBox, LayoutTree, Layouter, Overflow};
+use crate::layout::{Align, Justify, LayoutBox, LayoutTree, Layouter, Overflow};
 use crate::message::{Fragment, MessageContent, SizeUnit};
 use crate::sound::{AudioCommand, Mixer, SoundHandle, SoundRequest};
 use crate::syscall::{Syscall, UiId};
 use crate::text::{
-    DEFAULT_FONT_SIZE, ParagraphStyle, ShapedText, TextAlign, TextShaper, TextSpan, TextStyle,
+    DEFAULT_FONT_SIZE, LineHeight, ParagraphStyle, ShapedText, TextAlign, TextShaper, TextSpan,
+    TextStyle,
 };
-use crate::ui::{Background, ElementKind, LayoutSlot, ScrollAnchor, UiError, UiTree};
+use crate::ui::{Background, ElementKind, LayoutSlot, NodeView, ScrollAnchor, UiError, UiTree};
 
 /// Message Window の文字の行の高さ (文字の大きさに対する倍率)。TypeScript 版の `line-height: 1.8` と揃える。
 
@@ -54,6 +55,8 @@ struct ShapeCache {
     generation: u64,
     width: u32,
     scale: u32,
+    align: TextAlign,
+    line_height: LineHeight,
     shaped: ShapedText,
 }
 
@@ -1548,7 +1551,9 @@ impl Engine {
                     }
                     ElementKind::MessageArea => self.draw_message_area(
                         id,
-                        scaled(xf.rect(b.content), viewport.scale),
+                        &view,
+                        xf.rect(b.content),
+                        xf.rect(b.padding_box),
                         viewport,
                         xf.k,
                         shaper,
@@ -1560,7 +1565,8 @@ impl Engine {
                 let hit = self.clipped_logical(xf.rect(b.frame));
                 self.hits.push((id, hit));
                 // はみ出した子を切る・スクロールする (padding box の外を切る)。
-                if view.overflow != Overflow::Visible {
+                // MessageArea は子を持たず、本文の切り取りとスクロールは `draw_message_area` が行う。
+                if view.overflow != Overflow::Visible && view.kind != ElementKind::MessageArea {
                     let area = xf.rect(b.padding_box);
                     self.push_clip(scaled(area, viewport.scale), out);
                     if view.overflow == Overflow::Scroll {
@@ -1789,11 +1795,19 @@ impl Engine {
         }
     }
 
-    /// Message Window を `area` (MessageArea の padding の内側。物理ピクセル) に描く。
+    /// Message Window を MessageArea の中に描く。`content` と `padding_box` は MessageArea の箱 (拡大を当てた論理ピクセル)。
+    ///
+    /// - 本文は `content` の幅で折り返し、`text_align` (受け継ぐ) で行を揃える。
+    /// - 本文の塊は `align` (横。stretch なら幅いっぱい) と `justify` (縦) で置く。はみ出すときは始め (上) に寄せる
+    ///   (CSS の auto margin と同じ。Web 版はそれで置く)。
+    /// - `overflow` が hidden なら padding box の外を切り、scroll なら加えて縦にスクロールする (`scroll_anchor` も効く)。
+    #[allow(clippy::too_many_arguments)]
     fn draw_message_area(
         &mut self,
         id: UiId,
-        area: Rect,
+        view: &NodeView,
+        content_box: Rect,
+        padding_box: Rect,
         viewport: Viewport,
         zoom: f32,
         shaper: &mut dyn TextShaper,
@@ -1802,17 +1816,22 @@ impl Engine {
         let Some(content) = self.contents.get(&id) else {
             return;
         };
+        let area = scaled(content_box, viewport.scale);
         // 拡大の中にあれば、文字もその倍率で描く。
         let s = viewport.scale * zoom;
+        let align = self.ui.text_align(id);
+        let line_height = self.ui.line_height(id);
         let fresh = self.message_shapes.get(&id).is_some_and(|c| {
             c.generation == content.generation()
                 && c.width == area.width.to_bits()
                 && c.scale == s.to_bits()
+                && c.align == align
+                && c.line_height == line_height
         });
         if !fresh {
             // 断片がフォントを指定していなければ MessageArea (とその祖先) のものを受け継ぐ。
             let inherited = self.ui.font(id);
-            let spans: Vec<TextSpan> = content
+            let mut spans: Vec<TextSpan> = content
                 .fragments()
                 .map(|f| TextSpan {
                     text: f.text.clone(),
@@ -1824,12 +1843,19 @@ impl Engine {
                     },
                 })
                 .collect();
+            // 末尾の改行 1 つは空の行を作らない (CSS の `white-space: pre-wrap` と同じ。Web 版と揃える)。
+            // 本文の塊の高さ (縦の置き方とスクロールの範囲) に効く。前の文字の位置は変わらない。
+            if let Some(last) = spans.iter_mut().rev().find(|span| !span.text.is_empty())
+                && last.text.ends_with('\n')
+            {
+                last.text.pop();
+            }
             let shaped = shaper.shape(
                 &spans,
                 ParagraphStyle {
                     max_width: area.width,
-                    line_height: self.ui.line_height(id),
-                    align: TextAlign::Left,
+                    line_height,
+                    align,
                     base_size: DEFAULT_FONT_SIZE * s,
                 },
             );
@@ -1839,21 +1865,68 @@ impl Engine {
                     generation: content.generation(),
                     width: area.width.to_bits(),
                     scale: s.to_bits(),
+                    align,
+                    line_height,
                     shaped,
                 },
             );
         }
-        for glyph in &self.message_shapes[&id].shaped.glyphs {
+        let shaped = &self.message_shapes[&id].shaped;
+        let (text_w, text_h) = (shaped.width, shaped.height);
+        // 横: 行は `area` の幅の中で `text_align` に揃えてある。塊を幅 `text_w` に縮めて `align` で置いたときとの差だけずらす。
+        let dx = match view.align {
+            None | Some(Align::Stretch) => 0.0,
+            Some(a) => {
+                let place = match a {
+                    Align::Start | Align::Stretch => 0.0,
+                    Align::Center => 0.5,
+                    Align::End => 1.0,
+                };
+                let line = match align {
+                    TextAlign::Left => 0.0,
+                    TextAlign::Center => 0.5,
+                    TextAlign::Right => 1.0,
+                };
+                (area.width - text_w).max(0.0) * (place - line)
+            }
+        };
+        // 縦: 子が 1 つの flex の `justify-content` と同じ (between は始め、around・evenly は中央)。
+        let place = match view.justify {
+            None | Some(Justify::Start) | Some(Justify::SpaceBetween) => 0.0,
+            Some(Justify::Center) | Some(Justify::SpaceAround) | Some(Justify::SpaceEvenly) => 0.5,
+            Some(Justify::End) => 1.0,
+        };
+        let mut dy = (area.height - text_h).max(0.0) * place;
+        let clip = view.overflow != Overflow::Visible;
+        if clip {
+            self.push_clip(scaled(padding_box, viewport.scale), out);
+        }
+        let mut scroll = None;
+        if view.overflow == Overflow::Scroll {
+            // 範囲と位置は拡大する前の論理ピクセル (Box の子のスクロールと同じ)。
+            let range = ((text_h - area.height) / s).max(0.0);
+            let offset = self.update_scroll(id, view.scroll_anchor, range, padding_box);
+            dy -= offset * s;
+            scroll = Some((offset, range));
+        }
+        let (content, shaped) = (&self.contents[&id], &self.message_shapes[&id].shaped);
+        for glyph in &shaped.glyphs {
             // まだ出ていない文字は描かない (場所は整形で取ってあるので行は動かない)。
             if glyph.char_index >= content.revealed(glyph.span) {
                 continue;
             }
             out.push(DrawItem::Glyph {
                 key: glyph.key,
-                x: area.x + glyph.x,
-                y: area.y + glyph.y,
+                x: area.x + dx + glyph.x,
+                y: area.y + dy + glyph.y,
                 color: glyph.color,
             });
+        }
+        if let Some((offset, range)) = scroll {
+            self.draw_scrollbar(padding_box, offset, range, zoom, viewport, out);
+        }
+        if clip {
+            self.pop_clip(out);
         }
     }
 
@@ -2126,6 +2199,127 @@ mod tests {
             }
         );
         assert!(matches!(list.items[3], DrawItem::Glyph { .. }));
+    }
+
+    /// 1 行目の最初の文字の位置。
+    fn first_glyph(list: &DrawList) -> (f32, f32) {
+        list.items
+            .iter()
+            .find_map(|i| match i {
+                DrawItem::Glyph { x, y, .. } => Some((*x, *y)),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn message_area_places_its_text_by_align_and_justify() {
+        let mut e = engine_with_scene();
+        push(&mut e, "ab", 0.0);
+        e.apply(Syscall::MessageFlush { ui: 4 }).unwrap();
+        e.update(0.0);
+        let vp = Viewport::new(1280.0, 720.0, 1.0);
+        // 既定は左上 (幅いっぱいに折り返す)。
+        assert_eq!(first_glyph(&e.frame(vp, &mut Mono, &mut Full)), (0.0, 10.0));
+        // 塊 (幅 100・高さ 20) を横の中央・縦の下に置く。
+        set(&mut e, 4, 20, 1);
+        set(&mut e, 4, 21, 2);
+        assert_eq!(
+            first_glyph(&e.frame(vp, &mut Mono, &mut Full)),
+            (590.0, 710.0)
+        );
+        // 行は幅いっぱいの中で揃えてあるので (`Centered`)、塊を縮めたときとの差だけずらす。
+        // 揃えが変わったら整形し直す (前の整形を使い回せば 590 + 590 になる)。
+        set(&mut e, 4, 19, 1);
+        assert_eq!(
+            first_glyph(&e.frame(vp, &mut Centered, &mut Full)),
+            (590.0, 710.0)
+        );
+    }
+
+    #[test]
+    fn message_area_text_taller_than_the_box_starts_at_the_top() {
+        let mut e = engine_with_scene();
+        push(&mut e, "ab", 0.0);
+        e.apply(Syscall::MessageFlush { ui: 4 }).unwrap();
+        e.update(0.0);
+        set(&mut e, 4, 21, 1);
+        let list = e.frame(Viewport::new(1280.0, 720.0, 1.0), &mut Tall, &mut Full);
+        assert_eq!(first_glyph(&list), (0.0, 10.0));
+    }
+
+    #[test]
+    fn message_area_clips_and_scrolls_its_text() {
+        let mut e = engine_with_scene();
+        push(&mut e, "ab", 0.0);
+        e.apply(Syscall::MessageFlush { ui: 4 }).unwrap();
+        e.update(0.0);
+        let vp = Viewport::new(1280.0, 720.0, 1.0);
+        let full = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        set(&mut e, 4, 31, 1);
+        let list = e.frame(vp, &mut Tall, &mut Full);
+        assert!(list.items.contains(&DrawItem::Clip(Some(full))));
+        assert!(!e.scrolls.contains_key(&4));
+        // スクロール: 範囲は本文の高さ (1000) から箱の高さを引いた分。end なら最新 (下) を見せる。
+        set(&mut e, 4, 31, 2);
+        set(&mut e, 4, 32, 1);
+        let list = e.frame(vp, &mut Tall, &mut Full);
+        assert_eq!(e.scrolls[&4].range, 280.0);
+        assert_eq!(first_glyph(&list), (0.0, 10.0 - 280.0));
+        // ホイールで動き、そのホイールは std に渡さない。
+        e.pointer_move(100.0, 100.0);
+        e.wheel(-1, 0);
+        e.update(1000.0);
+        let list = e.frame(vp, &mut Tall, &mut Full);
+        assert_eq!(first_glyph(&list).1, 10.0 - 280.0 + WHEEL_STEP);
+        assert!(e.queue.iter().all(|ev| ev.kind != event::kind::WHEEL));
+    }
+
+    #[test]
+    fn message_area_does_not_shape_a_trailing_newline_as_an_empty_line() {
+        let mut e = engine_with_scene();
+        push(&mut e, "ab\n", 0.0);
+        push(&mut e, "", 0.0);
+        e.apply(Syscall::MessageFlush { ui: 4 }).unwrap();
+        e.update(0.0);
+        let mut rec = Recording(Vec::new());
+        e.frame(Viewport::new(1280.0, 720.0, 1.0), &mut rec, &mut Full);
+        assert_eq!(rec.0, vec!["ab".to_string(), String::new()]);
+    }
+
+    /// 渡された断片の文字を覚える整形。
+    struct Recording(Vec<String>);
+
+    impl TextShaper for Recording {
+        fn shape(&mut self, spans: &[TextSpan], p: ParagraphStyle) -> ShapedText {
+            self.0 = spans.iter().map(|s| s.text.clone()).collect();
+            Mono.shape(spans, p)
+        }
+    }
+
+    /// 行を幅の中で中央に揃える整形 (幅 100 の塊)。
+    struct Centered;
+
+    impl TextShaper for Centered {
+        fn shape(&mut self, spans: &[TextSpan], p: ParagraphStyle) -> ShapedText {
+            let mut t = Mono.shape(spans, p);
+            for g in &mut t.glyphs {
+                g.x += (p.max_width - t.width) / 2.0;
+            }
+            t
+        }
+    }
+
+    /// 高さ 1000 の段落になる整形。
+    struct Tall;
+
+    impl TextShaper for Tall {
+        fn shape(&mut self, spans: &[TextSpan], p: ParagraphStyle) -> ShapedText {
+            ShapedText {
+                height: 1000.0,
+                ..Mono.shape(spans, p)
+            }
+        }
     }
 
     /// Hover (9) を除くすべて。

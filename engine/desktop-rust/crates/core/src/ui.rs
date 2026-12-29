@@ -600,6 +600,9 @@ pub struct NodeView {
     pub overflow: Overflow,
     /// スクロールの寄せ方 (`overflow` が scroll のとき)。
     pub scroll_anchor: ScrollAnchor,
+    /// 中身の交差軸の揃え・主軸の並べ方 (None なら stretch・start)。MessageArea は本文の塊をこれで置く。
+    pub align: Option<Align>,
+    pub justify: Option<Justify>,
 }
 
 /// レイアウト用の木の、ノード 1 つが何を表すか。
@@ -1001,6 +1004,8 @@ impl UiTree {
             scale: n.view.scale,
             overflow: n.view.style.overflow,
             scroll_anchor: n.view.scroll_anchor,
+            align: n.view.style.align,
+            justify: n.view.style.justify,
         })
     }
 
@@ -1115,6 +1120,19 @@ impl UiTree {
             cur = n.parent;
         }
         DEFAULT_LINE_HEIGHT
+    }
+
+    /// 文字の揃え (自分か祖先に設定されたもの。無ければ左)。MessageArea の文章に使う。
+    pub fn text_align(&self, id: UiId) -> TextAlign {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let Some(n) = self.nodes.get(&c) else { break };
+            if let Some(a) = n.view.text_props.align {
+                return a;
+            }
+            cur = n.parent;
+        }
+        TextAlign::Left
     }
 
     /// フォントの候補の列 (自分か祖先に設定されたもの。無ければ `None` = エンジンの既定)。
@@ -1353,9 +1371,12 @@ fn apply_raw(view: &mut View, kind: ElementKind, id: UiId, raw: &Raw) -> Result<
         property::OPACITY => view.opacity = f.clamp(0.0, 1.0),
         property::SCALE => view.scale = f.max(0.0),
         property::OVERFLOW | property::SCROLL_ANCHOR => {
-            if !matches!(kind, ElementKind::Box | ElementKind::HorizontalGrid) {
+            if !matches!(
+                kind,
+                ElementKind::Box | ElementKind::HorizontalGrid | ElementKind::MessageArea
+            ) {
                 return Err(UiError(format!(
-                    "\"overflow\" and \"scroll_anchor\" are only meaningful on Box and HorizontalGrid (ui element {id})"
+                    "\"overflow\" and \"scroll_anchor\" are only meaningful on Box, HorizontalGrid and MessageArea (ui element {id})"
                 )));
             }
             if raw.kind == property::OVERFLOW {

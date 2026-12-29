@@ -207,6 +207,8 @@ fn main() -> Window[S] {
 - `MessageArea`
   Content API によりノベル表現を出力可能な Element.
   通常、ゲーム進行中は1つのMessageAreaが存在し、scene内のノベル表現は Content API を介してそこに行われる。
+  枠 (大きさ・余白・背景・枠線・角丸・状態ごとの見た目) は Box と同じ property で、本文の置き方は `text_align`・`align`・`justify`、
+  はみ出しは `overflow` で決める (`ui-event-loop.md` の見た目の property)。
 
 ### Layout Element
 

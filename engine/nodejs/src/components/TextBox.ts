@@ -74,10 +74,10 @@ export class TextBox {
   private waitingFonts = 0;
 
   /**
-   * 親 (UI Element `MessageArea` の DOM) の内側 (padding の内側) を埋める。
+   * 親 (UI Element `MessageArea` の DOM) の padding の内側に置かれる本文の塊。
    *
-   * 位置・大きさ・背景・余白は `MessageArea` の property (width / padding /
-   * background_color ...) が決める。TextBox 自身は枠の見た目を持たない。
+   * 位置・大きさ・背景・余白・揃え・はみ出しは `MessageArea` の property (width / padding /
+   * background_color / align / justify / overflow ...) が決める。TextBox 自身は枠の見た目を持たない。
    * 絶対配置にしないのは、親の padding を効かせるためである。
    */
   /** MessageArea (とその祖先) の `text_font`。 */
@@ -86,13 +86,14 @@ export class TextBox {
   constructor(inheritedFont: () => FontStack | null = () => null) {
     this.inheritedFont = inheritedFont;
     this.element = document.createElement("div");
+    // 本文の塊。MessageArea (縦の flex の箱) が `align` / `justify` で置き、はみ出しは MessageArea の `overflow` が扱う
+    // (縮めない。はみ出した分はそのまま描くか、MessageArea が切る・スクロールする)。
     this.element.style.cssText = `
-      width: 100%;
-      height: 100%;
+      flex: none;
+      min-width: 0;
       color: #fff;
       font-size: 18px;
       box-sizing: border-box;
-      overflow-y: auto;
     `;
 
     this.textEl = document.createElement("p");
