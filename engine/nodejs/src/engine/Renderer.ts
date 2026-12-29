@@ -37,46 +37,4 @@ export class Renderer {
     `;
     this.ticker.start();
   }
-
-  /**
-   * 読み込み中の画面を出す・外す。早送り (ロード) の間、途中の状態を見せないように host 全体を覆う:
-   * 黒地の中央に白で `Now Loading...`。覆いは入力も受け止める (下の要素を押させない)。
-   *
-   * ネイティブ (`crates/core/src/engine.rs` の `loading_frame`) と同じ見た目にする。
-   */
-  setLoading(on: boolean): void {
-    if (!on) {
-      this.loading?.remove();
-      return;
-    }
-    if (this.loading === undefined) {
-      const el = document.createElement("div");
-      el.textContent = LOADING_TEXT;
-      el.dataset.biwaLoading = "";
-      this.loading = el;
-    }
-    // 文字の大きさは host の高さに対する割合 (ネイティブと同じ)。
-    this.loading.style.cssText = `
-      position: absolute;
-      inset: 0;
-      z-index: 2147483647;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: #000;
-      color: #fff;
-      font-family: sans-serif;
-      font-size: ${this.host.clientHeight * LOADING_TEXT_SIZE}px;
-      white-space: nowrap;
-      user-select: none;
-    `;
-    if (this.loading.parentElement !== this.host) this.host.appendChild(this.loading);
-  }
-
-  private loading: HTMLElement | undefined;
 }
-
-/** 読み込み中の画面の文字。 */
-const LOADING_TEXT = "Now Loading...";
-/** 読み込み中の画面の文字の大きさ (host の高さに対する割合)。 */
-const LOADING_TEXT_SIZE = 0.04;

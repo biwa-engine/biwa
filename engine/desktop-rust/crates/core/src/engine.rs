@@ -108,7 +108,7 @@ pub struct Engine {
     pointer_at: Option<(f32, f32)>,
     /// ポインタの下の一番手前の要素 (hover)。変わったら Hover イベントを出す。
     hover_target: Option<UiId>,
-    /// 早送りモード (`Syscall::SetSkip`)。早送りの間は画面を出さず、読み込み中の画面 ([`Engine::loading_frame`]) を描く。
+    /// 早送りモード (`Syscall::SetSkip`)。
     skip: bool,
     /// Message Window の整形の使い回し (MessageArea ごと)。
     message_shapes: HashMap<UiId, ShapeCache>,
@@ -192,11 +192,6 @@ const SCROLLBAR_GAP: f32 = 2.0;
 
 /// 早送りで 1 度に進める時間 [ms] (約 2.8 時間)。有限の遷移・音・文字送りはこれで終わる。
 const FAST_FORWARD_MS: f32 = 10_000_000.0;
-
-/// 読み込み中の画面 ([`Engine::loading_frame`]) の文字。
-const LOADING_TEXT: &str = "Now Loading...";
-/// 読み込み中の画面の文字の大きさ (画面の高さに対する割合)。
-const LOADING_TEXT_SIZE: f32 = 0.04;
 
 impl Engine {
     pub fn new() -> Self {
@@ -1417,9 +1412,6 @@ impl Engine {
         shaper: &mut dyn TextShaper,
         layouter: &mut dyn Layouter,
     ) -> DrawList {
-        if self.skip {
-            return self.loading_frame(viewport, shaper);
-        }
         self.ensure_layout(viewport, shaper, layouter);
         let mut list = DrawList {
             clear: Color::BLACK,
@@ -1456,40 +1448,6 @@ impl Engine {
             self.update_pointer_states();
         }
         list
-    }
-
-    /// 早送り (ロード) の間に描く画面: 黒地の中央に白で `Now Loading...`。早送りで進む途中の状態は見せない。
-    /// Web 版 (`engine/nodejs/src/engine/Renderer.ts` の `setLoading`) も同じ見た目にする。
-    fn loading_frame(&mut self, viewport: Viewport, shaper: &mut dyn TextShaper) -> DrawList {
-        // 早送りの間は何も押させない (前のフレームの要素に当てない)。
-        self.hits.clear();
-        let size = viewport.height * LOADING_TEXT_SIZE * viewport.scale;
-        let shaped = shaper.shape(
-            &[TextSpan {
-                text: LOADING_TEXT.to_string(),
-                style: TextStyle { size, weight: 400, color: Color::WHITE, family: None },
-            }],
-            ParagraphStyle {
-                max_width: f32::INFINITY,
-                line_height: LineHeight::Normal,
-                align: TextAlign::Left,
-                base_size: size,
-            },
-        );
-        let left = (viewport.width * viewport.scale - shaped.width) / 2.0;
-        let top = (viewport.height * viewport.scale - shaped.height) / 2.0;
-        DrawList {
-            clear: Color::BLACK,
-            items: shaped
-                .glyphs
-                .iter()
-                .map(|g| DrawItem::Glyph { key: g.key, x: left + g.x, y: top + g.y, color: g.color })
-                .collect(),
-            shaders: Vec::new(),
-            uniforms: Vec::new(),
-            geometries: Vec::new(),
-            figures: Vec::new(),
-        }
     }
 
     fn ensure_layout(
@@ -2483,24 +2441,6 @@ mod tests {
                 (event::kind::KEY_UP, 0x16, 0),
             ]
         );
-    }
-
-    #[test]
-    fn skip_mode_draws_only_the_loading_screen() {
-        let mut e = engine_with_scene();
-        let vp = Viewport::new(1280.0, 720.0, 2.0);
-        let normal = e.frame(vp, &mut Mono, &mut Full);
-        e.apply(Syscall::SetSkip { on: true }).unwrap();
-        let list = e.frame(vp, &mut Mono, &mut Full);
-        assert_eq!(list.clear, Color::BLACK);
-        assert_eq!(list.items.len(), LOADING_TEXT.chars().count());
-        // Mono は幅 100・高さ 20 を返す。物理ピクセル (2560x1440) の中央に置く。
-        let DrawItem::Glyph { x, y, color, .. } = list.items[0] else {
-            panic!("the loading screen must be only glyphs");
-        };
-        assert_eq!((x, y, color), (1230.0, 720.0, Color::WHITE));
-        e.apply(Syscall::SetSkip { on: false }).unwrap();
-        assert_eq!(e.frame(vp, &mut Mono, &mut Full).items.len(), normal.items.len());
     }
 
     #[test]
