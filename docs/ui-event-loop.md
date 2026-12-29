@@ -114,18 +114,19 @@ std が Box とイベントで組む。値が変わると `on_change(window, UiE
 
 ## 見た目の property (ABI 8)
 
-CSS と同じ名前と意味で、Web とネイティブで揃えてある。
+CSS と同じ名前と意味で、Web とネイティブで揃えてある。表の「既定」は、設定しないときに std が送る値である
+(ランタイムは既定の値を持たない。下の「既定の値は std が持つ」)。
 
 | ビルダー | 付けられる要素 | |
 |---|---|---|
 | `text_align(TextAlign::Left / Center / Right)` | Box・Link・Horizontal・Vertical・HorizontalGrid・MessageArea | 子に受け継ぐ。MessageArea では本文の行の揃え |
-| `line_height(倍率)` | 同上 (MessageArea を含む) | 文字の大きさに対する倍率。子に受け継ぐ。既定は 1.2 (MessageArea も同じ。どのフォントでも同じ高さにするため、CSS の normal ではない) |
+| `line_height(倍率)` | 同上 (MessageArea を含む) | 文字の大きさに対する倍率。子に受け継ぐ。根 (Window) の既定は 1.2 (どのフォントでも同じ高さにするため、CSS の normal ではない) |
 | `align(Align::Start / Center / End / Stretch)` | Box・Link・Horizontal・Vertical・MessageArea | 中身の交差軸の揃え。既定は Stretch。MessageArea では本文の塊の横の置き方 (Stretch 以外では塊をいちばん長い行の幅に縮める) |
 | `justify(Justify::Start / Center / End / SpaceBetween / SpaceAround / SpaceEvenly)` | Box・Link・Horizontal・Vertical・MessageArea | 中身の主軸の並べ方。既定は Start (Box は縦に並べるので、`Center` で縦の中央)。MessageArea では本文の塊の縦の置き方で、本文が箱より高ければ上から置く (CSS の auto margin と同じ) |
 | `border_width(大きさ)` / `border_color(色)` | Box・Link・Horizontal・Vertical・HorizontalGrid・Image・MessageArea | 実線。太さは箱の外側に足す。色の既定は文字の色。percent は使えない (0) |
 | `corner_radius(大きさ)` | 同上 | すべての角。percent は使えない (0)。背景画像も角丸で切る |
 | `corner_radius_top_left` / `_top_right` / `_bottom_right` / `_bottom_left` | 同上 | 角ごと (`corner_radius` より勝つ) |
-| `text_overflow(TextOverflow::Hidden / Visible)` | Box・Link・Horizontal・Vertical・HorizontalGrid | はみ出した文字を切るか (既定は Hidden)。その要素の文字だけで、子要素は切らない (CSS の `text-overflow` と同じ役割分担。子要素は `overflow`)。子に受け継ぐ |
+| `text_overflow(TextOverflow::Hidden / Visible)` | Box・Link・Horizontal・Vertical・HorizontalGrid | はみ出した文字を切るか (根の既定は Hidden)。その要素の文字だけで、子要素は切らない (CSS の `text-overflow` と同じ役割分担。子要素は `overflow`)。子に受け継ぐ |
 | `opacity(0〜1)` / `scale(倍率)` (ABI 10) | Box・Link・Horizontal・Vertical・HorizontalGrid・Image・MessageArea | 子も含めて薄くする・拡大する (CSS の `opacity` / `scale`)。拡大は中央を中心にし、レイアウトは変えない |
 | `overflow(Overflow::Visible / Hidden / Scroll)` (ABI 11) | Box・Horizontal・Vertical・HorizontalGrid・MessageArea | はみ出した子の扱い (既定は Visible。MessageArea では本文)。Hidden は padding box の外を切る。Scroll は縦にスクロールする (横は切る)。高さを決めておく |
 | `scroll_anchor(ScrollAnchor::Start / End)` (ABI 11) | 同上 | スクロールするときに見せるところ (既定は Start)。End は、見えるようになったときと、いちばん下にいる間に中身が変わったときに、いちばん下を見せる (新しいものを下に足す一覧向け) |
@@ -134,14 +135,28 @@ CSS と同じ名前と意味で、Web とネイティブで揃えてある。
   height は親の高さに対する割合。文字の大きさの percent は親の文字の大きさに対する割合。
   (余白を自分の大きさの割合にしたいときは vw / vh で書く。部品の中で percent の余白を使うと、親の幅で大きさが変わる)
 - **はみ出した文字は既定で切る** (`text_overflow`)。子要素ははみ出しても切らない。
+- **幅・高さ**は大きさ (`UiSize`) か `auto()` (`UiExtent::Auto`。既定)。auto は CSS の `auto` と同じで、縦に並べる親 (Box) の
+  中では幅が親いっぱいに伸び (`align` が `Stretch` のとき)、高さは中身に合わせる。`UiSize` はそのまま渡せる (`width(vw(10.0))`)。
 - **Box は flex の箱**である (CSS の `display: flex` の div)。中身 (文字と子) を縦に並べ、Horizontal は横に並べる同じ箱である。
   block ではないので、子の margin の相殺は起こらない (子の margin はいつも親の中に取られる)。
 - `Visibility`: `Visible` / `Hidden` (描かず押せないが場所は占める) / `Collapsed` (場所も取らない)。
 - 当たり判定は、いちばん手前に描かれた要素 (描く順で最後。親の後に子、先に積んだ子の後に後から積んだ子)。
   `overflow` が Visible でない要素の子は、その padding box の外では当たらない。
+- **既定の値は std が持つ** (ABI 18)。ランタイムは property の既定の値を持たず、std は要素を作るとき (`runtime::ui::ui_create_*`)
+  にその種類で要る property をすべて既定の値で送り、ビルダーで設定した値はその後に送って上書きする (`game/ui.biwa` の `apply_defaults`)。
+  - 箱: 幅・高さは auto、余白・枠・角丸は 0、背景は透明、枠の色は文字の色、不透明度・拡大は 1、見える。
+    子の並べ方は `Stretch` と `Start`、はみ出しは `Visible`、スクロールは `Start`。
+  - 文字の書式 (大きさ・太さ・色・フォント・揃え・行の高さ・はみ出し) は、どの要素も親から受け継ぐ。根の Window の既定は
+    `vh(2.0)`・400・黒・sans-serif・左・1.2・`Hidden` で、`Window` のビルダー (`text_size`・`text_weight`・`text_color`・`text_font`・
+    `text_align`・`line_height`・`text_overflow`) で変えられる。
 - **MessageArea** は Box と同じく大きさ・余白・背景・枠線・角丸・不透明度・拡大・状態ごとの見た目・`on_hover`・`on_load` を持てる。
   文字の大きさ・色・太さ (`Config` と Content API が決める)・`text`・子・押したときの関数 (`on_click`・`disabled`。本文の上を押すと
   scene が進む) は持たない。
+- **scene の中で MessageArea を変える** (`g.message_area()` → `MessageAreaHandle`): `set_width`・`set_padding_*`・`set_background_color`・
+  `set_border_*`・`set_corner_radius*`・`set_opacity`・`set_scale`・`set_text_font`・`set_text_align`・`set_line_height`・`set_align`・
+  `set_justify`・`set_overflow`・`set_scroll_anchor`・`set_visible`・`set_visibility` が、すぐに property を送る (宣言した `transition`
+  で補間される)。変えた見た目は scene の出力で、葉の scene の終わり・ロード・ゲームをやめたときに宣言した見た目に戻る
+  (`scene-chain.md` の「出力は scene をまたがない」)。隠しても文字送りは続き、クリックで scene は進む。
 - **スクロール** (`Overflow::Scroll`):
   - ポインタを乗せてホイールを回すと、その下のスクロールできるいちばん内側の箱 (中身がはみ出しているもの) がスクロールする。
     1 ノッチで 48 px (論理ピクセル)。そのホイールはゲームには渡さない (イベントにならない)。スクロールできる箱が無ければ、今までどおり
@@ -156,7 +171,7 @@ CSS と同じ名前と意味で、Web とネイティブで揃えてある。
 ## ランタイム
 
 - 要素の種類: Window・Page・Box・HorizontalGrid・Image・Canvas・MessageArea・Layers。
-  Box は flex の箱で、子をいくつでも持ち、`direction` (26: 0 = column (既定)、1 = row) で並べる向きを決める
+  Box は flex の箱で、子をいくつでも持ち、`direction` (26: 0 = column、1 = row) で並べる向きを決める
   (ABI 8 で Horizontal (4)・Vertical (5) を Box にまとめた。std の Horizontal / Vertical は向きを決めた Box を作る)。
 - property `visibility` (18): `u1` が 0 なら visible、1 なら hidden (描かず当たらないが場所は占める)、2 なら collapsed (場所も取らない)。
 - property `overflow` (31。ABI 11): `u1` が 0 なら visible、1 なら hidden、2 なら scroll。Box・HorizontalGrid・MessageArea だけ
@@ -164,4 +179,14 @@ CSS と同じ名前と意味で、Web とネイティブで揃えてある。
 - property `scroll_anchor` (32。ABI 11): `u1` が 0 なら start、1 なら end。Box・HorizontalGrid・MessageArea だけ。
 - MessageArea の本文の塊は `align` (20) で横に、`justify` (21) で縦に置き、`text_align` (19) で行を揃える。
 - スクロールの位置はランタイムが持つ (ホイールで動かし、`scroll_anchor` で寄せる)。ホイールでスクロールしたら `Wheel` イベントは出さない。
+- **ランタイムは property の既定の値を持たない** (ABI 18)。要素を置く (`sys_ui_push_child`) とき、親と子に、種類ごとに要る property の
+  ふつうの状態の値が揃っていなければ誤りにする (ネイティブはエラー、Web は `UiContractError`)。要る property は次のとおり。
+  - 箱: width・height・margin 4 つ・padding 4 つ・background・border_width・border_color・角丸 (4 つの角すべて)・opacity・scale・visibility
+  - 文字: text_size・text_weight・text_color・text_font・text_align・line_height・text_overflow
+  - Window・Layers は文字だけ、Page は background・visibility・文字。Box は箱・文字・align・justify・overflow・scroll_anchor・direction、
+    HorizontalGrid は箱・文字・overflow・scroll_anchor・column、MessageArea は箱・文字・align・justify・overflow・scroll_anchor、
+    Image は箱 (background を除く)、Canvas は箱。
+- **キーワードの値** (ABI 18): `sys_ui_set_property` の `val_i1` が 1 なら、数ではなくキーワードの値である。width・height は auto、
+  受け継ぐ property (文字の 7 つ) は親の値、border_color は文字の色 (currentColor)。ほかの property では誤り。Window は受け継げない
+  (根の文字の書式は数で送る)。状態ごとの値にも使える。キーワードの値と数の間は補間しない。
 - イベントは `events.md`。

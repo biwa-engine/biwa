@@ -16,7 +16,7 @@ export const ElementKind = {
   Window: 0,
   Page: 1,
   /**
-   * flex の箱 (CSS の `display: flex` の div)。子をいくつでも持ち、`Direction` で横 (row) か縦 (column。既定) に並べる。
+   * flex の箱 (CSS の `display: flex` の div)。子をいくつでも持ち、`Direction` で横 (row) か縦 (column) に並べる。
    * 文字を持てば子より前に置く。
    */
   Box: 2,
@@ -94,7 +94,7 @@ export const PropertyKind = {
   Justify: 21,
   /** 枠線の太さ (大きさ。percent は 0)。四辺とも。 */
   BorderWidth: 22,
-  /** 枠線の色 (val_u1..4)。無ければ文字の色 (currentColor)。 */
+  /** 枠線の色 (val_u1..4)。キーワードの値 (`KEYWORD_VALUE`) なら文字の色 (currentColor)。 */
   BorderColor: 23,
   /**
    * 角丸の半径 (大きさ。percent は 0)。val_u2 はどの角か (1 = 左上、2 = 右上、4 = 右下、8 = 左下 の和。0 ならすべて)。
@@ -102,9 +102,9 @@ export const PropertyKind = {
   CornerRadius: 24,
   /** 行の高さ。val_f が文字の大きさに対する倍率 (0 以下なら normal)。子は受け継ぐ。 */
   LineHeight: 25,
-  /** Box の並べる向き。val_u1 が 0 = column (縦。既定)、1 = row (横)。 */
+  /** Box の並べる向き。val_u1 が 0 = column (縦)、1 = row (横)。 */
   Direction: 26,
-  /** はみ出した文字をどうするか。val_u1 が 0 = hidden (切る。既定)、1 = visible。子は受け継ぐ。 */
+  /** はみ出した文字をどうするか。val_u1 が 0 = hidden (切る)、1 = visible。子は受け継ぐ。 */
   TextOverflow: 27,
   /**
    * 遷移 (ABI 10)。val_u1 = 対象の property kind、val_u2 = 曲線 (`Curve` の一度限りのもの)、val_u3 = 時間 [ms]。
@@ -116,12 +116,12 @@ export const PropertyKind = {
   /** 拡大。val_f (倍率)。中央を中心に、子も含めて描く大きさを変える (レイアウトは変えない。CSS の `scale`)。 */
   Scale: 30,
   /**
-   * 子がはみ出したときの扱い (ABI 11)。val_u1 が 0 = visible (既定)、1 = hidden (padding box の外を切る)、
+   * 子がはみ出したときの扱い (ABI 11)。val_u1 が 0 = visible、1 = hidden (padding box の外を切る)、
    * 2 = scroll (縦にスクロール。横は切る)。Box・HorizontalGrid。スクロールする箱の子は縮めない。
    */
   Overflow: 31,
   /**
-   * スクロールの寄せ方 (ABI 11)。val_u1 が 0 = start (既定)、1 = end。end なら、見えるようになったときと、
+   * スクロールの寄せ方 (ABI 11)。val_u1 が 0 = start、1 = end。end なら、見えるようになったときと、
    * いちばん下にいる間に中身が変わったときに、いちばん下を見せる。
    */
   ScrollAnchor: 32,
@@ -146,6 +146,93 @@ export const PropertyKind = {
   Id: 106,
   // 107〜109 は欠番 (以前は文字列の id で scene の出力先と scene の Page を指していた。今は ScenePage)。
 } as const;
+
+/**
+ * `val_i1` がこの値なら、数ではなくキーワードの値 (ABI 18)。Width・Height は auto、受け継ぐ property
+ * (`INHERITED_PROPERTY_KINDS`) は親の値、BorderColor は文字の色 (currentColor)。ほかの property では誤り。
+ */
+export const KEYWORD_VALUE = 1;
+
+/** 子に受け継ぐ property (キーワードの値が「親の値」になる)。Window では受け継げない。 */
+export const INHERITED_PROPERTY_KINDS = new Set<number>([
+  PropertyKind.TextSize,
+  PropertyKind.TextWeight,
+  PropertyKind.TextColor,
+  PropertyKind.TextFont,
+  PropertyKind.TextAlign,
+  PropertyKind.LineHeight,
+  PropertyKind.TextOverflow,
+]);
+
+/** キーワードの値を取れる property。 */
+export function isKeywordProperty(kind: number): boolean {
+  return INHERITED_PROPERTY_KINDS.has(kind) ||
+    kind === PropertyKind.Width || kind === PropertyKind.Height || kind === PropertyKind.BorderColor;
+}
+
+const BOX_PROPERTY_KINDS: readonly number[] = [
+  PropertyKind.Width,
+  PropertyKind.Height,
+  PropertyKind.MarginLeft,
+  PropertyKind.MarginRight,
+  PropertyKind.MarginTop,
+  PropertyKind.MarginBottom,
+  PropertyKind.PaddingLeft,
+  PropertyKind.PaddingRight,
+  PropertyKind.PaddingTop,
+  PropertyKind.PaddingBottom,
+  PropertyKind.BackgroundColor,
+  PropertyKind.BorderWidth,
+  PropertyKind.BorderColor,
+  PropertyKind.Opacity,
+  PropertyKind.Scale,
+  PropertyKind.Visibility,
+];
+
+/**
+ * 要素を置く前に (`push_child` で) ふつうの状態の値が揃っていなければならない property (ABI 18)。
+ * ランタイムは property の既定の値を持たない。値はすべて std が決めて送る。角丸は角ごとに見る (`requiresCorners`)。
+ */
+export function requiredPropertyKinds(kind: number): number[] {
+  const text = [...INHERITED_PROPERTY_KINDS];
+  switch (kind) {
+    case ElementKind.Window:
+    case ElementKind.Layers:
+      return text;
+    case ElementKind.Page:
+      return [PropertyKind.BackgroundColor, PropertyKind.Visibility, ...text];
+    case ElementKind.Box:
+      return [...BOX_PROPERTY_KINDS, ...text, PropertyKind.Align, PropertyKind.Justify, PropertyKind.Overflow,
+        PropertyKind.ScrollAnchor, PropertyKind.Direction];
+    case ElementKind.HorizontalGrid:
+      return [...BOX_PROPERTY_KINDS, ...text, PropertyKind.Overflow, PropertyKind.ScrollAnchor, PropertyKind.Column];
+    case ElementKind.MessageArea:
+      return [...BOX_PROPERTY_KINDS, ...text, PropertyKind.Align, PropertyKind.Justify, PropertyKind.Overflow,
+        PropertyKind.ScrollAnchor];
+    case ElementKind.Image:
+      return BOX_PROPERTY_KINDS.filter((k) => k !== PropertyKind.BackgroundColor);
+    case ElementKind.Canvas:
+      return [...BOX_PROPERTY_KINDS];
+    default:
+      return [];
+  }
+}
+
+/** 角丸を角ごとに持たなければならない種類か。 */
+export function requiresCorners(kind: number): boolean {
+  return kind !== ElementKind.Window && kind !== ElementKind.Layers && kind !== ElementKind.Page;
+}
+
+/** property の名前 (誤りの文に使う)。 */
+export function propertyName(kind: number): string {
+  if (kind === PropertyKind.BackgroundImage) return "background";
+  for (const [name, value] of Object.entries(PropertyKind)) {
+    if (value === kind) {
+      return name === "BackgroundColor" ? "background" : name.replace(/[A-Z]/g, (c, i) => (i > 0 ? "_" : "") + c.toLowerCase());
+    }
+  }
+  return "unknown";
+}
 
 /** スクロールする箱 (`overflow: scroll`) の DOM の印。`api/event.ts` がホイールを std に渡すかを見る。 */
 export const SCROLL_ATTR = "data-biwa-scroll";

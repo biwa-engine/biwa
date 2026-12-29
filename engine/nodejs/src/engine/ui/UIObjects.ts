@@ -10,7 +10,7 @@
 
 import { TextBox } from "../../components/TextBox";
 import { resolveAssetUrl } from "../api/assets";
-import { DEFAULT_FONT_CSS, fontRegistry, parseFontStack, type FontStack } from "./fonts";
+import { fontRegistry, parseFontStack, type FontStack } from "./fonts";
 import {
   ALL_UI_STATES,
   ElementKind,
@@ -18,7 +18,13 @@ import {
   isKnownNumericProperty,
   isKnownStringProperty,
   isStatefulProperty,
+  INHERITED_PROPERTY_KINDS,
+  isKeywordProperty,
+  KEYWORD_VALUE,
+  propertyName,
   PropertyKind,
+  requiredPropertyKinds,
+  requiresCorners,
   STD_OWNED_UI_STATES,
   UiState,
   Unit,
@@ -464,7 +470,19 @@ export class UIObjects {
       console.error(`[biwa] ui property ${kind} cannot have a value per state (ui element ${id})`);
       return;
     }
-    const text = isString ? String(valU1) : null;
+    if (valI1 === KEYWORD_VALUE) {
+      if (!isKeywordProperty(kind)) {
+        console.error(`[biwa] "${propertyName(kind)}" cannot take a keyword value (ui element ${id})`);
+        return;
+      }
+      if (node.kind === ElementKind.Window && INHERITED_PROPERTY_KINDS.has(kind)) {
+        throw new UiContractError(`Window has no parent to inherit "${propertyName(kind)}" from (ui element ${id})`);
+      }
+    } else if (valI1 !== 0) {
+      console.error(`[biwa] unknown value form ${valI1} for "${propertyName(kind)}" on ui element ${id}`);
+      return;
+    }
+    const text = isString && valI1 !== KEYWORD_VALUE ? String(valU1) : null;
     if (kind === PropertyKind.Id) {
       this.setId(node, text ?? "");
       return;
@@ -605,6 +623,11 @@ export class UIObjects {
 
   /** 値を 1 つ当てる。 */
   private applyRaw(node: UiNode, raw: Raw): void {
+    // キーワードの値 (auto・親の値・文字の色) は、CSS の値を外したときと同じ (`resetSlot`)。
+    if (raw.i[0] === KEYWORD_VALUE) {
+      this.resetSlot(node, slotOf(raw.kind, raw.u));
+      return;
+    }
     if (raw.s !== null) {
       this.applyStringProperty(node, raw.kind, raw.s);
       return;
@@ -633,7 +656,10 @@ export class UIObjects {
     }
   }
 
-  /** 置き場所の値を外す (どの状態の値も当たらなくなった)。設定しないときと同じ見た目に戻す。 */
+  /**
+   * 置き場所の CSS の値を外す。キーワードの値 (auto・親の値・文字の色) を当てるとき、と、状態の値だけがあって
+   * どの値も当たらなくなったとき (std はふつうの値を必ず送るので、ふつうは起こらない)。
+   */
   private resetSlot(node: UiNode, slot: string): void {
     const style = node.dom.style;
     if (slot === "bg") {
@@ -660,6 +686,7 @@ export class UIObjects {
       case PropertyKind.BorderWidth: style.borderWidth = ""; style.borderStyle = ""; return;
       case PropertyKind.BorderColor: style.borderColor = ""; return;
       case PropertyKind.LineHeight: style.lineHeight = ""; return;
+      case PropertyKind.TextOverflow: style.removeProperty("--biwa-text-overflow"); return;
       case PropertyKind.Opacity: style.opacity = ""; return;
       case PropertyKind.Scale: style.scale = ""; return;
       case PropertyKind.Text:
@@ -698,6 +725,8 @@ export class UIObjects {
       console.error(`[biwa] no such ui element (child): ${childId}`);
       return;
     }
+    checkComplete(parent);
+    checkComplete(child);
 
     // Canvas / MessageArea は std が `new()` の時点で作るので、同じ値を 2 か所に置くと
     // 同じ Element が 2 回積まれる。黙って移すと先の配置から消えるので止める。
@@ -729,7 +758,7 @@ export class UIObjects {
 
   // --- 内部 -----------------------------------------------------------------
 
-  /** 自分か祖先の `text_font`。無ければ `null` (エンジンの既定)。 */
+  /** 自分か祖先の `text_font` (Window が必ず持つ。std が送る)。付いていない要素なら `null`。 */
   private effectiveFont(node: UiNode | undefined): FontStack | null {
     for (let n = node ?? null; n !== null; n = n.parent) {
       if (n.font !== null) return n.font;
@@ -881,7 +910,7 @@ export class UIObjects {
     }
     if (node.textEl === null) {
       node.textEl = document.createElement("span");
-      // はみ出した文字は既定で切る (`text_overflow`。切るのは文字だけで、子は切らない)。flex の中で小さくなれる。
+      // はみ出した文字を切るかは `text_overflow` (切るのは文字だけで、子は切らない)。flex の中で小さくなれる。
       node.textEl.style.overflow = "var(--biwa-text-overflow, hidden)";
       node.textEl.style.minHeight = "0";
       node.textEl.style.minWidth = "0";
@@ -930,10 +959,7 @@ function createDom(kind: number): HTMLElement {
         inset: "0",
         // クリックは DOM では受けない。押された位置の要素は `hitTest` が決める (`api/event.ts`)。
         pointerEvents: "none",
-        // 行の高さの既定。どのフォントでも同じ高さになるよう固定の倍率にする (ネイティブと同じ。`line_height` で変えられる)。
-        lineHeight: "1.2",
-        // 書体の既定 (ネイティブと同じ sans-serif の並び。`text_font` で変えられる)。ブラウザの既定は明朝 (serif) のことが多い。
-        fontFamily: DEFAULT_FONT_CSS,
+        // 文字の書式 (大きさ・色・書体・行の高さなど) は std が必ず送る (ランタイムは既定の値を持たない。ABI 18)。
       });
     case ElementKind.Page:
       // 親いっぱいに広がる。どの Page を見せるかは std が `visibility` で決める。
@@ -942,7 +968,7 @@ function createDom(kind: number): HTMLElement {
         inset: "0",
       });
     case ElementKind.Box:
-      // flex の箱。並べる向きは `Direction` (既定は縦)。
+      // flex の箱。並べる向きは `Direction` (std が必ず送る)。
       return styled(document.createElement("div"), {
         position: "relative",
         display: "flex",
@@ -1155,6 +1181,28 @@ function applyNumericProperty(
 const ALIGN_VALUES = ["flex-start", "center", "flex-end", "stretch"];
 /** `justify` の値 (`justify-content`)。 */
 const JUSTIFY_VALUES = ["flex-start", "center", "flex-end", "space-between", "space-around", "space-evenly"];
+
+/**
+ * 置く要素に、種類ごとに要る property (`requiredPropertyKinds`) のふつうの状態の値が揃っているかを確かめる (ABI 18)。
+ * ランタイムは property の既定の値を持たないので、足りなければ std の誤り。
+ */
+function checkComplete(node: UiNode): void {
+  const base = new Set(node.entries.filter((e) => e.mask === 0).map((e) => e.slot));
+  const missing = requiredPropertyKinds(node.kind)
+    .filter((k) => !base.has(slotOf(k, [0, 0, 0, 0])))
+    .map(propertyName);
+  if (requiresCorners(node.kind)) {
+    let corners = 0;
+    for (const slot of base) if (slot.startsWith("corner:")) corners |= Number(slot.slice(7));
+    if ((corners & 15) !== 15) missing.push("corner_radius");
+  }
+  if (missing.length > 0) {
+    throw new UiContractError(
+      `ui element ${node.id} is placed without ${missing.join(", ")}; ` +
+      "the runtime has no default values, std must set every property",
+    );
+  }
+}
 
 function isFlexContainer(node: UiNode): boolean {
   return node.kind === ElementKind.Box || node.kind === ElementKind.MessageArea;

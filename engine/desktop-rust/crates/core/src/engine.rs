@@ -1517,6 +1517,8 @@ impl Engine {
                 let rounded = radius.iter().any(|r| *r > 0.0);
                 let border = view.border.map_or(0.0, |w| w.resolve(viewport, 0.0) * s);
                 match view.background {
+                    // 透明な背景 (std の既定) は描かない。
+                    Some(Background::Color(color)) if color.a == 0 => {}
                     Some(Background::Color(color)) if rounded => out.push(DrawItem::RoundedRect {
                         rect: frame,
                         color,
@@ -2104,13 +2106,18 @@ mod tests {
         }
     }
 
+    /// 要素を作り、種類ごとに要る property を埋める (ランタイムは既定の値を持たない)。
+    fn create(e: &mut Engine, id: UiId, kind: i32) {
+        e.apply(Syscall::UiCreate { id, kind }).unwrap();
+        e.ui.fill_required(id);
+    }
+
     fn engine_with_scene() -> Engine {
         let mut e = Engine::new();
+        for (id, kind) in [(1, 0), (2, 1), (3, 8), (4, 9)] {
+            create(&mut e, id, kind);
+        }
         let calls = [
-            Syscall::UiCreate { id: 1, kind: 0 },
-            Syscall::UiCreate { id: 2, kind: 1 },
-            Syscall::UiCreate { id: 3, kind: 8 },
-            Syscall::UiCreate { id: 4, kind: 9 },
             Syscall::UiPushChild {
                 parent: 2,
                 child: 3,
@@ -2672,7 +2679,7 @@ mod tests {
     /// 画面の右半分に置いた Box (5) を足す。
     fn with_box_on_right() -> Engine {
         let mut e = engine_with_scene();
-        e.apply(Syscall::UiCreate { id: 5, kind: 2 }).unwrap();
+        create(&mut e, 5, 2);
         e.apply(Syscall::UiPushChild {
             parent: 2,
             child: 5,
@@ -2765,7 +2772,7 @@ mod tests {
     #[test]
     fn delete_removes_the_element_and_its_descendants() {
         let mut e = with_box_on_right();
-        e.apply(Syscall::UiCreate { id: 6, kind: 2 }).unwrap();
+        create(&mut e, 6, 2);
         e.apply(Syscall::UiPushChild {
             parent: 5,
             child: 6,
@@ -2813,7 +2820,7 @@ mod tests {
     #[test]
     fn hidden_elements_are_not_hit_and_close_is_an_event() {
         let mut e = engine_with_scene();
-        e.apply(Syscall::UiCreate { id: 5, kind: 2 }).unwrap();
+        create(&mut e, 5, 2);
         e.apply(Syscall::UiPushChild {
             parent: 2,
             child: 5,
@@ -2907,8 +2914,8 @@ mod tests {
 
     fn scroll_engine(anchor: i32) -> Engine {
         let mut e = engine_with_scene();
-        e.apply(Syscall::UiCreate { id: 5, kind: 2 }).unwrap();
-        e.apply(Syscall::UiCreate { id: 6, kind: 2 }).unwrap();
+        create(&mut e, 5, 2);
+        create(&mut e, 6, 2);
         e.apply(Syscall::UiPushChild {
             parent: 5,
             child: 6,
