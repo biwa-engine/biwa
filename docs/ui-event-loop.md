@@ -152,6 +152,11 @@ CSS と同じ名前と意味で、Web とネイティブで揃えてある。表
 - **MessageArea** は Box と同じく大きさ・余白・背景・枠線・角丸・不透明度・拡大・状態ごとの見た目・`on_hover`・`on_load` を持てる。
   文字の大きさ・色・太さ (`Config` と Content API が決める)・`text`・子・押したときの関数 (`on_click`・`disabled`。本文の上を押すと
   scene が進む) は持たない。
+- **scene の中で MessageArea を変える** (`g.message_area()` → `MessageAreaHandle`): `set_width`・`set_padding_*`・`set_background_color`・
+  `set_border_*`・`set_corner_radius*`・`set_opacity`・`set_scale`・`set_text_font`・`set_text_align`・`set_line_height`・`set_align`・
+  `set_justify`・`set_overflow`・`set_scroll_anchor`・`set_visible`・`set_visibility` が、すぐに property を送る (宣言した `transition`
+  で補間される)。変えた見た目は scene の出力で、葉の scene の終わり・ロード・ゲームをやめたときに宣言した見た目に戻る
+  (`scene-chain.md` の「出力は scene をまたがない」)。隠しても文字送りは続き、クリックで scene は進む。
 - **スクロール** (`Overflow::Scroll`):
   - ポインタを乗せてホイールを回すと、その下のスクロールできるいちばん内側の箱 (中身がはみ出しているもの) がスクロールする。
     1 ノッチで 48 px (論理ピクセル)。そのホイールはゲームには渡さない (イベントにならない)。スクロールできる箱が無ければ、今までどおり

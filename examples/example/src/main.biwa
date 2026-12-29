@@ -179,7 +179,8 @@ fn with_button_states(b: Box) -> Box {
         style(UiStyle::new().scale(0.96), UiState::Active).
         style(UiStyle::new().border_color(Color::new(0xff, 0xd2, 0x50, 0xff)).border_width(vh(0.4)), UiState::Focus).
         // 乗ったときは速く、離れたときはゆっくり変わる。
-        transition(UiTransition::new(UiEasing::EaseOut, ms(250)).all()).
+        // ふつうの状態へは背景と不透明度を補間する (不透明度は scene から `message_area().set_opacity(..)` で変える)。
+        transition(UiTransition::new(UiEasing::EaseOut, ms(250)).background_color().opacity()).
         transition(UiTransition::new(UiEasing::EaseOut, ms(100)).all(), UiState::Hover)
 }
 
@@ -964,7 +965,7 @@ fn main() {
         show();
 }
 
-scene scenario = prologue --> ending;
+scene scenario = prologue --> ending --> end_role;
 
 // シナリオ
 scene prologue(g: MyGame) -> MyGame {{
@@ -1167,6 +1168,17 @@ scene explain_details(g: MyGame) -> MyGame {{
     箱を縮めると中身も合わせて並び直します。 >>
     #card.delete(ms(0))
 
+    // メッセージ欄を scene の中で変える (`message_area()`)。変えた見た目は scene の出力で、scene が終わると宣言した見た目に戻る。
+    #g.message_area().set_opacity(0.0)
+    #g.pause_story_for(ms(1200))
+    #g.message_area().set_opacity(1.0)
+    メッセージ欄を一度消して、また出しました (`message_area().set_opacity(..)`。宣言した遷移で補間されます)。 >>
+    #g.message_area().set_background_color(Color::new(60, 30, 0, 200))
+    #g.message_area().set_text_align(TextAlign::Center)
+    #g.message_area().set_justify(Justify::Center)
+    メッセージ欄の色と本文の置き方を変えました。
+    この scene が終わると、宣言した見た目に戻ります。 >>
+
     // ピクセルの式: 画面全体を陽炎のように揺らす。強さは式の変数 strength で、0 から 1 へ動かす。
     #let strength = EffectVar::new("strength", 0.0)
     #let amp = PixelExpr::var(strength).mul(PixelExpr::num(1.2))
@@ -1255,8 +1267,8 @@ scene explain_details(g: MyGame) -> MyGame {{
     #card3d.delete(ms(0))
 
     // canvas の文字: 画像と同じく効果やアニメーションを掛けられる。
-    #let caption = g.canvas().text("第二章　塩の湖", z_index(7), cx(0.0), cy(25.0), CanvasTextStyle::new(ch(8.0)).weight(TextWeight::bold()).align(TextAlign::Center))
-    #caption.add_effect(Blur::new(cw(0.4), ch(0.4)))
+    #let caption = g.canvas().text("第二章\nBiwa Engine の使い方", z_index(7), cx(0.0), cy(25.0), CanvasTextStyle::new(ch(8.0)).weight(TextWeight::bold()).align(TextAlign::Center))
+    #caption.add_effect(Blur::new(cw(0.1), ch(0.1)))
     #caption.set_psi(angle(30.0))
     canvas に文字を置き、ぼかして縦の軸で傾けました (`CanvasHandle::text`)。 >>
     #caption.delete(ms(0))
@@ -1319,14 +1331,44 @@ scene ending(g: MyGame) -> MyGame {{
     #g.sound().buses().ambient().stop_all(ms(1500))
     おしまい。 >>
 
-    Credit:
-    - キャラクターイラスト: 立ち絵素材　女性20（パーカーワンピ） / わたおきば($aqua("https://wataokiba.net/"))
-    - 背景イラスト: 田舎道２（日中） / みんちりえ（ $aqua("https://min-chi.material.jp/") ）
-    - 背景画像: 夕焼けが鏡面に反射するウユニ塩湖 / ぱくたそ ( $aqua("https://www.pakutaso.com") ) Photo by © 宮崎大輔
-    - BGM: フリーＢＧＭ 「新たな一日」,「夕焼けが染まる頃」,「夕日の向こうに」 / d-elf.com
-    - キャラクターボイス: VOICEVOX:四国めたん
-    - フォント: HackGen35(白源/HackGen) / Yuko OTAWARA, KiwiMaru / The Kiwi Maru Project
+    #endscene g
+}}
+
+scene end_role(g: MyGame) -> MyGame {{
+    #g.message_area().set_visible(FALSE)
+    #let telop = g.canvas().
+        text("Credit\n\n\nキャラクターイラスト\n\n立ち絵素材　女性20（パーカーワンピ）\n わたおきば(https://wataokiba.net/)\n\n\n背景イラスト\n\n田舎道２（日中）\nみんちりえ（ https://min-chi.material.jp/ ）\n\n\n背景画像\n\n夕焼けが鏡面に反射するウユニ塩湖\nぱくたそ ( https://www.pakutaso.com ) Photo by © 宮崎大輔 ", z_index(7), cx(0.0), cy(-120.0), CanvasTextStyle::new(ch(4.0)).
+        font(Font::new(FontFamily::from_file("fonts/KiwiMaru/KiwiMaru-Regular.ttf"))). // 本文と揃える
+        weight(TextWeight::bold()).align(TextAlign::Center))
+    #telop.
+        y_then().
+        linear_then(cy(180.0), ms(15000)).
+        animate()
+    #let telop2 = g.canvas().
+        text("Biwa Engine Project", z_index(7), cx(0.0), cy(-60.0), CanvasTextStyle::new(ch(10.0)).
+        font(Font::new(FontFamily::from_file("fonts/HackGen_v2.10.0/HackGen35-Regular.ttf"))).
+        weight(TextWeight::bold()).align(TextAlign::Center))
+    #telop2.
+        y_then().
+        nothing_then(ms(15000)).
+        linear_then(cy(0.0), ms(3000)).
+        animate()
+
+    // 雪: 白い円を粒にし、大きさとふちのぼかしを粒ごとの乱数で変える (円の図形なら粒ごとにぼかせる)。
+    #let flake = g.canvas().figure_reference(Figure::circle(cx(0.0), cy(0.0), ch(1.0)), z_index(0), FigureStyle::fill(Color::white()), Alpha::opaque())
+    #let sx = ParticleExpr::rand(1.0, 9.0).sub(ParticleExpr::num(0.5)).mul(ParticleExpr::num(110.0)).add(ParticleExpr::num(3.0).mul(ParticleExpr::sin(ParticleExpr::age().div(ParticleExpr::num(700.0)))))
+    #let sy = ParticleExpr::num(55.0).sub(ParticleExpr::life().mul(ParticleExpr::num(110.0)))
+    #let size = ParticleExpr::rand(2.0, 9.0).mul(ParticleExpr::num(1.2)).add(ParticleExpr::num(0.3))
+    #let soft = ParticleExpr::rand(3.0, 9.0).mul(ParticleExpr::num(0.5))
+    #let snow = g.canvas().particles(flake, z_index(8), cx(0.0), cy(0.0),
+        ParticleEmitter::new(ms(30), ms(7000)).height(ch(1.5)).position(ParticleVec2::new(sx, sy)).scale(size).softness(soft).alpha(ParticleExpr::num(0.9)))
+    
     >>
+    
+    #telop.delete(ms(0))
+    #telop2.delete(ms(0))
+    #snow.delete(ms(0))
+    #flake.delete(ms(0))
 
     #endscene g
 }}
