@@ -51,6 +51,8 @@ scene story = prologue --> chapter1 --> ending;
 - Canvas のオブジェクト (`sys_canvas_clear`。消す予定のものも今すぐ消す)
 - 音: 標準のバス bgm・ambient・se・voice の音を止める (system は止めない)。`Game` の BGM の状態も空にする
   (次の scene で同じ曲を `change_bgm` すると頭から鳴る)。
+- MessageArea の見た目: scene が `g.message_area().set_*` で変えていれば、`MessageArea` で宣言した見た目に戻す
+  (`MessageAreaHandle::reset_look`。宣言で省いたものは std の既定の値。状態ごとの見た目・遷移はそのまま)。
 
 scene をまたいで背景や BGM を続けたいときは、次の scene の先頭で出し直す
 (ロードがその scene の先頭から再実行するため。`save-data.md`)。
