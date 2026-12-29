@@ -130,6 +130,11 @@ export class Animations {
     return this.tracks.get(owner)?.get(param)?.value;
   }
 
+  /** 落ち着いた値 (アニメーションを除いた値)。無いパラメータは undefined。 */
+  base(owner: string, param: number): number | undefined {
+    return this.tracks.get(owner)?.get(param)?.base;
+  }
+
   has(owner: string, param: number): boolean {
     return this.tracks.get(owner)?.has(param) ?? false;
   }

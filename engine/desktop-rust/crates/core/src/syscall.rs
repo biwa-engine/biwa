@@ -76,9 +76,122 @@ pub enum Syscall {
         height: f32,
         alpha: f32,
         theta: f32,
+        /// x / y / w / h のどれがグループの単位か (`canvas::UNIT_*` のビット)。
+        units: i32,
+        /// 0: w / h のとおり (負は指定しない)、1: 縦横比を保って w × h に収める。
+        fit: i32,
+        /// 0 でなければ描かない物体 (参照。ABI 18)。
+        reference: i32,
     },
-    /// canvas に単色の面を置く。`rgb` は 0xRRGGBB。
-    CreateColor {
+    /// canvas に図形を置く (ABI 18)。`x` / `y` は図形の位置 (箱の中心)、`half_w` / `half_h` は箱の半分の幅・高さで、単位は
+    /// `size_units` (ビット 0〜1 が幅・2〜3 が高さ。0 cw・1 ch・2 gw・3 gh)。`primitive` は 0 パス・1 楕円。
+    CreateFigure {
+        id: UiId,
+        canvas: UiId,
+        parent: UiId,
+        z_index: i32,
+        x: f32,
+        y: f32,
+        units: i32,
+        half_w: f32,
+        half_h: f32,
+        size_units: i32,
+        primitive: i32,
+        reference: i32,
+    },
+    /// 図形のパスに命令を足す。`op`: 0 移動 (x, y)・1 直線 (x, y)・2 2 次 (制御点, 点)・3 3 次 (制御点 2 つ, 点)・
+    /// 4 円弧 (x, y, rx, ry)・5 閉じる。点は図形の位置からのずれ (y は上が正)。`units` は値ごとの長さの単位
+    /// (値 i がビット 2i〜2i+1。0 cw・1 ch・2 gw・3 gh) と、ビット 12 が大きい方の弧・13 が時計回り。
+    FigurePath {
+        id: UiId,
+        op: i32,
+        values: [f32; 6],
+        units: i32,
+    },
+    /// 図形の書式。`fill`: 0 塗らない・1 nonzero・2 evenodd。`stroke_unit` が負なら線を引かない。`cap`: 0 butt・1 round・
+    /// 2 square。`join`: 0 miter・1 round・2 bevel。長さの単位は `CreateFigure` と同じ番号。
+    FigureStyle {
+        id: UiId,
+        fill: i32,
+        stroke_width: f32,
+        stroke_unit: i32,
+        cap: i32,
+        join: i32,
+        miter_limit: f32,
+        corner: f32,
+        corner_unit: i32,
+        softness: f32,
+        softness_unit: i32,
+    },
+    /// 物体 `object` に、物体 `source` を元にしたマスクを付ける (ABI 18)。`mode`: 0 alpha・1 luminance・2 色キー。
+    /// 色キーは `key_rgb` (0xRRGGBB)・`key_a` (0〜255) と、距離のしきい値・ぼかしの幅 (どれも 0〜1)。
+    CreateNodeMask {
+        id: UiId,
+        object: UiId,
+        source: UiId,
+        mode: i32,
+        invert: i32,
+        key_rgb: i32,
+        key_a: f32,
+        color_range: f32,
+        alpha_range: f32,
+        color_softness: f32,
+        alpha_softness: f32,
+    },
+    /// canvas に文字を置く。`size` は文字の大きさ (canvas の高さの単位)、`max_width` は折り返す幅 (canvas の幅の単位。
+    /// 負なら折り返さない)、`align` は 0 左・1 中央・2 右。`font` は `sys_message_push_text` と同じ形式 (空なら既定)。
+    CreateText {
+        id: UiId,
+        canvas: UiId,
+        parent: UiId,
+        text: String,
+        z_index: i32,
+        x: f32,
+        y: f32,
+        units: i32,
+        size: f32,
+        weight: i32,
+        rgb: i32,
+        font: String,
+        max_width: f32,
+        align: i32,
+        reference: i32,
+    },
+    /// canvas に動画を置く (絵は WebM の AV1。音は std が同じファイルを `video` バスの音として鳴らす)。まだ流れない。
+    CreateVideo {
+        id: UiId,
+        canvas: UiId,
+        parent: UiId,
+        path: String,
+        z_index: i32,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        alpha: f32,
+        units: i32,
+        fit: i32,
+        reference: i32,
+    },
+    /// 動画の開始を積む (次の発火で始まる)。`offset` [ms] から `repeat` 回 (0 ならずっと)。
+    VideoAddStart {
+        id: UiId,
+        after: i32,
+        offset: i32,
+        repeat: i32,
+    },
+    /// 動画の停止を積む (その絵で止まる)。
+    VideoAddStop {
+        id: UiId,
+        after: i32,
+    },
+    /// 文字の物体の文字列を変える。
+    SetText {
+        id: UiId,
+        text: String,
+    },
+    /// canvas にグループ (オブジェクトの入れ物) を置く。`width` / `height` が負なら箱は子から決まる。
+    CreateGroup {
         id: UiId,
         canvas: UiId,
         parent: UiId,
@@ -89,18 +202,106 @@ pub enum Syscall {
         height: f32,
         alpha: f32,
         theta: f32,
-        rgb: i32,
+        units: i32,
+        reference: i32,
     },
-    /// canvas にグループ (オブジェクトの入れ物) を置く。
-    CreateGroup {
+    /// 物体 `object` のマスクを置く。`path` が空なら画像なし (ワイプ)。`kind` は 0 alpha・1 luminance・2 rule・3 wipe。
+    CreateMask {
+        id: UiId,
+        object: UiId,
+        path: String,
+        kind: i32,
+        invert: i32,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        theta: f32,
+        units: i32,
+        fit: i32,
+    },
+    /// 箱の外を切るか (0 切らない・1 切る)。
+    SetOverflow {
+        id: UiId,
+        clip: i32,
+    },
+    /// パラメータの落ち着いた値をすぐ変える (物体でも効果でもよい)。
+    SetParam {
+        id: UiId,
+        param: i32,
+        value: f32,
+    },
+    /// 効果を物体の列の末尾に足す。`id` は vm が採番済み (物体と同じ空間)。
+    CreateEffect {
+        id: UiId,
+        object: UiId,
+        kind: i32,
+        params: [f32; 4],
+    },
+    DeleteEffect {
+        id: UiId,
+    },
+    /// メッシュの効果を足す。`expr` は頂点の位置 (根が `Pack(2)`)。`cols` / `rows` が 0 なら格子は自動。
+    CreateMeshEffect {
+        id: UiId,
+        object: UiId,
+        expr: u32,
+        cols: i32,
+        rows: i32,
+        margin: [f32; 2],
+    },
+    /// 破片の効果を足す。`expr` は破片のずれ・回転・拡大率・不透明度 (根が `Pack(5)`)。
+    CreateShatterEffect {
+        id: UiId,
+        object: UiId,
+        expr: u32,
+        kind: i32,
+        a: i32,
+        b: i32,
+        seed: f32,
+        margin: [f32; 2],
+    },
+    /// 決めた多角形の破片に頂点を足す。
+    AddShatterPoint {
+        effect: UiId,
+        polygon: i32,
+        x: f32,
+        y: f32,
+    },
+    /// パーティクルの発生源を置く。粒は物体 `source` の姿 (ABI 18)。`expr` は粒の位置 (x, y)・拡大率・回転・不透明度・
+    /// 色に掛ける (r, g, b, a)・ぼかし (根が `Pack(10)`)。`emit_for` が負ならずっと生む。
+    CreateParticles {
         id: UiId,
         canvas: UiId,
         parent: UiId,
+        source: UiId,
         z_index: i32,
         x: f32,
         y: f32,
-        alpha: f32,
-        theta: f32,
+        units: i32,
+        expr: u32,
+        interval: i32,
+        lifetime: i32,
+        emit_for: i32,
+        height: f32,
+    },
+    /// ピクセルの式の効果を足す。`expr` は色の式 (根が `Pack(4)`) で、ここで使い切る。
+    CreateShaderEffect {
+        id: UiId,
+        object: UiId,
+        expr: u32,
+    },
+    /// グループの中身を写し取る (グループの転換の前)。
+    FreezeGroup {
+        id: UiId,
+    },
+    /// 次の発火で始めるグループの転換。
+    AddGroupTransition {
+        id: UiId,
+        kind: i32,
+        rule: String,
+        param: f32,
+        duration: i32,
     },
     /// 合成方法 (0 normal・1 add・2 multiply・3 screen)。
     SetBlend {
@@ -337,9 +538,29 @@ impl Syscall {
             Self::HasSynced => "sys_timeline_has_synced",
             Self::SetSkip { .. } => "sys_timeline_set_skip",
             Self::CreateObject { .. } => "sys_canvas_object_create",
-            Self::CreateColor { .. } => "sys_canvas_color_create",
+            Self::CreateFigure { .. } => "sys_canvas_figure_create",
+            Self::FigurePath { .. } => "sys_canvas_figure_path",
+            Self::FigureStyle { .. } => "sys_canvas_figure_style",
+            Self::CreateNodeMask { .. } => "sys_canvas_mask_node_create",
             Self::CreateGroup { .. } => "sys_canvas_group_create",
+            Self::CreateText { .. } => "sys_canvas_text_create",
+            Self::SetText { .. } => "sys_canvas_text_set",
+            Self::CreateVideo { .. } => "sys_canvas_video_create",
+            Self::VideoAddStart { .. } => "sys_canvas_video_add_start",
+            Self::VideoAddStop { .. } => "sys_canvas_video_add_stop",
             Self::SetBlend { .. } => "sys_canvas_object_set_blend",
+            Self::CreateMask { .. } => "sys_canvas_mask_create",
+            Self::SetOverflow { .. } => "sys_canvas_object_set_overflow",
+            Self::SetParam { .. } => "sys_canvas_param_set",
+            Self::CreateEffect { .. } => "sys_canvas_effect_create",
+            Self::DeleteEffect { .. } => "sys_canvas_effect_delete",
+            Self::CreateShaderEffect { .. } => "sys_canvas_effect_shader_create",
+            Self::CreateMeshEffect { .. } => "sys_canvas_effect_mesh_create",
+            Self::CreateShatterEffect { .. } => "sys_canvas_effect_shatter_create",
+            Self::AddShatterPoint { .. } => "sys_canvas_effect_shatter_point",
+            Self::CreateParticles { .. } => "sys_canvas_particles_create",
+            Self::FreezeGroup { .. } => "sys_canvas_group_transition_freeze",
+            Self::AddGroupTransition { .. } => "sys_canvas_group_transition_add",
             Self::DeleteObject { .. } => "sys_canvas_object_delete",
             Self::ClearCanvas { .. } => "sys_canvas_clear",
             Self::CreateExpression { .. } => "sys_canvas_animation_create_expression",

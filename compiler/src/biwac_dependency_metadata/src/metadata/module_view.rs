@@ -10,7 +10,7 @@ use super::{
     DepMetadata,
     body::SymbolBody,
     format::{
-        DiskVisibility, REEXPORT_KIND_MOD, REEXPORT_KIND_TRAIT, REEXPORT_KIND_TY,
+        DiskTyKind, DiskVisibility, REEXPORT_KIND_MOD, REEXPORT_KIND_TRAIT, REEXPORT_KIND_TY,
         REEXPORT_KIND_VAL, REEXPORT_KIND_VARIANT,
     },
 };
@@ -291,6 +291,19 @@ impl PackageModuleView for DepMetadataModuleView {
                     });
                 }
             }
+        }
+
+        // 型エイリアス (`pub type CanvasAnimation = Animation[CanvasParam];`) は、右辺の型の関連関数を引く
+        // (自パッケージでは名前解決がエイリアスを右辺に展開してから引くので、外からも同じに見えるようにする)。
+        // 右辺は書き出す時点で展開済みなので、たどるのは 1 段でよい。同じパッケージの型を指すときだけたどる。
+        if let SymbolBody::TypeAlias(ref alias_data) = *body {
+            if alias_data.right.hdr.kind == DiskTyKind::Defined as u32 {
+                let target = alias_data.right.hdr.sym_id.0;
+                if target != local_ty_idx {
+                    return self.lookup_assoc(target, name, interner);
+                }
+            }
+            return None;
         }
 
         let assoc_symbols = match *body {

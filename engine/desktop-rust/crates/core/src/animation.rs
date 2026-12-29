@@ -71,7 +71,7 @@ impl Layer {
             Some(_) => 1.0,
             None => 0.0,
         };
-        self.expr.eval(Vars { time, progress, from: self.from })
+        self.expr.eval(Vars::animation(time, progress, self.from))
     }
 }
 
@@ -190,6 +190,11 @@ impl<K: Ord + Copy> Animations<K> {
     /// 今の値。無いパラメータは `None`。
     pub fn get(&self, owner: K, param: u8) -> Option<f64> {
         self.tracks.get(&(owner, param)).map(|t| t.value)
+    }
+
+    /// 落ち着いた値 (アニメーションを除いた値)。無いパラメータは `None`。
+    pub fn base(&self, owner: K, param: u8) -> Option<f64> {
+        self.tracks.get(&(owner, param)).map(|t| t.base)
     }
 
     /// 落ち着いた値を書き換える (画像の大きさが分かって `w` / `h` を決めたときなど)。

@@ -43,7 +43,13 @@ export type SyscallKind =
    * クリック待ちのように完了までブロックする API。
    * 止まるのは Worker だけなので、描画は動き続ける。
    */
-  | "call";
+  | "call"
+  /**
+   * メインスレッドへは投げず、Worker の中で答える (`worker.ts` の `LOCAL_SYSCALLS`)。
+   *
+   * エンジンの状態に関わらない値 (OS の乱数) を返すもの。
+   */
+  | "local";
 
 /**
  * `biwa:engine` の各 import をどう捌くか。
@@ -67,11 +73,40 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   sys_message_is_revealing: "call",
   sys_timeline_set_skip: "cast",
 
-  /** canvas に画像・単色の面・グループを置く。id を返すが、止まらない。 */
+  /** canvas に画像・グループを置く。id を返すが、止まらない。 */
   sys_canvas_object_create: "alloc",
-  sys_canvas_color_create: "alloc",
   sys_canvas_group_create: "alloc",
+  /** canvas に図形を置く (id を返す)・パスと書式を決める (ABI 18)。 */
+  sys_canvas_figure_create: "alloc",
+  sys_canvas_figure_path: "cast",
+  sys_canvas_figure_style: "cast",
+  /** canvas に文字を置く (id を返す)・文字列を変える。 */
+  sys_canvas_text_create: "alloc",
+  sys_canvas_text_set: "cast",
+  /** canvas に動画を置く (id を返す)・開始と停止を積む。 */
+  sys_canvas_video_create: "alloc",
+  sys_canvas_video_add_start: "cast",
+  sys_canvas_video_add_stop: "cast",
+  /** 物体のマスクを置く (id を返す)。物体を元にしたマスクも (ABI 18)。 */
+  sys_canvas_mask_create: "alloc",
+  sys_canvas_mask_node_create: "alloc",
   sys_canvas_object_set_blend: "cast",
+  sys_canvas_object_set_overflow: "cast",
+  /** パラメータの落ち着いた値をすぐ変える。 */
+  sys_canvas_param_set: "cast",
+  /** 効果を足す (id を返す)・外す。 */
+  sys_canvas_effect_create: "alloc",
+  /** ピクセルの式の効果を足す (id を返す)。 */
+  sys_canvas_effect_shader_create: "alloc",
+  /** メッシュ・破片の効果を足す (id を返す)・決めた多角形の破片に頂点を足す。 */
+  sys_canvas_effect_mesh_create: "alloc",
+  sys_canvas_effect_shatter_create: "alloc",
+  sys_canvas_effect_shatter_point: "cast",
+  /** パーティクルの発生源を置く (id を返す)。 */
+  sys_canvas_particles_create: "alloc",
+  sys_canvas_effect_delete: "cast",
+  /** OS の乱数から 32 bit (Worker で答える)。 */
+  sys_random_seed: "local",
   /** オブジェクトを消す。 */
   sys_canvas_object_delete: "cast",
   sys_canvas_clear: "cast",
@@ -83,6 +118,9 @@ export const ENGINE_SYSCALLS: Record<string, SyscallKind> = {
   /** 転換: 今の canvas を写し取る・次の発火で始める転換を積む。 */
   sys_canvas_transition_freeze: "cast",
   sys_canvas_transition_add: "cast",
+  /** グループの転換: 中身を写し取る・次の発火で始める転換を積む。 */
+  sys_canvas_group_transition_freeze: "cast",
+  sys_canvas_group_transition_add: "cast",
   /** 積まれた遷移を発火する。 */
   sys_timeline_fire: "cast",
   /** sync 印の演出が終わるまで止まる。 */
@@ -184,7 +222,12 @@ export const STRING_ARGS: Record<string, readonly number[]> = {
   // text と font。
   sys_message_push_text: [1, 11],
   sys_canvas_object_create: [1],
+  sys_canvas_mask_create: [1],
+  sys_canvas_text_create: [2, 11],
+  sys_canvas_text_set: [1],
+  sys_canvas_video_create: [2],
   sys_canvas_transition_add: [2],
+  sys_canvas_group_transition_add: [2],
   sys_sound_object_create: [0],
   sys_sound_preload: [0],
 };

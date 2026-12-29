@@ -1,5 +1,7 @@
 // 塗りの矩形・グリフ・画像を、どれも「中心・大きさ・変換 (2x2 の行列) を持つインスタンスの矩形」として描く。
 // mode 0: 色で塗る。mode 1: グリフのアトラスのアルファに色を掛ける。mode 2: 画像に不透明度を掛ける。
+// mode 3: 乗算済みアルファのテクスチャ (canvas の物体を描いたテクスチャ) に不透明度を掛ける。
+// 色はどれも sRGB の値のまま扱う (合成も sRGB の値の上で行う。Web と同じ)。
 
 struct Globals {
     // 描画先の大きさ (物理ピクセル)。
@@ -21,7 +23,7 @@ struct Instance {
     @location(1) size: vec2<f32>,
     // テクスチャの u0, v0, u1, v1。
     @location(2) uv: vec4<f32>,
-    // 線形の RGBA (アルファは乗算していない)。画像では a だけを使う (不透明度)。
+    // sRGB の値の RGBA (0〜1。アルファは乗算していない)。画像では a だけを使う (不透明度)。
     @location(3) color: vec4<f32>,
     @location(4) mode: u32,
     // 中心からの位置に掛ける 2x2 の行列 (a, b, c, d: x' = a x + b y, y' = c x + d y)。回転・拡大・せん断。
@@ -32,6 +34,9 @@ struct Instance {
     @location(7) border: f32,
     // 角丸の枠の中心と半分の大きさ (cx, cy, hw, hh。center と同じ座標)。
     @location(8) mask: vec4<f32>,
+    // 射影の行 (g, h, i)。中心からの位置 (x, y) の同次座標の W = g x + h y + i (アフィンなら 0, 0, 1)。
+    // 中心と 2x2 の行列も同次座標のまま (canvas の物体の回転の残り 2 軸と perspective)。
+    @location(9) persp: vec3<f32>,
 };
 
 struct VertexOut {
@@ -57,12 +62,15 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOut {
     // 中心のまわりに変換を掛ける (y が下向きの座標)。
     let local = (corner - vec2(0.5, 0.5)) * instance.size;
     let m = instance.xform;
-    let placed = instance.center + vec2(m.x * local.x + m.y * local.y, m.z * local.x + m.w * local.y);
-    let pixel = globals.origin + placed;
-    let ndc = vec2(pixel.x / globals.size.x * 2.0 - 1.0, 1.0 - pixel.y / globals.size.y * 2.0);
+    let p = instance.persp;
+    // 同次座標のまま clip 座標にする (W で割るのは GPU。テクスチャの座標が透視補正で補間され、W <= 0 の所は切られる)。
+    let hx = instance.center + vec2(m.x * local.x + m.y * local.y, m.z * local.x + m.w * local.y);
+    let w = p.x * local.x + p.y * local.y + p.z;
+    let hp = globals.origin * w + hx;
+    let placed = hx / max(w, 1e-6);
 
     var out: VertexOut;
-    out.position = vec4(ndc, 0.0, 1.0);
+    out.position = vec4(hp.x / globals.size.x * 2.0 - w, w - hp.y / globals.size.y * 2.0, 0.0, w);
     out.uv = mix(instance.uv.xy, instance.uv.zw, corner);
     out.color = instance.color;
     out.mode = instance.mode;
@@ -103,6 +111,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if in.mode == 2u {
         let a = texel.a * in.color.a * mask;
         return vec4(texel.rgb * a, a);
+    }
+    if in.mode == 3u {
+        return texel * (in.color.a * mask);
     }
     var coverage = mask;
     if in.mode == 1u {

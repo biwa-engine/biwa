@@ -1,0 +1,15 @@
+// 依存パッケージ (`alias_lib`) の型エイリアスから、もとの型の関連関数を呼ぶ (`AxisAnim::new`)。
+
+import std::game::window::Window;
+import alias_lib::Axis;
+import alias_lib::AxisAnim;
+
+fn main() {
+  Window::new().show();
+}
+
+// 2 + 5 = 7
+[[host_export="alias_cross"]]
+fn alias_cross() -> Int {
+  AxisAnim::new(Axis::X, 2).amount() + AxisAnim::new(Axis::Y, 5).amount()
+}

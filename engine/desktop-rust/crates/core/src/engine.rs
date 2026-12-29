@@ -10,21 +10,27 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-use crate::canvas::{Canvas, Placement};
+use crate::canvas::{Canvas, ColorKey, Fit, MaskKind, NodeMaskMode, Placement, TextSpec};
+use crate::figure::{FigureSpec, FigureStyle, Length, LengthUnit, PathCmd, Primitive};
+use crate::video::VideoRequest;
 use crate::draw::{Blend, DrawItem, DrawList, IDENTITY, RoundedMask, TransitionKind};
+use crate::effect::EffectKind;
+use crate::shader::{PixelProgram, ProgramKind};
+use crate::shards::ShardPattern;
 use crate::event::{self, CallValue, Event};
 use crate::expr::{Expr, Op};
 use crate::font::{FontStack, SharedFontStack};
 use crate::geometry::{Color, Rect, Viewport};
 use crate::image::{ImageHandle, ImageRequest, normalize_asset_path};
-use crate::layout::{LayoutBox, LayoutTree, Layouter, Overflow};
+use crate::layout::{Align, Justify, LayoutBox, LayoutTree, Layouter, Overflow};
 use crate::message::{Fragment, MessageContent, SizeUnit};
 use crate::sound::{AudioCommand, Mixer, SoundHandle, SoundRequest};
 use crate::syscall::{Syscall, UiId};
 use crate::text::{
-    DEFAULT_FONT_SIZE, ParagraphStyle, ShapedText, TextAlign, TextShaper, TextSpan, TextStyle,
+    DEFAULT_FONT_SIZE, LineHeight, ParagraphStyle, ShapedText, TextAlign, TextShaper, TextSpan,
+    TextStyle,
 };
-use crate::ui::{Background, ElementKind, LayoutSlot, ScrollAnchor, UiError, UiTree};
+use crate::ui::{Background, ElementKind, LayoutSlot, NodeView, ScrollAnchor, UiError, UiTree};
 
 /// Message Window の文字の行の高さ (文字の大きさに対する倍率)。TypeScript 版の `line-height: 1.8` と揃える。
 
@@ -49,6 +55,8 @@ struct ShapeCache {
     generation: u64,
     width: u32,
     scale: u32,
+    align: TextAlign,
+    line_height: LineHeight,
     shaped: ShapedText,
 }
 
@@ -115,6 +123,10 @@ pub struct Engine {
     image_sizes: HashMap<ImageHandle, (u32, u32)>,
     /// まだ渡していない読み込みの依頼。
     image_requests: Vec<ImageRequest>,
+    /// 動画の絵のテクスチャに振った番号の数 (画像の番号と重ならないよう `VIDEO_IMAGES` から振る)。
+    videos: u32,
+    /// まだ渡していない動画の読み込みの依頼。
+    video_requests: Vec<VideoRequest>,
     /// 組んでいる途中のアニメーションの式 (`sys_canvas_animation_*_expression`)。
     expressions: HashMap<u32, Vec<Op>>,
     /// スクロールする要素 (`overflow: scroll`) の状態 (ABI 11)。
@@ -264,8 +276,13 @@ impl Engine {
                 height,
                 alpha,
                 theta,
+                units,
+                fit,
+                reference,
             } => {
                 self.check_canvas(canvas)?;
+                let fit = Fit::from_raw(fit)
+                    .ok_or_else(|| UiError(format!("unknown canvas fit: {fit}")))?;
                 let image = register_image(&mut self.images, &mut self.image_requests, &path)
                     .map_err(UiError)?;
                 let natural = self.image_sizes.get(&image).copied();
@@ -277,11 +294,89 @@ impl Engine {
                         image,
                         z_index,
                         placement(x, y, width, height, alpha, theta),
+                        units as u8,
+                        fit,
                         natural,
                     )
                     .map_err(UiError)?;
+                self.canvas.set_reference(id, reference != 0).map_err(UiError)?;
             }
-            Syscall::CreateColor {
+            Syscall::CreateText {
+                id,
+                canvas,
+                parent,
+                text,
+                z_index,
+                x,
+                y,
+                units,
+                size,
+                weight,
+                rgb,
+                font,
+                max_width,
+                align,
+                reference,
+            } => {
+                self.check_canvas(canvas)?;
+                let family = FontStack::parse(&font).map_err(UiError)?.map(SharedFontStack::new);
+                let align = match align {
+                    0 => TextAlign::Left,
+                    1 => TextAlign::Center,
+                    2 => TextAlign::Right,
+                    other => return Err(UiError(format!("unknown text align: {other}"))),
+                };
+                let color = Color::rgba((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255);
+                let spec = TextSpec::new(
+                    text,
+                    f64::from(size),
+                    weight.clamp(1, 1000) as u16,
+                    color,
+                    family,
+                    f64::from(max_width),
+                    align,
+                );
+                self.canvas
+                    .create_text(
+                        id,
+                        canvas,
+                        (parent != 0).then_some(parent),
+                        spec,
+                        z_index,
+                        placement(x, y, -1.0, -1.0, 255.0, 0.0),
+                        units as u8,
+                    )
+                    .map_err(UiError)?;
+                self.canvas.set_reference(id, reference != 0).map_err(UiError)?;
+            }
+            Syscall::SetText { id, text } => self.canvas.set_text(id, text).map_err(UiError)?,
+            Syscall::CreateVideo { id, canvas, parent, path, z_index, x, y, width, height, alpha, units, fit, reference } => {
+                self.check_canvas(canvas)?;
+                let fit = Fit::from_raw(fit).ok_or_else(|| UiError(format!("unknown canvas fit: {fit}")))?;
+                let path = normalize_asset_path(&path).map_err(UiError)?;
+                self.videos += 1;
+                let image = ImageHandle(VIDEO_IMAGES + self.videos);
+                self.canvas
+                    .create_video(
+                        id,
+                        canvas,
+                        (parent != 0).then_some(parent),
+                        image,
+                        z_index,
+                        placement(x, y, width, height, alpha, 0.0),
+                        units as u8,
+                        fit,
+                    )
+                    .map_err(UiError)?;
+                self.canvas.set_reference(id, reference != 0).map_err(UiError)?;
+                self.video_requests.push(VideoRequest { image, path });
+            }
+            Syscall::VideoAddStart { id, after, offset, repeat } => self
+                .canvas
+                .video_add_start(id, f64::from(after), f64::from(offset), (repeat > 0).then_some(repeat as u32))
+                .map_err(UiError)?,
+            Syscall::VideoAddStop { id, after } => self.canvas.video_add_stop(id, f64::from(after)).map_err(UiError)?,
+            Syscall::CreateGroup {
                 id,
                 canvas,
                 parent,
@@ -292,30 +387,8 @@ impl Engine {
                 height,
                 alpha,
                 theta,
-                rgb,
-            } => {
-                self.check_canvas(canvas)?;
-                let color = Color::rgba((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255);
-                self.canvas
-                    .create_color(
-                        id,
-                        canvas,
-                        (parent != 0).then_some(parent),
-                        color,
-                        z_index,
-                        placement(x, y, width, height, alpha, theta),
-                    )
-                    .map_err(UiError)?;
-            }
-            Syscall::CreateGroup {
-                id,
-                canvas,
-                parent,
-                z_index,
-                x,
-                y,
-                alpha,
-                theta,
+                units,
+                reference,
             } => {
                 self.check_canvas(canvas)?;
                 self.canvas
@@ -324,8 +397,251 @@ impl Engine {
                         canvas,
                         (parent != 0).then_some(parent),
                         z_index,
-                        placement(x, y, 0.0, 0.0, alpha, theta),
+                        placement(x, y, width, height, alpha, theta),
+                        units as u8,
                     )
+                    .map_err(UiError)?;
+                self.canvas.set_reference(id, reference != 0).map_err(UiError)?;
+            }
+            Syscall::CreateMask {
+                id,
+                object,
+                path,
+                kind,
+                invert,
+                x,
+                y,
+                width,
+                height,
+                theta,
+                units,
+                fit,
+            } => {
+                let kind = MaskKind::from_raw(kind)
+                    .ok_or_else(|| UiError(format!("unknown canvas mask kind: {kind}")))?;
+                let fit = Fit::from_raw(fit)
+                    .ok_or_else(|| UiError(format!("unknown canvas fit: {fit}")))?;
+                let image = if path.is_empty() {
+                    None
+                } else {
+                    Some(
+                        register_image(&mut self.images, &mut self.image_requests, &path)
+                            .map_err(UiError)?,
+                    )
+                };
+                let natural = image.and_then(|i| self.image_sizes.get(&i).copied());
+                self.canvas
+                    .create_mask(
+                        id,
+                        object,
+                        image,
+                        natural,
+                        kind,
+                        invert != 0,
+                        placement(x, y, width, height, 255.0, theta),
+                        units as u8,
+                        fit,
+                    )
+                    .map_err(UiError)?;
+            }
+            Syscall::CreateFigure {
+                id,
+                canvas,
+                parent,
+                z_index,
+                x,
+                y,
+                units,
+                half_w,
+                half_h,
+                size_units,
+                primitive,
+                reference,
+            } => {
+                self.check_canvas(canvas)?;
+                let unit = |raw: i32| LengthUnit::from_raw(raw).ok_or_else(|| UiError(format!("unknown length unit: {raw}")));
+                let half = (Length::new(f64::from(half_w), unit(size_units)?), Length::new(f64::from(half_h), unit(size_units >> 2)?));
+                let primitive = match primitive {
+                    0 => Primitive::Path,
+                    1 => Primitive::Ellipse,
+                    other => return Err(UiError(format!("unknown figure primitive: {other}"))),
+                };
+                let spec = FigureSpec::new(primitive, half);
+                self.canvas
+                    .create_figure(id, canvas, (parent != 0).then_some(parent), z_index, (f64::from(x), f64::from(y)), units as u8, spec)
+                    .map_err(UiError)?;
+                self.canvas.set_reference(id, reference != 0).map_err(UiError)?;
+            }
+            Syscall::FigurePath { id, op, values, units } => {
+                let cmd = PathCmd::from_raw(op, values.map(f64::from), units)
+                    .ok_or_else(|| UiError(format!("unknown figure path op: {op}")))?;
+                self.canvas.add_figure_path(id, cmd).map_err(UiError)?;
+            }
+            Syscall::FigureStyle {
+                id,
+                fill,
+                stroke_width,
+                stroke_unit,
+                cap,
+                join,
+                miter_limit,
+                corner,
+                corner_unit,
+                softness,
+                softness_unit,
+            } => {
+                let style = FigureStyle::from_raw(
+                    fill,
+                    f64::from(stroke_width),
+                    stroke_unit,
+                    cap,
+                    join,
+                    f64::from(miter_limit),
+                    (f64::from(corner), corner_unit),
+                    (f64::from(softness), softness_unit),
+                )
+                .ok_or_else(|| UiError(format!("bad figure style for canvas object {id}")))?;
+                self.canvas.set_figure_style(id, style).map_err(UiError)?;
+            }
+            Syscall::CreateNodeMask {
+                id,
+                object,
+                source,
+                mode,
+                invert,
+                key_rgb,
+                key_a,
+                color_range,
+                alpha_range,
+                color_softness,
+                alpha_softness,
+            } => {
+                let mode = match mode {
+                    0 => NodeMaskMode::Alpha,
+                    1 => NodeMaskMode::Luminance,
+                    2 => NodeMaskMode::ColorKey(ColorKey {
+                        color: [
+                            ((key_rgb >> 16) & 255) as f32 / 255.0,
+                            ((key_rgb >> 8) & 255) as f32 / 255.0,
+                            (key_rgb & 255) as f32 / 255.0,
+                            (key_a / 255.0).clamp(0.0, 1.0),
+                        ],
+                        color_range: color_range.max(0.0),
+                        alpha_range: alpha_range.max(0.0),
+                        color_softness: color_softness.max(0.0),
+                        alpha_softness: alpha_softness.max(0.0),
+                    }),
+                    other => return Err(UiError(format!("unknown node mask mode: {other}"))),
+                };
+                self.canvas.create_node_mask(id, object, source, mode, invert != 0).map_err(UiError)?;
+            }
+            Syscall::SetOverflow { id, clip } => {
+                self.canvas.set_overflow(id, clip != 0).map_err(UiError)?
+            }
+            Syscall::SetParam { id, param, value } => self
+                .canvas
+                .set_param(id, param, f64::from(value))
+                .map_err(UiError)?,
+            Syscall::CreateEffect {
+                id,
+                object,
+                kind,
+                params,
+            } => {
+                let kind = EffectKind::from_raw(kind)
+                    .ok_or_else(|| UiError(format!("unknown canvas effect: {kind}")))?;
+                self.canvas
+                    .create_effect(id, object, kind, params.map(f64::from))
+                    .map_err(UiError)?;
+            }
+            Syscall::DeleteEffect { id } => self.canvas.delete_effect(id).map_err(UiError)?,
+            Syscall::CreateMeshEffect { id, object, expr, cols, rows, margin } => {
+                let ops = self.take_expression(expr)?;
+                let program = PixelProgram::build_kind(ops, ProgramKind::Mesh).map_err(UiError)?;
+                let margin = (f64::from(margin[0]), f64::from(margin[1]));
+                self.canvas
+                    .create_mesh_effect(id, object, program, cols.max(0) as u32, rows.max(0) as u32, margin, self.now)
+                    .map_err(UiError)?;
+            }
+            Syscall::CreateShatterEffect { id, object, expr, kind, a, b, seed, margin } => {
+                let ops = self.take_expression(expr)?;
+                let program = PixelProgram::build_kind(ops, ProgramKind::Shard).map_err(UiError)?;
+                let pattern = ShardPattern::from_raw(kind, a.max(1) as u32, b.max(1) as u32, f64::from(seed))
+                    .ok_or_else(|| UiError(format!("unknown shard pattern: {kind}")))?;
+                let margin = (f64::from(margin[0]), f64::from(margin[1]));
+                self.canvas
+                    .create_shatter_effect(id, object, program, pattern, margin, self.now)
+                    .map_err(UiError)?;
+            }
+            Syscall::AddShatterPoint { effect, polygon, x, y } => self
+                .canvas
+                .add_shatter_point(effect, polygon.max(0) as u32, f64::from(x), f64::from(y))
+                .map_err(UiError)?,
+            Syscall::CreateParticles {
+                id,
+                canvas,
+                parent,
+                source,
+                z_index,
+                x,
+                y,
+                units,
+                expr,
+                interval,
+                lifetime,
+                emit_for,
+                height,
+            } => {
+                self.check_canvas(canvas)?;
+                let ops = self.take_expression(expr)?;
+                let program = PixelProgram::build_kind(ops, ProgramKind::Particle).map_err(UiError)?;
+                self.canvas
+                    .create_particles(
+                        id,
+                        canvas,
+                        (parent != 0).then_some(parent),
+                        source,
+                        z_index,
+                        f64::from(x),
+                        f64::from(y),
+                        units as u8,
+                        program,
+                        (f64::from(interval.max(1)), f64::from(lifetime.max(1)), f64::from(emit_for)),
+                        f64::from(height),
+                        self.now,
+                    )
+                    .map_err(UiError)?;
+            }
+            Syscall::CreateShaderEffect { id, object, expr } => {
+                let ops = self
+                    .expressions
+                    .remove(&expr)
+                    .ok_or_else(|| UiError(format!("no such expression: {expr}")))?;
+                let program = PixelProgram::build(ops).map_err(UiError)?;
+                self.canvas
+                    .create_shader_effect(id, object, program, self.now)
+                    .map_err(UiError)?;
+            }
+            Syscall::FreezeGroup { id } => self.canvas.freeze_group(id).map_err(UiError)?,
+            Syscall::AddGroupTransition {
+                id,
+                kind,
+                rule,
+                param,
+                duration,
+            } => {
+                let kind = TransitionKind::from_raw(kind)
+                    .ok_or_else(|| UiError(format!("unknown canvas transition: {kind}")))?;
+                let rule = if rule.is_empty() {
+                    None
+                } else {
+                    Some(
+                        register_image(&mut self.images, &mut self.image_requests, &rule)
+                            .map_err(UiError)?,
+                    )
+                };
+                self.canvas
+                    .add_group_transition(id, kind, rule, param, duration)
                     .map_err(UiError)?;
             }
             Syscall::SetBlend { id, blend } => {
@@ -1042,6 +1358,27 @@ impl Engine {
         std::mem::take(&mut self.image_requests)
     }
 
+    /// まだ渡していない動画の読み込みの依頼を取り出す。
+    pub fn take_video_requests(&mut self) -> Vec<VideoRequest> {
+        std::mem::take(&mut self.video_requests)
+    }
+
+    /// 動画が開けた (大きさと長さ [ms])。開けなければ `None` で、その動画は描かず、長さ 0 として扱う。
+    pub fn video_loaded(&mut self, image: ImageHandle, info: Option<(u32, u32, f64)>) {
+        match info {
+            Some((w, h, duration)) => {
+                self.canvas.image_loaded(image, w, h);
+                self.canvas.video_loaded(image, duration);
+            }
+            None => self.canvas.video_loaded(image, 0.0),
+        }
+    }
+
+    /// 今ある動画と、今見せる動画の中の時刻 [ms] (プレイヤーがその絵を `image` のテクスチャに書き込む)。
+    pub fn video_times(&self) -> Vec<(ImageHandle, f64)> {
+        self.canvas.video_times(self.now)
+    }
+
     /// 画像が読めた。
     pub fn image_loaded(&mut self, image: ImageHandle, width: u32, height: u32) {
         self.image_sizes.insert(image, (width, height));
@@ -1063,6 +1400,11 @@ impl Engine {
             .collect()
     }
 
+    /// 組み終えた式の命令の列を取り出す (使い切る)。
+    fn take_expression(&mut self, expr: u32) -> Result<Vec<Op>, UiError> {
+        self.expressions.remove(&expr).ok_or_else(|| UiError(format!("no such expression: {expr}")))
+    }
+
     /// 1 フレームぶんの描画の指示を組み立てる。
     pub fn frame(
         &mut self,
@@ -1074,13 +1416,19 @@ impl Engine {
         let mut list = DrawList {
             clear: Color::BLACK,
             items: Vec::new(),
+            shaders: Vec::new(),
+            uniforms: Vec::new(),
+            geometries: Vec::new(),
+            figures: Vec::new(),
         };
+
         self.hits.clear();
         self.drawn_paint = self.ui.paint_generation();
         self.frame_count += 1;
         self.scroll_moved = false;
         self.clip_stack.clear();
         self.draw_scale = viewport.scale;
+        self.canvas.begin_frame();
         let Some(layout) = self.layout.take() else {
             return list;
         };
@@ -1092,6 +1440,8 @@ impl Engine {
             shaper,
             &mut list.items,
         );
+        let data = self.canvas.take_frame_data();
+        (list.shaders, list.uniforms, list.geometries, list.figures) = (data.shaders, data.uniforms, data.geometries, data.figures);
         self.layout = Some(layout);
         // 木や配置が変われば、ポインタが動かなくても下の要素が変わる。
         if self.pointer_at.is_some() || self.hover_target.is_some() {
@@ -1167,6 +1517,8 @@ impl Engine {
                 let rounded = radius.iter().any(|r| *r > 0.0);
                 let border = view.border.map_or(0.0, |w| w.resolve(viewport, 0.0) * s);
                 match view.background {
+                    // 透明な背景 (std の既定) は描かない。
+                    Some(Background::Color(color)) if color.a == 0 => {}
                     Some(Background::Color(color)) if rounded => out.push(DrawItem::RoundedRect {
                         rect: frame,
                         color,
@@ -1196,12 +1548,14 @@ impl Engine {
                     ElementKind::Canvas => {
                         // canvas の外にはみ出した分は描かない。
                         self.push_clip(frame, out);
-                        self.canvas.draw(id, frame, self.now, out);
+                        self.canvas.draw(id, frame, self.now, shaper, out);
                         self.pop_clip(out);
                     }
                     ElementKind::MessageArea => self.draw_message_area(
                         id,
-                        scaled(xf.rect(b.content), viewport.scale),
+                        &view,
+                        xf.rect(b.content),
+                        xf.rect(b.padding_box),
                         viewport,
                         xf.k,
                         shaper,
@@ -1213,7 +1567,8 @@ impl Engine {
                 let hit = self.clipped_logical(xf.rect(b.frame));
                 self.hits.push((id, hit));
                 // はみ出した子を切る・スクロールする (padding box の外を切る)。
-                if view.overflow != Overflow::Visible {
+                // MessageArea は子を持たず、本文の切り取りとスクロールは `draw_message_area` が行う。
+                if view.overflow != Overflow::Visible && view.kind != ElementKind::MessageArea {
                     let area = xf.rect(b.padding_box);
                     self.push_clip(scaled(area, viewport.scale), out);
                     if view.overflow == Overflow::Scroll {
@@ -1367,6 +1722,7 @@ impl Engine {
             width: w as f32 * scale,
             height: h as f32 * scale,
             transform: IDENTITY,
+            perspective: crate::draw::NO_PERSPECTIVE,
             alpha: 1.0,
             blend: Blend::Normal,
             // 角丸の箱なら、角の外も描かない。
@@ -1441,11 +1797,19 @@ impl Engine {
         }
     }
 
-    /// Message Window を `area` (MessageArea の padding の内側。物理ピクセル) に描く。
+    /// Message Window を MessageArea の中に描く。`content` と `padding_box` は MessageArea の箱 (拡大を当てた論理ピクセル)。
+    ///
+    /// - 本文は `content` の幅で折り返し、`text_align` (受け継ぐ) で行を揃える。
+    /// - 本文の塊は `align` (横。stretch なら幅いっぱい) と `justify` (縦) で置く。はみ出すときは始め (上) に寄せる
+    ///   (CSS の auto margin と同じ。Web 版はそれで置く)。
+    /// - `overflow` が hidden なら padding box の外を切り、scroll なら加えて縦にスクロールする (`scroll_anchor` も効く)。
+    #[allow(clippy::too_many_arguments)]
     fn draw_message_area(
         &mut self,
         id: UiId,
-        area: Rect,
+        view: &NodeView,
+        content_box: Rect,
+        padding_box: Rect,
         viewport: Viewport,
         zoom: f32,
         shaper: &mut dyn TextShaper,
@@ -1454,17 +1818,22 @@ impl Engine {
         let Some(content) = self.contents.get(&id) else {
             return;
         };
+        let area = scaled(content_box, viewport.scale);
         // 拡大の中にあれば、文字もその倍率で描く。
         let s = viewport.scale * zoom;
+        let align = self.ui.text_align(id);
+        let line_height = self.ui.line_height(id);
         let fresh = self.message_shapes.get(&id).is_some_and(|c| {
             c.generation == content.generation()
                 && c.width == area.width.to_bits()
                 && c.scale == s.to_bits()
+                && c.align == align
+                && c.line_height == line_height
         });
         if !fresh {
             // 断片がフォントを指定していなければ MessageArea (とその祖先) のものを受け継ぐ。
             let inherited = self.ui.font(id);
-            let spans: Vec<TextSpan> = content
+            let mut spans: Vec<TextSpan> = content
                 .fragments()
                 .map(|f| TextSpan {
                     text: f.text.clone(),
@@ -1476,12 +1845,19 @@ impl Engine {
                     },
                 })
                 .collect();
+            // 末尾の改行 1 つは空の行を作らない (CSS の `white-space: pre-wrap` と同じ。Web 版と揃える)。
+            // 本文の塊の高さ (縦の置き方とスクロールの範囲) に効く。前の文字の位置は変わらない。
+            if let Some(last) = spans.iter_mut().rev().find(|span| !span.text.is_empty())
+                && last.text.ends_with('\n')
+            {
+                last.text.pop();
+            }
             let shaped = shaper.shape(
                 &spans,
                 ParagraphStyle {
                     max_width: area.width,
-                    line_height: self.ui.line_height(id),
-                    align: TextAlign::Left,
+                    line_height,
+                    align,
                     base_size: DEFAULT_FONT_SIZE * s,
                 },
             );
@@ -1491,21 +1867,68 @@ impl Engine {
                     generation: content.generation(),
                     width: area.width.to_bits(),
                     scale: s.to_bits(),
+                    align,
+                    line_height,
                     shaped,
                 },
             );
         }
-        for glyph in &self.message_shapes[&id].shaped.glyphs {
+        let shaped = &self.message_shapes[&id].shaped;
+        let (text_w, text_h) = (shaped.width, shaped.height);
+        // 横: 行は `area` の幅の中で `text_align` に揃えてある。塊を幅 `text_w` に縮めて `align` で置いたときとの差だけずらす。
+        let dx = match view.align {
+            None | Some(Align::Stretch) => 0.0,
+            Some(a) => {
+                let place = match a {
+                    Align::Start | Align::Stretch => 0.0,
+                    Align::Center => 0.5,
+                    Align::End => 1.0,
+                };
+                let line = match align {
+                    TextAlign::Left => 0.0,
+                    TextAlign::Center => 0.5,
+                    TextAlign::Right => 1.0,
+                };
+                (area.width - text_w).max(0.0) * (place - line)
+            }
+        };
+        // 縦: 子が 1 つの flex の `justify-content` と同じ (between は始め、around・evenly は中央)。
+        let place = match view.justify {
+            None | Some(Justify::Start) | Some(Justify::SpaceBetween) => 0.0,
+            Some(Justify::Center) | Some(Justify::SpaceAround) | Some(Justify::SpaceEvenly) => 0.5,
+            Some(Justify::End) => 1.0,
+        };
+        let mut dy = (area.height - text_h).max(0.0) * place;
+        let clip = view.overflow != Overflow::Visible;
+        if clip {
+            self.push_clip(scaled(padding_box, viewport.scale), out);
+        }
+        let mut scroll = None;
+        if view.overflow == Overflow::Scroll {
+            // 範囲と位置は拡大する前の論理ピクセル (Box の子のスクロールと同じ)。
+            let range = ((text_h - area.height) / s).max(0.0);
+            let offset = self.update_scroll(id, view.scroll_anchor, range, padding_box);
+            dy -= offset * s;
+            scroll = Some((offset, range));
+        }
+        let (content, shaped) = (&self.contents[&id], &self.message_shapes[&id].shaped);
+        for glyph in &shaped.glyphs {
             // まだ出ていない文字は描かない (場所は整形で取ってあるので行は動かない)。
             if glyph.char_index >= content.revealed(glyph.span) {
                 continue;
             }
             out.push(DrawItem::Glyph {
                 key: glyph.key,
-                x: area.x + glyph.x,
-                y: area.y + glyph.y,
+                x: area.x + dx + glyph.x,
+                y: area.y + dy + glyph.y,
                 color: glyph.color,
             });
+        }
+        if let Some((offset, range)) = scroll {
+            self.draw_scrollbar(padding_box, offset, range, zoom, viewport, out);
+        }
+        if clip {
+            self.pop_clip(out);
         }
     }
 
@@ -1528,6 +1951,9 @@ impl Engine {
         self.call_finished = true;
     }
 }
+
+/// 動画の絵のテクスチャの番号の始まり (画像の番号はパスごとに 1 から振るので、重ならないよう離す)。
+const VIDEO_IMAGES: u32 = 0x8000_0000;
 
 /// パスの画像の番号。初めてのパスなら番号を振って読み込みを依頼する。
 fn register_image(
@@ -1680,13 +2106,18 @@ mod tests {
         }
     }
 
+    /// 要素を作り、種類ごとに要る property を埋める (ランタイムは既定の値を持たない)。
+    fn create(e: &mut Engine, id: UiId, kind: i32) {
+        e.apply(Syscall::UiCreate { id, kind }).unwrap();
+        e.ui.fill_required(id);
+    }
+
     fn engine_with_scene() -> Engine {
         let mut e = Engine::new();
+        for (id, kind) in [(1, 0), (2, 1), (3, 8), (4, 9)] {
+            create(&mut e, id, kind);
+        }
         let calls = [
-            Syscall::UiCreate { id: 1, kind: 0 },
-            Syscall::UiCreate { id: 2, kind: 1 },
-            Syscall::UiCreate { id: 3, kind: 8 },
-            Syscall::UiCreate { id: 4, kind: 9 },
             Syscall::UiPushChild {
                 parent: 2,
                 child: 3,
@@ -1775,6 +2206,127 @@ mod tests {
             }
         );
         assert!(matches!(list.items[3], DrawItem::Glyph { .. }));
+    }
+
+    /// 1 行目の最初の文字の位置。
+    fn first_glyph(list: &DrawList) -> (f32, f32) {
+        list.items
+            .iter()
+            .find_map(|i| match i {
+                DrawItem::Glyph { x, y, .. } => Some((*x, *y)),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn message_area_places_its_text_by_align_and_justify() {
+        let mut e = engine_with_scene();
+        push(&mut e, "ab", 0.0);
+        e.apply(Syscall::MessageFlush { ui: 4 }).unwrap();
+        e.update(0.0);
+        let vp = Viewport::new(1280.0, 720.0, 1.0);
+        // 既定は左上 (幅いっぱいに折り返す)。
+        assert_eq!(first_glyph(&e.frame(vp, &mut Mono, &mut Full)), (0.0, 10.0));
+        // 塊 (幅 100・高さ 20) を横の中央・縦の下に置く。
+        set(&mut e, 4, 20, 1);
+        set(&mut e, 4, 21, 2);
+        assert_eq!(
+            first_glyph(&e.frame(vp, &mut Mono, &mut Full)),
+            (590.0, 710.0)
+        );
+        // 行は幅いっぱいの中で揃えてあるので (`Centered`)、塊を縮めたときとの差だけずらす。
+        // 揃えが変わったら整形し直す (前の整形を使い回せば 590 + 590 になる)。
+        set(&mut e, 4, 19, 1);
+        assert_eq!(
+            first_glyph(&e.frame(vp, &mut Centered, &mut Full)),
+            (590.0, 710.0)
+        );
+    }
+
+    #[test]
+    fn message_area_text_taller_than_the_box_starts_at_the_top() {
+        let mut e = engine_with_scene();
+        push(&mut e, "ab", 0.0);
+        e.apply(Syscall::MessageFlush { ui: 4 }).unwrap();
+        e.update(0.0);
+        set(&mut e, 4, 21, 1);
+        let list = e.frame(Viewport::new(1280.0, 720.0, 1.0), &mut Tall, &mut Full);
+        assert_eq!(first_glyph(&list), (0.0, 10.0));
+    }
+
+    #[test]
+    fn message_area_clips_and_scrolls_its_text() {
+        let mut e = engine_with_scene();
+        push(&mut e, "ab", 0.0);
+        e.apply(Syscall::MessageFlush { ui: 4 }).unwrap();
+        e.update(0.0);
+        let vp = Viewport::new(1280.0, 720.0, 1.0);
+        let full = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        set(&mut e, 4, 31, 1);
+        let list = e.frame(vp, &mut Tall, &mut Full);
+        assert!(list.items.contains(&DrawItem::Clip(Some(full))));
+        assert!(!e.scrolls.contains_key(&4));
+        // スクロール: 範囲は本文の高さ (1000) から箱の高さを引いた分。end なら最新 (下) を見せる。
+        set(&mut e, 4, 31, 2);
+        set(&mut e, 4, 32, 1);
+        let list = e.frame(vp, &mut Tall, &mut Full);
+        assert_eq!(e.scrolls[&4].range, 280.0);
+        assert_eq!(first_glyph(&list), (0.0, 10.0 - 280.0));
+        // ホイールで動き、そのホイールは std に渡さない。
+        e.pointer_move(100.0, 100.0);
+        e.wheel(-1, 0);
+        e.update(1000.0);
+        let list = e.frame(vp, &mut Tall, &mut Full);
+        assert_eq!(first_glyph(&list).1, 10.0 - 280.0 + WHEEL_STEP);
+        assert!(e.queue.iter().all(|ev| ev.kind != event::kind::WHEEL));
+    }
+
+    #[test]
+    fn message_area_does_not_shape_a_trailing_newline_as_an_empty_line() {
+        let mut e = engine_with_scene();
+        push(&mut e, "ab\n", 0.0);
+        push(&mut e, "", 0.0);
+        e.apply(Syscall::MessageFlush { ui: 4 }).unwrap();
+        e.update(0.0);
+        let mut rec = Recording(Vec::new());
+        e.frame(Viewport::new(1280.0, 720.0, 1.0), &mut rec, &mut Full);
+        assert_eq!(rec.0, vec!["ab".to_string(), String::new()]);
+    }
+
+    /// 渡された断片の文字を覚える整形。
+    struct Recording(Vec<String>);
+
+    impl TextShaper for Recording {
+        fn shape(&mut self, spans: &[TextSpan], p: ParagraphStyle) -> ShapedText {
+            self.0 = spans.iter().map(|s| s.text.clone()).collect();
+            Mono.shape(spans, p)
+        }
+    }
+
+    /// 行を幅の中で中央に揃える整形 (幅 100 の塊)。
+    struct Centered;
+
+    impl TextShaper for Centered {
+        fn shape(&mut self, spans: &[TextSpan], p: ParagraphStyle) -> ShapedText {
+            let mut t = Mono.shape(spans, p);
+            for g in &mut t.glyphs {
+                g.x += (p.max_width - t.width) / 2.0;
+            }
+            t
+        }
+    }
+
+    /// 高さ 1000 の段落になる整形。
+    struct Tall;
+
+    impl TextShaper for Tall {
+        fn shape(&mut self, spans: &[TextSpan], p: ParagraphStyle) -> ShapedText {
+            ShapedText {
+                height: 1000.0,
+                ..Mono.shape(spans, p)
+            }
+        }
     }
 
     /// Hover (9) を除くすべて。
@@ -1985,6 +2537,9 @@ mod tests {
             alpha: 255.0,
             theta: 0.0,
             parent: 0,
+            units: 0,
+            fit: 0,
+                reference: 0,
         })
         .unwrap();
     }
@@ -2045,6 +2600,9 @@ mod tests {
                 alpha: 255.0,
                 theta: 0.0,
                 parent: 0,
+                units: 0,
+                fit: 0,
+                reference: 0,
             })
             .is_err()
         };
@@ -2121,7 +2679,7 @@ mod tests {
     /// 画面の右半分に置いた Box (5) を足す。
     fn with_box_on_right() -> Engine {
         let mut e = engine_with_scene();
-        e.apply(Syscall::UiCreate { id: 5, kind: 2 }).unwrap();
+        create(&mut e, 5, 2);
         e.apply(Syscall::UiPushChild {
             parent: 2,
             child: 5,
@@ -2214,7 +2772,7 @@ mod tests {
     #[test]
     fn delete_removes_the_element_and_its_descendants() {
         let mut e = with_box_on_right();
-        e.apply(Syscall::UiCreate { id: 6, kind: 2 }).unwrap();
+        create(&mut e, 6, 2);
         e.apply(Syscall::UiPushChild {
             parent: 5,
             child: 6,
@@ -2262,7 +2820,7 @@ mod tests {
     #[test]
     fn hidden_elements_are_not_hit_and_close_is_an_event() {
         let mut e = engine_with_scene();
-        e.apply(Syscall::UiCreate { id: 5, kind: 2 }).unwrap();
+        create(&mut e, 5, 2);
         e.apply(Syscall::UiPushChild {
             parent: 2,
             child: 5,
@@ -2356,8 +2914,8 @@ mod tests {
 
     fn scroll_engine(anchor: i32) -> Engine {
         let mut e = engine_with_scene();
-        e.apply(Syscall::UiCreate { id: 5, kind: 2 }).unwrap();
-        e.apply(Syscall::UiCreate { id: 6, kind: 2 }).unwrap();
+        create(&mut e, 5, 2);
+        create(&mut e, 6, 2);
         e.apply(Syscall::UiPushChild {
             parent: 5,
             child: 6,
