@@ -6,7 +6,7 @@
  *
  * 読みの syscall (`sys_fs_read` / `sys_fs_list`) は、まず全体の長さだけを返し、中身はここに置いておく。
  * Worker は wasm の出力先に収まるときだけ `__biwa_fs_take` で少しずつ受け取る
- * (止まる syscall の返事は SharedArrayBuffer の 64 KiB の JSON なので、base64 で 48 KiB ずつ運ぶ)。
+ * (止まる syscall の返事は SharedArrayBuffer の 64 KiB の JSON なので、base64 で 48 KiB 弱ずつ運ぶ)。
  * 書き込みの中身は Worker が wasm の memory から写し取って送ってくる (構造化複製なので大きさの制限は無い)。
  */
 
@@ -19,8 +19,12 @@ export const FsCode = {
   InvalidPath: -3,
 } as const;
 
-/** `__biwa_fs_take` が 1 回で返す最大のバイト数 (base64 にすると約 64 KiB の 3/4)。 */
-export const FS_CHUNK = 48 * 1024;
+/**
+ * `__biwa_fs_take` が 1 回で返す最大のバイト数。base64 (4/3 倍) を JSON の文字列 (前後の `"`) にしても
+ * 止まる syscall の返事 (`bridge.ts` の `PAYLOAD_CAPACITY` = 64 KiB) に収まる、3 の倍数のうち最大のもの。
+ * ちょうど 48 KiB にすると 65536 + 2 バイトになって収まらず、48 KiB を超えるファイルが読めなかった。
+ */
+export const FS_CHUNK = 48 * 1024 - 3;
 
 const MAX_SEGMENT = 64;
 const MAX_DEPTH = 4;

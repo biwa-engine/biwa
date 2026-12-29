@@ -22,6 +22,7 @@ import {
 } from "./fs";
 import { fsSyscall } from "../vm/wasm/fsBridge";
 import { FS_TAKE } from "../vm/wasm/contract";
+import { PAYLOAD_CAPACITY } from "../vm/wasm/bridge";
 
 let gameCounter = 0;
 
@@ -164,12 +165,21 @@ describe("vm/wasm/fsBridge (Worker, wasm memory)", () => {
       () => memory,
     ) as Read;
     expect(read(0, pathLen, 4096, 200_000)).toBe(150_000);
-    // 48 KiB の境と 64 KiB の境をまたいでも合っている。
-    expect(FS_CHUNK).toBe(48 * 1024);
+    // 1 回で運ぶ量の境と 64 KiB の境をまたいでも合っている。
+    expect(FS_CHUNK).toBeLessThan(65_536);
     for (const i of [0, FS_CHUNK - 1, FS_CHUNK, 65_536, 149_999]) {
       expect(memory[4096 + i], `byte ${i}`).toBe(i % 251);
     }
     expect(memory.subarray(4096, 4096 + 150_000)).toEqual(big);
+  });
+
+  it("fits one take into the reply of a blocking syscall", async () => {
+    // 返事は JSON の文字列として SharedArrayBuffer に書かれる (`bridge.ts` の `completeCall`)。
+    await fsWrite("save/full.dat", new Uint8Array(FS_CHUNK * 2).fill(255));
+    await fsRead("save/full.dat");
+    const reply = new TextEncoder().encode(JSON.stringify(fsTake(0)));
+    expect(reply.length).toBeLessThanOrEqual(PAYLOAD_CAPACITY);
+    expect(atob(fsTake(0)).length).toBe(FS_CHUNK);
   });
 
   it("returns error codes without touching memory", async () => {

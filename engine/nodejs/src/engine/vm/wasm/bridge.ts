@@ -32,7 +32,7 @@ const STATE = 0;
 const RESULT_LEN = 1;
 
 /** 結果を書ける最大バイト数。 */
-const PAYLOAD_CAPACITY = 64 * 1024;
+export const PAYLOAD_CAPACITY = 64 * 1024;
 
 const HEADER_BYTES = CONTROL_WORDS * 4;
 
